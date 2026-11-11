@@ -11,6 +11,7 @@ import {
   validateScriptConnect,
   RequestRateLimiter,
 } from '../utils/security';
+import { ScheduleEngine } from '../utils/automation-modules/scheduler';
 
 export default defineBackground(() => {
   console.log('[Autobrow] Background Service Worker initialized.');
@@ -50,28 +51,9 @@ export default defineBackground(() => {
   if (chrome.alarms?.onAlarm) {
     chrome.alarms.onAlarm.addListener(async (alarm) => {
       if (alarm.name.startsWith('autobrow_alarm_')) {
-        const scriptId = alarm.name.replace('autobrow_alarm_', '');
-        const script = await storage.getScript(scriptId);
-        if (script && script.enabled) {
-          console.log(`[Autobrow Scheduler] Executing scheduled alarm for: ${script.name}`);
-          await storage.addLog({
-            scriptId: script.id,
-            scriptName: script.name,
-            level: 'info',
-            message: `Scheduled recurring trigger executed (interval: ${alarm.periodInMinutes}m)`,
-            timestamp: Date.now(),
-            url: 'background:scheduler',
-          });
-
-          if (chrome.notifications?.create) {
-            chrome.notifications.create({
-              type: 'basic',
-              iconUrl: chrome.runtime.getURL('/icon/128.png'),
-              title: `Autobrow: ${script.name}`,
-              message: `Scheduled task triggered (${alarm.periodInMinutes}m cycle)`,
-            });
-          }
-        }
+        const scheduleId = alarm.name.replace('autobrow_alarm_', '');
+        console.log(`[Autobrow Scheduler] Triggered alarm: ${alarm.name}`);
+        await ScheduleEngine.executeScheduledTask(scheduleId);
       }
     });
   }

@@ -17,6 +17,7 @@ const ScrapedDataInspector = React.lazy(() => import('./components/ScrapedDataIn
 const SystemDiagnostics = React.lazy(() => import('./components/SystemDiagnostics').then((m) => ({ default: m.SystemDiagnostics })));
 const SecurityFirewall = React.lazy(() => import('./components/SecurityFirewall').then((m) => ({ default: m.SecurityFirewall })));
 const BatchOrchestrator = React.lazy(() => import('./components/BatchOrchestrator').then((m) => ({ default: m.BatchOrchestrator })));
+const TaskScheduler = React.lazy(() => import('./components/TaskScheduler').then((m) => ({ default: m.TaskScheduler })));
 
 function TabLoading() {
   return (
@@ -50,7 +51,7 @@ import {
   Layers,
 } from 'lucide-react';
 
-type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'batch' | 'datasets' | 'firewall' | 'diagnostics' | 'vault' | 'templates' | 'logs' | 'settings';
+type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'batch' | 'scheduler' | 'datasets' | 'firewall' | 'diagnostics' | 'vault' | 'templates' | 'logs' | 'settings';
 
 export default function OptionsApp() {
   const [activeTab, setActiveTab] = useState<NavigationTab>('scripts');
@@ -415,6 +416,18 @@ export default function OptionsApp() {
             </button>
 
             <button
+              onClick={() => setActiveTab('scheduler')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeTab === 'scheduler'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+              }`}
+            >
+              <Clock className="w-4 h-4 text-indigo-400" />
+              <span>Automated Schedules</span>
+            </button>
+
+            <button
               onClick={() => setActiveTab('datasets')}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                 activeTab === 'datasets'
@@ -651,6 +664,12 @@ export default function OptionsApp() {
         {activeTab === 'batch' && (
           <div className="h-full overflow-hidden">
             <BatchOrchestrator scripts={scripts} />
+          </div>
+        )}
+
+        {activeTab === 'scheduler' && (
+          <div className="h-full overflow-hidden">
+            <TaskScheduler scripts={scripts} />
           </div>
         )}
 

@@ -3,6 +3,8 @@ import { storage } from '../../../utils/storage';
 import { VaultEngine } from '../../../utils/automation-modules/vault';
 import { validateScriptCode, RequestRateLimiter, validateScriptConnect, sanitizeHtml } from '../../../utils/security';
 import { doesScriptMatchUrl } from '../../../utils/matcher';
+import { StealthEngine } from '../../../utils/automation-modules/stealth-engine';
+import { SubresourceManager } from '../../../utils/automation-modules/subresource-manager';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -40,6 +42,8 @@ export function SystemDiagnostics() {
     { id: 'rateLimiter', name: 'Token Bucket Rate Limiter', category: 'core', status: 'pending', details: 'Verifies burst consumption and request throttling' },
     { id: 'egress', name: 'Outbound Egress Network Firewall', category: 'security', status: 'pending', details: 'Enforces @connect domain permissions and blocks unauthorized C2 exfiltration' },
     { id: 'xss', name: 'DOM XSS HTML Sanitizer', category: 'security', status: 'pending', details: 'Neutralizes malicious <script> tags, iframes, and on* event injection' },
+    { id: 'stealth', name: 'Stealth Anti-Detection Engine', category: 'core', status: 'pending', details: 'Verifies navigator.webdriver masking and Canvas fingerprint noise protection' },
+    { id: 'sri', name: 'Subresource SRI Cryptographic Hash Guard', category: 'security', status: 'pending', details: 'Validates SHA-256 integrity verification and remote code tampering rejection' },
   ]);
 
   const [systemStats, setSystemStats] = useState<{
@@ -233,6 +237,49 @@ export function SystemDiagnostics() {
       }
     } catch (err: any) {
       updateDiag('xss', { status: 'fail', error: err.message });
+    }
+
+    // 9. Stealth Anti-Detection Engine
+    updateDiag('stealth', { status: 'running' });
+    const stealthStart = performance.now();
+    try {
+      StealthEngine.applyStealth();
+      const stealthTime = Math.round(performance.now() - stealthStart);
+      const isMasked = typeof navigator !== 'undefined' ? navigator.webdriver === false : true;
+      if (isMasked && StealthEngine.isStealthActive()) {
+        updateDiag('stealth', { status: 'pass', durationMs: stealthTime, details: `navigator.webdriver masked (false) & Canvas noise wrapper verified in ${stealthTime}ms` });
+      } else {
+        updateDiag('stealth', { status: 'fail', error: 'Stealth evasion flag mismatch' });
+      }
+    } catch (err: any) {
+      updateDiag('stealth', { status: 'fail', error: err.message });
+    }
+
+    // 10. Subresource SRI Cryptographic Hash Guard
+    updateDiag('sri', { status: 'running' });
+    const sriStart = performance.now();
+    try {
+      const sampleContent = 'console.log("Safe library v1.0.0");';
+      const sampleHash = await SubresourceManager.computeHash(sampleContent, 'SHA-256');
+
+      const passCheck = await SubresourceManager.verifyIntegrity(sampleContent, {
+        algorithm: 'sha256',
+        hash: sampleHash,
+      });
+
+      const failCheck = await SubresourceManager.verifyIntegrity(sampleContent, {
+        algorithm: 'sha256',
+        hash: '0000000000000000000000000000000000000000000000000000000000000000',
+      });
+
+      const sriTime = Math.round(performance.now() - sriStart);
+      if (passCheck.valid && !failCheck.valid) {
+        updateDiag('sri', { status: 'pass', durationMs: sriTime, details: `SHA-256 digest validated and altered hash rejected in ${sriTime}ms` });
+      } else {
+        updateDiag('sri', { status: 'fail', error: 'SRI cryptographic hash verification failure' });
+      }
+    } catch (err: any) {
+      updateDiag('sri', { status: 'fail', error: err.message });
     }
 
     setIsRunning(false);
