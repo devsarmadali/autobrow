@@ -6,6 +6,7 @@ import { CodeEditor } from './components/CodeEditor';
 import { ScriptList } from './components/ScriptList';
 import { CVProfileManager } from './components/CVProfileManager';
 import { TemplateLibrary } from './components/TemplateLibrary';
+import { MacroStudio } from './components/MacroStudio';
 import { LogsViewer } from './components/LogsViewer';
 import { SettingsView } from './components/SettingsView';
 import {
@@ -13,6 +14,7 @@ import {
   FileText,
   User,
   Sparkles,
+  Workflow,
   Terminal,
   Settings,
   Save,
@@ -22,7 +24,7 @@ import {
   Plus,
 } from 'lucide-react';
 
-type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'templates' | 'logs' | 'settings';
+type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'templates' | 'macros' | 'logs' | 'settings';
 
 export default function OptionsApp() {
   const [activeTab, setActiveTab] = useState<NavigationTab>('scripts');
@@ -290,6 +292,18 @@ export default function OptionsApp() {
             </button>
 
             <button
+              onClick={() => setActiveTab('macros')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeTab === 'macros'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+              }`}
+            >
+              <Workflow className="w-4 h-4 text-indigo-400" />
+              <span>Macro & Workflow Studio</span>
+            </button>
+
+            <button
               onClick={() => setActiveTab('logs')}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                 activeTab === 'logs'
@@ -404,6 +418,12 @@ export default function OptionsApp() {
         {activeTab === 'templates' && (
           <div className="p-6 h-full overflow-hidden">
             <TemplateLibrary onSelectTemplate={handleSelectTemplate} />
+          </div>
+        )}
+
+        {activeTab === 'macros' && (
+          <div className="p-6 h-full overflow-hidden">
+            <MacroStudio onConvertToScript={handleSelectTemplate} />
           </div>
         )}
 

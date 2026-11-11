@@ -3,8 +3,20 @@ import { FormAutomationEngine, FormMatchReport } from './automation-modules/form
 import { BatchQueueRunner, QueueOptions, TaskResult } from './automation-modules/batch-runner';
 import { DataExportEngine } from './automation-modules/data-exporter';
 import { ElementPicker } from './automation-modules/element-picker';
+import { MacroEngine, MacroWorkflow, MacroStep } from './automation-modules/macro-engine';
+import { ScraperEngine, FieldMapping } from './automation-modules/scraper-engine';
 
-export { FormAutomationEngine, BatchQueueRunner, DataExportEngine, ElementPicker };
+export {
+  FormAutomationEngine,
+  BatchQueueRunner,
+  DataExportEngine,
+  ElementPicker,
+  MacroEngine,
+  ScraperEngine,
+  type MacroWorkflow,
+  type MacroStep,
+  type FieldMapping,
+};
 
 /**
  * Dispatches realistic input events on an HTML element so React, Vue, Angular,
@@ -182,6 +194,20 @@ export function createAutobrowHelper(
     ): Promise<TaskResult<T, R>[]> {
       const runner = new BatchQueueRunner(items, worker, options);
       return runner.run();
+    },
+
+    /**
+     * Extracts structured tabular data from an HTML table.
+     */
+    scrapeTable(tableSelector: string): Array<Record<string, string>> {
+      return ScraperEngine.extractTable(tableSelector);
+    },
+
+    /**
+     * Extracts structured repeating cards using field selector/attribute mappings.
+     */
+    scrapeCards(containerSelector: string, mappings: FieldMapping[]): Array<Record<string, string | null>> {
+      return ScraperEngine.extractCards(containerSelector, mappings);
     },
 
     /**
