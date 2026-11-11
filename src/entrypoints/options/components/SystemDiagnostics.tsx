@@ -5,6 +5,9 @@ import { validateScriptCode, RequestRateLimiter, validateScriptConnect, sanitize
 import { doesScriptMatchUrl } from '../../../utils/matcher';
 import { StealthEngine } from '../../../utils/automation-modules/stealth-engine';
 import { SubresourceManager } from '../../../utils/automation-modules/subresource-manager';
+import { DataPipelineEngine } from '../../../utils/automation-modules/data-pipeline';
+import { CSPGuard } from '../../../utils/automation-modules/csp-guard';
+import { WebhookDispatcher } from '../../../utils/automation-modules/webhook-dispatcher';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -44,6 +47,9 @@ export function SystemDiagnostics() {
     { id: 'xss', name: 'DOM XSS HTML Sanitizer', category: 'security', status: 'pending', details: 'Neutralizes malicious <script> tags, iframes, and on* event injection' },
     { id: 'stealth', name: 'Stealth Anti-Detection Engine', category: 'core', status: 'pending', details: 'Verifies navigator.webdriver masking and Canvas fingerprint noise protection' },
     { id: 'sri', name: 'Subresource SRI Cryptographic Hash Guard', category: 'security', status: 'pending', details: 'Validates SHA-256 integrity verification and remote code tampering rejection' },
+    { id: 'pipeline', name: 'Data Pipeline & Deduplication Engine', category: 'core', status: 'pending', details: 'Validates primary key deduplication and numeric normalization' },
+    { id: 'sandbox', name: 'Context Isolation & PostMessage Guard', category: 'security', status: 'pending', details: 'Enforces strict scope boundaries and blocks wildcard postMessage leaks' },
+    { id: 'webhook', name: 'HMAC-SHA256 Webhook & Outbound Signer', category: 'security', status: 'pending', details: 'Validates cryptographic payload signing and private SSRF rejection' },
   ]);
 
   const [systemStats, setSystemStats] = useState<{
@@ -280,6 +286,96 @@ export function SystemDiagnostics() {
       }
     } catch (err: any) {
       updateDiag('sri', { status: 'fail', error: err.message });
+    }
+
+    // 11. Data Pipeline & Deduplication Engine
+    updateDiag('pipeline', { status: 'running' });
+    const pipelineStart = performance.now();
+    try {
+      const sample = [
+        { id: '1', price: '$1,299.99', category: 'Laptop' },
+        { id: '1', price: '$1,299.99', category: 'Laptop' },
+        { id: '2', price: 'USD 450.00', category: 'Monitor' },
+      ];
+      const { deduped, removedCount } = DataPipelineEngine.deduplicate(sample, 'id');
+      const transformed = DataPipelineEngine.transformColumn(deduped, 'price', 'parse_number');
+      const pipelineTime = Math.round(performance.now() - pipelineStart);
+
+      if (removedCount === 1 && deduped.length === 2 && transformed[0].price === 1299.99) {
+        updateDiag('pipeline', {
+          status: 'pass',
+          durationMs: pipelineTime,
+          details: `Deduplicated redundant rows and parsed monetary floats in ${pipelineTime}ms`,
+        });
+      } else {
+        updateDiag('pipeline', { status: 'fail', error: 'Pipeline transformation integrity check failed' });
+      }
+    } catch (err: any) {
+      updateDiag('pipeline', { status: 'fail', error: err.message });
+    }
+
+    // 12. Context Isolation & PostMessage Guard
+    updateDiag('sandbox', { status: 'running' });
+    const sandboxStart = performance.now();
+    try {
+      const wrapped = CSPGuard.wrapScript('console.log("isolated");', 'test-script-1');
+      const starCheck = CSPGuard.validatePostMessageOrigin('*');
+      const safeOriginCheck = CSPGuard.validatePostMessageOrigin('https://api.github.com');
+      const sandboxTime = Math.round(performance.now() - sandboxStart);
+
+      if (
+        wrapped.includes("'use strict';") &&
+        wrapped.includes('__autobrow_sandbox_id') &&
+        !starCheck.safe &&
+        safeOriginCheck.safe
+      ) {
+        updateDiag('sandbox', {
+          status: 'pass',
+          durationMs: sandboxTime,
+          details: `Script sandbox scope sealed and wildcard postMessage intercepted in ${sandboxTime}ms`,
+        });
+      } else {
+        updateDiag('sandbox', { status: 'fail', error: 'Context boundary sandbox validation failed' });
+      }
+    } catch (err: any) {
+      updateDiag('sandbox', { status: 'fail', error: err.message });
+    }
+
+    // 13. HMAC-SHA256 Webhook & Outbound Signer
+    updateDiag('webhook', { status: 'running' });
+    const webhookStart = performance.now();
+    try {
+      const samplePayload = JSON.stringify({ event: 'diagnostic_ping', time: Date.now() });
+      const signature = await WebhookDispatcher.signPayload(samplePayload, 'autobrow-diag-secret');
+      const ssrfCheck = await WebhookDispatcher.dispatch(
+        {
+          id: 'diag_ssrf',
+          name: 'Blocked SSRF Target',
+          url: 'http://169.254.169.254/latest/meta-data/',
+          enabled: true,
+          events: ['manual_test'],
+        },
+        {
+          event: 'manual_test',
+          timestamp: Date.now(),
+          status: 'info',
+          source: 'diagnostics',
+          data: {},
+        }
+      );
+      const webhookTime = Math.round(performance.now() - webhookStart);
+
+      if (signature.length === 64 && !ssrfCheck.success && ssrfCheck.error?.includes('security firewall')) {
+        updateDiag('webhook', {
+          status: 'pass',
+          durationMs: webhookTime,
+          details: `HMAC-SHA256 signed (64-char hex) and private metadata IP blocked in ${webhookTime}ms`,
+        });
+      } else {
+        updateDiag('webhook', { status: 'fail', error: 'Webhook cryptographic signature or SSRF filter failed' });
+      }
+    } catch (err: any) {
+      updateDiag('webhook', { status: 'fail', error: err.message });
     }
 
     setIsRunning(false);

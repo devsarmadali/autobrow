@@ -4,6 +4,7 @@ import { storage } from '../../utils/storage';
 import { parseUserScript } from '../../utils/parser';
 import { validateScriptCode } from '../../utils/security';
 import { ScriptList } from './components/ScriptList';
+import { CommandPalette } from './components/CommandPalette';
 
 // Code-split heavy views for optimal initial paint performance
 const CodeEditor = React.lazy(() => import('./components/CodeEditor').then((m) => ({ default: m.CodeEditor })));
@@ -49,6 +50,7 @@ import {
   Database,
   Activity,
   Layers,
+  Search,
 } from 'lucide-react';
 
 type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'batch' | 'scheduler' | 'datasets' | 'firewall' | 'diagnostics' | 'vault' | 'templates' | 'logs' | 'settings';
@@ -61,15 +63,20 @@ export default function OptionsApp() {
   const [editorCode, setEditorCode] = useState<string>('');
   const [saveAlert, setSaveAlert] = useState<boolean>(false);
   const [testOutput, setTestOutput] = useState<{ status: 'idle' | 'running' | 'success' | 'error'; message: string; durationMs?: number } | null>(null);
+  const [isPaletteOpen, setIsPaletteOpen] = useState<boolean>(false);
 
   useEffect(() => {
     loadData();
     checkPrefilledMatch();
   }, []);
 
-  // Keyboard shortcuts (Ctrl+S to save, Ctrl+Enter to test run)
+  // Keyboard shortcuts (Ctrl+S to save, Ctrl+Enter to test run, Ctrl+K for command menu)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsPaletteOpen((prev) => !prev);
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSaveEditor();
@@ -322,6 +329,28 @@ export default function OptionsApp() {
     setTestOutput(null);
   };
 
+  const handleExportBackup = async () => {
+    const allScripts = await storage.getScripts();
+    const profiles = await storage.getCVProfiles();
+    const currentSettings = await storage.getSettings();
+
+    const backup = {
+      version: '1.0.0',
+      timestamp: Date.now(),
+      scripts: allScripts,
+      cvProfiles: profiles,
+      settings: currentSettings,
+    };
+
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `autobrow-full-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // Real-time security scan of editor code
   const securityReport = activeTab === 'editor' ? validateScriptCode(editorCode) : { safe: true, warnings: [] };
 
@@ -342,6 +371,22 @@ export default function OptionsApp() {
               </div>
               <div className="text-[11px] text-slate-400">Enterprise Automation Suite</div>
             </div>
+          </div>
+
+          {/* Command Menu Quick Action */}
+          <div className="px-3 pt-3 pb-1">
+            <button
+              onClick={() => setIsPaletteOpen(true)}
+              className="w-full px-3 py-2 bg-slate-900 hover:bg-slate-850 border border-slate-800 rounded-lg text-slate-400 hover:text-slate-200 flex items-center justify-between text-xs transition-colors group"
+            >
+              <div className="flex items-center gap-2">
+                <Search className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-400 transition-colors" />
+                <span>Command Menu</span>
+              </div>
+              <kbd className="text-[10px] font-mono px-1.5 py-0.5 bg-slate-950 border border-slate-700/60 rounded text-slate-400">
+                Ctrl K
+              </kbd>
+            </button>
           </div>
 
           {/* Nav Items */}
@@ -716,6 +761,17 @@ export default function OptionsApp() {
         )}
         </Suspense>
       </main>
+
+      {/* Global Command Palette (Ctrl+K) */}
+      <CommandPalette
+        isOpen={isPaletteOpen}
+        onClose={() => setIsPaletteOpen(false)}
+        onNavigate={(tab) => setActiveTab(tab)}
+        scripts={scripts}
+        onSelectScript={(script) => handleEditScript(script)}
+        onNewScript={() => handleNewScript()}
+        onExportBackup={handleExportBackup}
+      />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { ScrapedDataset } from '../../../types/script';
 import { storage } from '../../../utils/storage';
 import { DataExportEngine } from '../../../utils/automation-modules/data-exporter';
+import { DataPipelineEngine, FilterOperator, TransformAction } from '../../../utils/automation-modules/data-pipeline';
 import {
   Database,
   Download,
@@ -24,6 +25,9 @@ import {
   Type,
   CheckCircle2,
   Cpu,
+  SlidersHorizontal,
+  Scissors,
+  Sparkles,
 } from 'lucide-react';
 
 export function ScrapedDataInspector() {
@@ -32,12 +36,34 @@ export function ScrapedDataInspector() {
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [previewRow, setPreviewRow] = useState<Record<string, any> | null>(null);
-  const [viewMode, setViewMode] = useState<'table' | 'analytics'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'analytics' | 'pipeline'>('table');
+  const [pipelineToast, setPipelineToast] = useState<string | null>(null);
+
+  // Pipeline form states
+  const [dedupCol, setDedupCol] = useState<string>('');
+  const [filterCol, setFilterCol] = useState<string>('');
+  const [filterOp, setFilterOp] = useState<FilterOperator>('not_empty');
+  const [filterVal, setFilterVal] = useState<string>('');
+  const [transCol, setTransCol] = useState<string>('');
+  const [transAction, setTransAction] = useState<TransformAction>('parse_number');
+  const [transPattern, setTransPattern] = useState<string>('');
+  const [transReplace, setTransReplace] = useState<string>('');
+  const [dropCol, setDropCol] = useState<string>('');
+
   const pageSize = 15;
 
   useEffect(() => {
     loadDatasets();
   }, []);
+
+  useEffect(() => {
+    if (selectedDataset && selectedDataset.columns.length > 0) {
+      if (!dedupCol) setDedupCol(selectedDataset.columns[0]);
+      if (!filterCol) setFilterCol(selectedDataset.columns[0]);
+      if (!transCol) setTransCol(selectedDataset.columns[0]);
+      if (!dropCol) setDropCol(selectedDataset.columns[0]);
+    }
+  }, [selectedDataset]);
 
   async function loadDatasets() {
     const list = await storage.getDatasets();
@@ -66,6 +92,67 @@ export function ScrapedDataInspector() {
       await storage.clearDatasets();
       setDatasets([]);
       setSelectedDataset(null);
+    }
+  }
+
+  function showPipelineToast(msg: string) {
+    setPipelineToast(msg);
+    setTimeout(() => setPipelineToast(null), 3000);
+  }
+
+  async function updateCurrentDataset(updatedRecords: Record<string, any>[], updatedCols?: string[]) {
+    if (!selectedDataset) return;
+    const cols = updatedCols || selectedDataset.columns;
+    const modified: ScrapedDataset = {
+      ...selectedDataset,
+      records: updatedRecords,
+      columns: cols,
+      recordCount: updatedRecords.length,
+      updatedAt: Date.now(),
+    };
+    await storage.saveDataset({
+      id: modified.id,
+      name: modified.name,
+      records: modified.records,
+      columns: cols,
+      sourceUrl: modified.sourceUrl,
+    });
+    await loadDatasets();
+    setSelectedDataset(modified);
+  }
+
+  async function handleApplyDedup() {
+    if (!selectedDataset || !dedupCol) return;
+    const { deduped, removedCount } = DataPipelineEngine.deduplicate(selectedDataset.records, dedupCol);
+    await updateCurrentDataset(deduped);
+    showPipelineToast(`Deduplicated: removed ${removedCount} duplicate rows on "${dedupCol}" ✨`);
+  }
+
+  async function handleApplyFilter() {
+    if (!selectedDataset || !filterCol) return;
+    const beforeCount = selectedDataset.records.length;
+    const filtered = DataPipelineEngine.filter(selectedDataset.records, filterCol, filterOp, filterVal);
+    await updateCurrentDataset(filtered);
+    showPipelineToast(`Filtered: kept ${filtered.length} of ${beforeCount} rows`);
+  }
+
+  async function handleApplyTransform() {
+    if (!selectedDataset || !transCol) return;
+    const transformed = DataPipelineEngine.transformColumn(selectedDataset.records, transCol, transAction, {
+      regexPattern: transPattern,
+      replacement: transReplace,
+    });
+    await updateCurrentDataset(transformed);
+    showPipelineToast(`Transformed: applied ${transAction} to "${transCol}"`);
+  }
+
+  async function handleApplyDrop() {
+    if (!selectedDataset || !dropCol) return;
+    if (confirm(`Drop column "${dropCol}" from all records?`)) {
+      const dropped = DataPipelineEngine.dropColumns(selectedDataset.records, [dropCol]);
+      const newCols = selectedDataset.columns.filter((c) => c !== dropCol);
+      await updateCurrentDataset(dropped, newCols);
+      showPipelineToast(`Dropped column "${dropCol}"`);
     }
   }
 
@@ -335,6 +422,15 @@ export function ScrapedDataInspector() {
                     <BarChart3 className="w-3.5 h-3.5" />
                     <span>Data Profiler</span>
                   </button>
+                  <button
+                    onClick={() => setViewMode('pipeline')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md flex items-center gap-1.5 transition-colors ${
+                      viewMode === 'pipeline' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Pipeline & Clean</span>
+                  </button>
                 </div>
 
                 <button
@@ -361,7 +457,7 @@ export function ScrapedDataInspector() {
               </div>
             </div>
 
-            {viewMode === 'table' ? (
+            {viewMode === 'table' && (
               <>
                 {/* Filter / Search Bar */}
                 <div className="px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-950 flex items-center gap-2">
@@ -461,7 +557,9 @@ export function ScrapedDataInspector() {
                   </div>
                 </div>
               </>
-            ) : (
+            )}
+
+            {viewMode === 'analytics' && (
               /* Data Profiler / Analytics View */
               <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-950">
                 {analytics && (
@@ -637,6 +735,231 @@ export function ScrapedDataInspector() {
                     </div>
                   </>
                 )}
+              </div>
+            )}
+
+            {viewMode === 'pipeline' && (
+              /* Data Pipeline & Cleaning Studio */
+              <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-slate-950">
+                {pipelineToast && (
+                  <div className="p-3 bg-emerald-950/80 border border-emerald-800 text-emerald-200 text-xs rounded-lg flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>{pipelineToast}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Action 1: Deduplication */}
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-white font-bold text-xs uppercase tracking-wider">
+                      <Scissors className="w-4 h-4 text-indigo-400" />
+                      <span>Smart Deduplication</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Eliminate duplicate rows by matching unique values in a key column (e.g. URL, Product ID).
+                    </p>
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-semibold text-slate-400 uppercase">Key Column</label>
+                      <select
+                        value={dedupCol}
+                        onChange={(e) => setDedupCol(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                      >
+                        {selectedDataset.columns.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      onClick={handleApplyDedup}
+                      className="w-full py-1.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      Remove Duplicate Rows
+                    </button>
+                  </div>
+
+                  {/* Action 2: Row Filter */}
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-white font-bold text-xs uppercase tracking-wider">
+                      <Filter className="w-4 h-4 text-emerald-400" />
+                      <span>Row Filter & Prune</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Keep rows matching criteria or prune empty / unwanted rows.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-semibold text-slate-400 uppercase">Column</label>
+                        <select
+                          value={filterCol}
+                          onChange={(e) => setFilterCol(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                        >
+                          {selectedDataset.columns.map((c) => (
+                            <option key={c} value={c}>{c}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-semibold text-slate-400 uppercase">Condition</label>
+                        <select
+                          value={filterOp}
+                          onChange={(e) => setFilterOp(e.target.value as FilterOperator)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                        >
+                          <option value="not_empty">Is Not Empty</option>
+                          <option value="contains">Contains</option>
+                          <option value="equals">Equals</option>
+                          <option value="starts_with">Starts With</option>
+                          <option value="greater_than">Greater Than (&gt;)</option>
+                          <option value="less_than">Less Than (&lt;)</option>
+                          <option value="regex">Regex Match</option>
+                        </select>
+                      </div>
+                    </div>
+                    {filterOp !== 'not_empty' && (
+                      <input
+                        type="text"
+                        placeholder="Value to compare..."
+                        value={filterVal}
+                        onChange={(e) => setFilterVal(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    )}
+                    <button
+                      onClick={handleApplyFilter}
+                      className="w-full py-1.5 px-3 bg-emerald-700/80 hover:bg-emerald-600 text-white rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      Filter Dataset Rows
+                    </button>
+                  </div>
+
+                  {/* Action 3: Column Transformation */}
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-white font-bold text-xs uppercase tracking-wider">
+                      <Sparkles className="w-4 h-4 text-amber-400" />
+                      <span>Field Transformation & Parsing</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Parse currency into numeric floats, trim spaces, extract regex groups, or format casing.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-semibold text-slate-400 uppercase">Column</label>
+                        <select
+                          value={transCol}
+                          onChange={(e) => setTransCol(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                        >
+                          {selectedDataset.columns.map((c) => (
+                            <option key={c} value={c}>{c}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-semibold text-slate-400 uppercase">Action</label>
+                        <select
+                          value={transAction}
+                          onChange={(e) => setTransAction(e.target.value as TransformAction)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                        >
+                          <option value="parse_number">Parse Numeric Number</option>
+                          <option value="trim">Trim Whitespace</option>
+                          <option value="lowercase">Lowercase</option>
+                          <option value="uppercase">Uppercase</option>
+                          <option value="titlecase">Title Case</option>
+                          <option value="regex_extract">Regex Extract</option>
+                          <option value="replace">Find & Replace</option>
+                        </select>
+                      </div>
+                    </div>
+                    {(transAction === 'regex_extract' || transAction === 'replace') && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Regex pattern (e.g. \d+)"
+                          value={transPattern}
+                          onChange={(e) => setTransPattern(e.target.value)}
+                          className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-white"
+                        />
+                        {transAction === 'replace' && (
+                          <input
+                            type="text"
+                            placeholder="Replacement string"
+                            value={transReplace}
+                            onChange={(e) => setTransReplace(e.target.value)}
+                            className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-white"
+                          />
+                        )}
+                      </div>
+                    )}
+                    <button
+                      onClick={handleApplyTransform}
+                      className="w-full py-1.5 px-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      Apply Column Transformation
+                    </button>
+                  </div>
+
+                  {/* Action 4: Column Drop */}
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center gap-2 text-white font-bold text-xs uppercase tracking-wider">
+                        <Trash2 className="w-4 h-4 text-rose-400" />
+                        <span>Drop Unwanted Column</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Permanently drop a column from all records to streamline exports.
+                      </p>
+                      <div className="mt-2 space-y-1.5">
+                        <label className="text-[10px] font-semibold text-slate-400 uppercase">Column to Drop</label>
+                        <select
+                          value={dropCol}
+                          onChange={(e) => setDropCol(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                        >
+                          {selectedDataset.columns.map((c) => (
+                            <option key={c} value={c}>{c}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <button
+                      onClick={handleApplyDrop}
+                      className="w-full py-1.5 px-3 bg-rose-950/60 hover:bg-rose-900 text-rose-300 border border-rose-800/60 rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      Drop Column
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Data Preview */}
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+                  <div className="flex items-center justify-between mb-3 text-xs font-bold text-slate-300">
+                    <span>Cleaned Sample (First 5 Rows of {selectedDataset.recordCount})</span>
+                    <span className="font-mono text-slate-500 text-[11px]">{selectedDataset.columns.length} columns</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px] text-slate-300">
+                      <thead className="bg-slate-950 text-slate-400">
+                        <tr>
+                          {selectedDataset.columns.map((c) => (
+                            <th key={c} className="py-1.5 px-2 border-b border-slate-800">{c}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-850">
+                        {selectedDataset.records.slice(0, 5).map((row, idx) => (
+                          <tr key={idx} className="hover:bg-slate-950/40">
+                            {selectedDataset.columns.map((c) => (
+                              <td key={c} className="py-1.5 px-2 max-w-xs truncate">{String(row[c] ?? '')}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             )}
           </>
