@@ -1,25 +1,20 @@
 import { CVProfile } from '../types/script';
+import { FormAutomationEngine, FormMatchReport } from './automation-modules/form-engine';
+import { BatchQueueRunner, QueueOptions, TaskResult } from './automation-modules/batch-runner';
+import { DataExportEngine } from './automation-modules/data-exporter';
+import { ElementPicker } from './automation-modules/element-picker';
+
+export { FormAutomationEngine, BatchQueueRunner, DataExportEngine, ElementPicker };
 
 /**
  * Dispatches realistic input events on an HTML element so React, Vue, Angular,
  * and vanilla forms recognize the new value.
  */
-export function setNativeValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string): void {
-  const valueSetter = Object.getOwnPropertyDescriptor(element, 'value')?.set;
-  const prototype = Object.getPrototypeOf(element);
-  const prototypeValueSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
-
-  if (prototypeValueSetter && valueSetter !== prototypeValueSetter) {
-    prototypeValueSetter.call(element, value);
-  } else if (valueSetter) {
-    valueSetter.call(element, value);
-  } else {
-    element.value = value;
-  }
-
-  element.dispatchEvent(new Event('input', { bubbles: true }));
-  element.dispatchEvent(new Event('change', { bubbles: true }));
-  element.dispatchEvent(new Event('blur', { bubbles: true }));
+export function setNativeValue(
+  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  value: string
+): void {
+  FormAutomationEngine.setInputValue(element, value);
 }
 
 /**
@@ -62,7 +57,6 @@ export function createAutobrowHelper(
           subtree: true,
         });
 
-        // Timeout fallback
         setTimeout(() => {
           observer.disconnect();
           resolve(document.querySelector(selector));
@@ -103,7 +97,11 @@ export function createAutobrowHelper(
     /**
      * Types text into an input or textarea element with React/Vue-compatible event dispatching.
      */
-    async type(target: string | Element, text: string, options: { delay?: number; clear?: boolean } = {}): Promise<boolean> {
+    async type(
+      target: string | Element,
+      text: string,
+      options: { delay?: number; clear?: boolean } = {}
+    ): Promise<boolean> {
       const el = typeof target === 'string' ? document.querySelector(target) : target;
       if (!el || !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
 
@@ -123,6 +121,15 @@ export function createAutobrowHelper(
 
       el.blur();
       return true;
+    },
+
+    /**
+     * Selects an option in a `<select>` dropdown element.
+     */
+    select(target: string | HTMLSelectElement, valueOrLabel: string): boolean {
+      const el = typeof target === 'string' ? document.querySelector<HTMLSelectElement>(target) : target;
+      if (!el || !(el instanceof HTMLSelectElement)) return false;
+      return FormAutomationEngine.selectOption(el, valueOrLabel);
     },
 
     /**
@@ -153,124 +160,86 @@ export function createAutobrowHelper(
     },
 
     /**
-     * Intelligently scans form fields on the current page and autofills them
-     * using the saved CV Profile data (first name, last name, email, phone, links, experience, etc.).
+     * High-level intelligent form filler using the FormAutomationEngine.
      */
-    async smartFillCV(profileName?: string): Promise<{ filledCount: number; matchedFields: Array<{ name: string; value: string }> }> {
-      const profile: CVProfile | null = await this.getCVProfile(profileName);
+    async smartFillCV(profileName?: string): Promise<FormMatchReport> {
+      const profile = await this.getCVProfile(profileName);
       if (!profile) {
         console.warn('[Autobrow] No CV profile found to autofill.');
-        return { filledCount: 0, matchedFields: [] };
+        return { filledCount: 0, totalInputsFound: 0, matchedFields: [], skippedFields: [] };
       }
 
-      const p = profile.personal;
-      const fieldMap: Record<string, string> = {
-        // Names
-        'first_name': p.firstName,
-        'firstname': p.firstName,
-        'fname': p.firstName,
-        'last_name': p.lastName,
-        'lastname': p.lastName,
-        'lname': p.lastName,
-        'full_name': p.fullName,
-        'fullname': p.fullName,
-        'name': p.fullName,
-
-        // Contact
-        'email': p.email,
-        'email_address': p.email,
-        'phone': p.phone,
-        'tel': p.phone,
-        'telephone': p.phone,
-        'mobile': p.phone,
-        'cell': p.phone,
-
-        // Location
-        'address': p.address,
-        'street': p.address,
-        'city': p.city,
-        'state': p.state,
-        'province': p.state,
-        'zip': p.postalCode,
-        'postal': p.postalCode,
-        'zipcode': p.postalCode,
-        'country': p.country,
-
-        // Profiles / Links
-        'linkedin': p.linkedin,
-        'github': p.github,
-        'portfolio': p.portfolio,
-        'website': p.portfolio,
-
-        // Narrative
-        'summary': p.summary,
-        'about': p.summary,
-        'cover_letter': p.summary,
-        'bio': p.summary,
-      };
-
-      // Add custom fields
-      if (profile.customFields) {
-        for (const [k, v] of Object.entries(profile.customFields)) {
-          fieldMap[k.toLowerCase().replace(/[\s-_]+/g, '')] = v;
-        }
-      }
-
-      const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-        'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([disabled]), textarea:not([disabled]), select:not([disabled])'
-      ));
-
-      let filledCount = 0;
-      const matchedFields: Array<{ name: string; value: string }> = [];
-
-      for (const input of inputs) {
-        // Find descriptor tokens
-        const id = (input.id || '').toLowerCase();
-        const name = (input.name || '').toLowerCase();
-        const placeholder = (input.placeholder || '').toLowerCase();
-        const ariaLabel = (input.getAttribute('aria-label') || '').toLowerCase();
-        const autocomplete = (input.autocomplete || '').toLowerCase();
-
-        // Check associated label
-        let labelText = '';
-        if (input.labels && input.labels.length > 0) {
-          labelText = input.labels[0].innerText.toLowerCase();
-        } else if (input.id) {
-          const l = document.querySelector(`label[for="${input.id}"]`);
-          if (l) labelText = (l as HTMLElement).innerText.toLowerCase();
-        }
-
-        const tokens = [name, id, placeholder, ariaLabel, autocomplete, labelText].filter(Boolean);
-        let matchedValue: string | null = null;
-        let matchedKeyName = '';
-
-        for (const [key, value] of Object.entries(fieldMap)) {
-          if (!value) continue;
-          // Check if any token matches or contains the key
-          const isMatch = tokens.some((token) => {
-            const cleanToken = token.replace(/[\s-_]+/g, '');
-            return cleanToken.includes(key) || key.includes(cleanToken);
-          });
-
-          if (isMatch) {
-            matchedValue = value;
-            matchedKeyName = key;
-            break;
-          }
-        }
-
-        if (matchedValue && !input.value) {
-          setNativeValue(input, matchedValue);
-          filledCount++;
-          matchedFields.push({ name: input.name || input.id || matchedKeyName, value: matchedValue });
-        }
-      }
-
-      return { filledCount, matchedFields };
+      return FormAutomationEngine.autofill(profile);
     },
 
     /**
-     * Renders a lightweight, non-intrusive floating toast notification on the page.
+     * Runs a batch queue of tasks with concurrency, automatic retries, and delay pacing.
+     */
+    queue<T, R = any>(
+      items: T[],
+      worker: (item: T, index: number) => Promise<R>,
+      options?: QueueOptions<T>
+    ): Promise<TaskResult<T, R>[]> {
+      const runner = new BatchQueueRunner(items, worker, options);
+      return runner.run();
+    },
+
+    /**
+     * Exports structured records to CSV and triggers local download.
+     */
+    exportCSV<T extends Record<string, any>>(records: T[], filename: string = 'export.csv'): void {
+      const csv = DataExportEngine.toCSV(records);
+      DataExportEngine.downloadFile(csv, filename, 'text/csv;charset=utf-8;');
+    },
+
+    /**
+     * Exports structured records to formatted JSON and triggers local download.
+     */
+    exportJSON<T>(records: T, filename: string = 'export.json'): void {
+      const json = JSON.stringify(records, null, 2);
+      DataExportEngine.downloadFile(json, filename, 'application/json');
+    },
+
+    /**
+     * Opens the interactive visual element inspector on the page to discover CSS selectors.
+     */
+    pickElement(): Promise<string | null> {
+      const picker = new ElementPicker();
+      return picker.start();
+    },
+
+    /**
+     * Automated pagination runner: executes an action on current page, clicks 'nextSelector',
+     * and repeats up to maxPages.
+     */
+    async paginate(options: {
+      nextSelector: string;
+      maxPages?: number;
+      delayBetweenPagesMs?: number;
+      pageAction: (pageNumber: number) => Promise<void>;
+    }): Promise<{ totalPagesProcessed: number }> {
+      const maxPages = options.maxPages || 10;
+      const delay = options.delayBetweenPagesMs || 2000;
+      let pageNumber = 1;
+
+      while (pageNumber <= maxPages) {
+        await options.pageAction(pageNumber);
+
+        if (pageNumber >= maxPages) break;
+
+        const nextBtn = document.querySelector(options.nextSelector);
+        if (!nextBtn) break;
+
+        await this.click(nextBtn);
+        await this.sleep(delay);
+        pageNumber++;
+      }
+
+      return { totalPagesProcessed: pageNumber };
+    },
+
+    /**
+     * Renders a lightweight floating toast notification on the page.
      */
     toast(message: string, duration: number = 3500) {
       const id = 'autobrow-toast-container';
@@ -299,13 +268,12 @@ export function createAutobrowHelper(
         border: 1px solid #6366f1;
         padding: 10px 16px;
         border-radius: 8px;
-        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4), 0 8px 10px -6px rgba(0, 0, 0, 0.3);
+        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);
         font-size: 13px;
         font-weight: 500;
         display: flex;
         align-items: center;
         gap: 8px;
-        animation: autobrow-slide-in 0.25s ease-out;
         pointer-events: auto;
       `;
       toast.innerHTML = `<span style="display:inline-block;width:8px;height:8px;background:#10b981;border-radius:50%"></span> ${message}`;

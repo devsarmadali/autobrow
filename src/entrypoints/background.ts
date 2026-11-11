@@ -2,6 +2,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { storage } from '../utils/storage';
 import { doesScriptMatchUrl } from '../utils/matcher';
 import { ExtensionMessage } from '../types/script';
+import { validateSender, validateUrl, sanitizeFilename, sanitizeStorageKey } from '../utils/security';
 
 export default defineBackground(() => {
   console.log('[Autobrow] Background Service Worker initialized.');
@@ -13,16 +14,31 @@ export default defineBackground(() => {
 
   // Handle messages from content scripts and UI pages
   chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
+    // 1. Security check: Validate sender origin
+    if (!validateSender(sender)) {
+      sendResponse({ error: 'Unauthorized sender' });
+      return false;
+    }
+
     handleMessage(message, sender)
       .then(sendResponse)
       .catch((error) => sendResponse({ error: error?.message || 'Unknown error' }));
     return true; // Keep sendResponse channel open for async replies
   });
 
+  // Debounced tab badge updater
+  let badgeUpdateTimeout: any = null;
+  const debouncedUpdateBadge = (tabId: number, url: string) => {
+    clearTimeout(badgeUpdateTimeout);
+    badgeUpdateTimeout = setTimeout(() => {
+      updateTabBadge(tabId, url);
+    }, 100);
+  };
+
   // Update badge on tab navigation
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status === 'complete' && tab.url) {
-      updateTabBadge(tabId, tab.url);
+      debouncedUpdateBadge(tabId, tab.url);
     }
   });
 
@@ -31,7 +47,7 @@ export default defineBackground(() => {
     try {
       const tab = await chrome.tabs.get(activeInfo.tabId);
       if (tab?.url) {
-        updateTabBadge(activeInfo.tabId, tab.url);
+        debouncedUpdateBadge(activeInfo.tabId, tab.url);
       }
     } catch {
       // Tab might have closed
@@ -73,6 +89,13 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
 
     case 'EXECUTE_GM_XHR': {
       const { details } = message;
+
+      // Security check: Validate URL
+      const urlValidation = validateUrl(details.url);
+      if (!urlValidation.valid) {
+        return { error: `Blocked by Autobrow Security: ${urlValidation.error}` };
+      }
+
       try {
         const fetchOptions: RequestInit = {
           method: details.method || 'GET',
@@ -103,21 +126,29 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
     }
 
     case 'DOWNLOAD_FILE': {
+      // Security check: Validate URL and sanitize filename
+      const urlValidation = validateUrl(message.url);
+      if (!urlValidation.valid) {
+        return { error: `Blocked download: ${urlValidation.error}` };
+      }
+
+      const safeFilename = sanitizeFilename(message.filename);
+
       return new Promise((resolve, reject) => {
         if (!chrome.downloads?.download) {
-          return reject(new Error('Downloads API not available'));
+          return reject(new Error('Downloads API not available in this browser environment'));
         }
         chrome.downloads.download(
           {
             url: message.url,
-            filename: message.filename || undefined,
+            filename: safeFilename || undefined,
             saveAs: false,
           },
           (downloadId) => {
             if (chrome.runtime.lastError) {
               reject(new Error(chrome.runtime.lastError.message));
             } else {
-              resolve({ success: true, downloadId });
+              resolve({ success: true, downloadId, filename: safeFilename });
             }
           }
         );
@@ -125,17 +156,20 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
     }
 
     case 'GET_STORAGE_VALUE': {
-      const value = await storage.getScriptGMValue(message.scriptId, message.key);
+      const safeKey = sanitizeStorageKey(message.key);
+      const value = await storage.getScriptGMValue(message.scriptId, safeKey);
       return { value };
     }
 
     case 'SET_STORAGE_VALUE': {
-      await storage.setScriptGMValue(message.scriptId, message.key, message.value);
+      const safeKey = sanitizeStorageKey(message.key);
+      await storage.setScriptGMValue(message.scriptId, safeKey, message.value);
       return { success: true };
     }
 
     case 'DELETE_STORAGE_VALUE': {
-      await storage.deleteScriptGMValue(message.scriptId, message.key);
+      const safeKey = sanitizeStorageKey(message.key);
+      await storage.deleteScriptGMValue(message.scriptId, safeKey);
       return { success: true };
     }
 
@@ -168,6 +202,10 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
     }
 
     case 'OPEN_TAB': {
+      const urlValidation = validateUrl(message.url);
+      if (!urlValidation.valid) {
+        return { error: `Blocked invalid URL: ${urlValidation.error}` };
+      }
       chrome.tabs.create({ url: message.url, active: message.active !== false });
       return { success: true };
     }

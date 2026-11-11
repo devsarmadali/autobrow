@@ -2,26 +2,27 @@ import React, { useEffect, useState } from 'react';
 import { storage } from '../../utils/storage';
 import { doesScriptMatchUrl } from '../../utils/matcher';
 import { UserScript } from '../../types/script';
-import { Settings, Plus, Play, Sparkles, ExternalLink, Power, Check, AlertCircle } from 'lucide-react';
+import { Settings, Plus, Sparkles, ExternalLink, Check, Crosshair, Layers, Globe } from 'lucide-react';
 
 export default function PopupApp() {
   const [currentUrl, setCurrentUrl] = useState<string>('');
   const [currentHost, setCurrentHost] = useState<string>('');
+  const [currentTabId, setCurrentTabId] = useState<number | null>(null);
   const [scripts, setScripts] = useState<UserScript[]>([]);
   const [matchingScripts, setMatchingScripts] = useState<UserScript[]>([]);
-  const [extensionEnabled, setExtensionEnabled] = useState<boolean>(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false);
 
   useEffect(() => {
     loadData();
   }, []);
 
   async function loadData() {
-    // Get current tab URL
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const tab = tabs[0];
-        if (tab?.url) {
+        if (tab?.id && tab.url) {
+          setCurrentTabId(tab.id);
           setCurrentUrl(tab.url);
           try {
             const parsed = new URL(tab.url);
@@ -35,9 +36,6 @@ export default function PopupApp() {
 
     const allScripts = await storage.getScripts();
     setScripts(allScripts);
-
-    const settings = await storage.getSettings();
-    setExtensionEnabled(settings.showBadgeCount);
   }
 
   useEffect(() => {
@@ -57,86 +55,42 @@ export default function PopupApp() {
   }
 
   async function handleTriggerAutofill() {
-    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
-      chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
-        const tabId = tabs[0]?.id;
-        if (!tabId) return;
+    if (!currentTabId) return;
+    setIsProcessing(true);
 
-        try {
-          const profile = await storage.getCVProfiles().then((p) => p[0]);
-          if (!profile) {
-            flashMessage('No CV profile configured! Open Dashboard to add one.');
-            return;
-          }
-
-          // Execute smart fill in the active tab
-          chrome.scripting.executeScript({
-            target: { tabId },
-            func: (cvData: any) => {
-              const p = cvData.personal;
-              const fieldMap: Record<string, string> = {
-                firstname: p.firstName,
-                fname: p.firstName,
-                first_name: p.firstName,
-                lastname: p.lastName,
-                lname: p.lastName,
-                last_name: p.lastName,
-                fullname: p.fullName,
-                name: p.fullName,
-                email: p.email,
-                phone: p.phone,
-                tel: p.phone,
-                address: p.address,
-                city: p.city,
-                state: p.state,
-                zip: p.postalCode,
-                country: p.country,
-                linkedin: p.linkedin,
-                github: p.github,
-                portfolio: p.portfolio,
-                summary: p.summary,
-              };
-
-              if (cvData.customFields) {
-                for (const [k, v] of Object.entries(cvData.customFields)) {
-                  fieldMap[k.toLowerCase().replace(/[\s-_]+/g, '')] = v as string;
-                }
-              }
-
-              const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-                'input:not([type="hidden"]):not([type="submit"]):not([disabled]), textarea:not([disabled])'
-              ));
-
-              let count = 0;
-              for (const input of inputs) {
-                const id = (input.id || '').toLowerCase();
-                const name = (input.name || '').toLowerCase();
-                const placeholder = (input.placeholder || '').toLowerCase();
-                const tokens = [name, id, placeholder].filter(Boolean);
-
-                for (const [key, value] of Object.entries(fieldMap)) {
-                  if (!value) continue;
-                  const match = tokens.some((t) => t.includes(key) || key.includes(t));
-                  if (match && !input.value) {
-                    input.value = value;
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
-                    input.dispatchEvent(new Event('change', { bubbles: true }));
-                    count++;
-                    break;
-                  }
-                }
-              }
-              return count;
-            },
-            args: [profile],
-          }, (results) => {
-            const count = results?.[0]?.result || 0;
-            flashMessage(`Autofilled ${count} fields on this page!`);
-          });
-        } catch (err: any) {
-          flashMessage(`Error: ${err.message || 'Cannot inject into this page'}`);
+    try {
+      chrome.tabs.sendMessage(currentTabId, { type: 'EXECUTE_AUTOFILL_NOW' }, (response) => {
+        setIsProcessing(false);
+        if (chrome.runtime.lastError) {
+          flashMessage('Cannot autofill on this page: protected browser page');
+        } else if (response?.report) {
+          const count = response.report.filledCount;
+          flashMessage(count > 0 ? `Autofilled ${count} fields! 🎉` : 'No matching empty inputs found on page');
+        } else {
+          flashMessage('Autofill finished.');
         }
       });
+    } catch {
+      setIsProcessing(false);
+      flashMessage('Failed to trigger autofill');
+    }
+  }
+
+  async function handlePickElement() {
+    if (!currentTabId) return;
+
+    try {
+      chrome.tabs.sendMessage(currentTabId, { type: 'START_ELEMENT_PICKER' }, (response) => {
+        if (chrome.runtime.lastError) {
+          flashMessage('Cannot inspect on this page');
+        } else if (response?.selector) {
+          flashMessage(`Copied: ${response.selector}`);
+        }
+      });
+      // Close popup so user can click on page
+      window.close();
+    } catch {
+      flashMessage('Failed to start element inspector');
     }
   }
 
@@ -154,19 +108,19 @@ export default function PopupApp() {
 
   function flashMessage(msg: string) {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 3000);
+    setTimeout(() => setStatusMessage(null), 3500);
   }
 
   return (
-    <div className="flex flex-col h-full bg-slate-900 text-slate-100">
+    <div className="flex flex-col h-full bg-slate-900 text-slate-100 select-none">
       {/* Top Header */}
       <div className="flex items-center justify-between px-4 py-3 bg-slate-950 border-b border-slate-800">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white shadow-md shadow-indigo-600/30">
-            A
+        <div className="flex items-center gap-2.5">
+          <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-indigo-600 to-indigo-500 flex items-center justify-center font-bold text-white shadow-md shadow-indigo-600/30 text-sm">
+            ⚡
           </div>
           <div>
-            <div className="font-semibold text-sm tracking-tight text-white flex items-center gap-1.5">
+            <div className="font-bold text-sm tracking-tight text-white flex items-center gap-1.5">
               Autobrow
               <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-1.5 py-0.5 rounded font-mono font-medium">v1.0</span>
             </div>
@@ -175,26 +129,27 @@ export default function PopupApp() {
 
         <button
           onClick={() => openDashboard()}
-          title="Open Dashboard & Script Editor"
+          title="Open Full Dashboard & Editor"
           className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
         >
           <Settings className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Target Site Banner */}
-      <div className="px-4 py-2 bg-slate-850/80 border-b border-slate-800 flex items-center justify-between text-xs">
-        <div className="truncate max-w-[240px] text-slate-300 font-mono" title={currentUrl}>
-          {currentHost || 'Browser Page'}
+      {/* Target Site Bar */}
+      <div className="px-4 py-2 bg-slate-850 border-b border-slate-800 flex items-center justify-between text-xs">
+        <div className="flex items-center gap-1.5 truncate max-w-[230px] text-slate-300 font-mono text-[11px]" title={currentUrl}>
+          <Globe className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
+          <span className="truncate">{currentHost || 'Browser Page'}</span>
         </div>
-        <span className="text-[11px] font-medium text-indigo-400 bg-indigo-950/60 border border-indigo-800/40 px-2 py-0.5 rounded-full">
-          {matchingScripts.filter((s) => s.enabled).length} active
+        <span className="text-[10px] font-semibold text-indigo-300 bg-indigo-950/80 border border-indigo-700/40 px-2 py-0.5 rounded-full">
+          {matchingScripts.filter((s) => s.enabled).length} Active
         </span>
       </div>
 
-      {/* Status Alert */}
+      {/* Alert Banner */}
       {statusMessage && (
-        <div className="mx-3 mt-2 px-3 py-1.5 bg-indigo-950 border border-indigo-500/40 text-indigo-200 text-xs rounded-lg flex items-center gap-2 animate-fadeIn">
+        <div className="mx-3 mt-2 px-3 py-1.5 bg-indigo-950/90 border border-indigo-500/40 text-indigo-200 text-xs rounded-lg flex items-center gap-2">
           <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
           <span className="truncate">{statusMessage}</span>
         </div>
@@ -202,20 +157,22 @@ export default function PopupApp() {
 
       {/* Matched Scripts List */}
       <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2">
-        <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider px-1 pt-1">
-          Scripts on this Page ({matchingScripts.length})
+        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 pt-1 flex items-center justify-between">
+          <span>Scripts on this Page</span>
+          <span>{matchingScripts.length}</span>
         </div>
 
         {matchingScripts.length === 0 ? (
-          <div className="py-6 text-center text-slate-400 text-xs space-y-2 bg-slate-950/30 rounded-lg border border-dashed border-slate-800 p-4">
-            <p>No scripts currently matched to this URL.</p>
+          <div className="py-6 text-center text-slate-400 text-xs space-y-2 bg-slate-950/40 rounded-lg border border-dashed border-slate-800 p-4">
+            <Layers className="w-6 h-6 text-slate-600 mx-auto" />
+            <p className="text-slate-400">No scripts active on this domain.</p>
             {currentHost && (
               <button
                 onClick={() => openDashboard('editor', currentHost)}
-                className="inline-flex items-center gap-1.5 text-xs text-indigo-400 hover:text-indigo-300 font-medium hover:underline"
+                className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300 font-medium hover:underline pt-1"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Create script for {currentHost}
+                Create script for this site
               </button>
             )}
           </div>
@@ -223,10 +180,10 @@ export default function PopupApp() {
           matchingScripts.map((script) => (
             <div
               key={script.id}
-              className="p-2.5 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg flex items-center justify-between transition-colors"
+              className="p-2.5 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-lg flex items-center justify-between transition-colors"
             >
               <div className="min-w-0 flex-1 pr-2">
-                <div className="text-xs font-medium text-slate-200 truncate flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
                   {script.name}
                   <span className="text-[10px] text-slate-400 font-mono">v{script.version}</span>
                 </div>
@@ -253,33 +210,43 @@ export default function PopupApp() {
         )}
       </div>
 
-      {/* Quick Automation Actions */}
+      {/* Quick Action Tools */}
       <div className="p-3 bg-slate-950 border-t border-slate-800 space-y-2">
         <button
           onClick={handleTriggerAutofill}
-          className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all shadow-indigo-900/30 active:scale-[0.99]"
+          disabled={isProcessing}
+          className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all shadow-indigo-900/30 active:scale-[0.99] disabled:opacity-50"
         >
           <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
-          <span>Smart Autofill Form / CV</span>
+          <span>{isProcessing ? 'Processing Form...' : 'Smart Autofill Form / CV'}</span>
         </button>
 
         <div className="flex gap-2">
+          <button
+            onClick={handlePickElement}
+            title="Inspect & click elements to capture optimal CSS selector"
+            className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
+          >
+            <Crosshair className="w-3.5 h-3.5 text-indigo-400" />
+            <span>Pick Selector</span>
+          </button>
+
           {currentHost && (
             <button
               onClick={() => openDashboard('editor', currentHost)}
               className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
             >
-              <Plus className="w-3 h-3 text-indigo-400" />
+              <Plus className="w-3.5 h-3.5 text-indigo-400" />
               <span>New Script</span>
             </button>
           )}
 
           <button
             onClick={() => openDashboard()}
-            className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
+            className="py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center transition-colors border border-slate-700"
+            title="Open Full Dashboard"
           >
-            <ExternalLink className="w-3 h-3 text-slate-400" />
-            <span>Dashboard</span>
+            <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
           </button>
         </div>
       </div>

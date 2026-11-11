@@ -1,15 +1,40 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { UserScript } from '../types/script';
 import { createGMBridge } from '../utils/gm-bridge';
-import { createAutobrowHelper } from '../utils/automation-helpers';
+import { createAutobrowHelper, FormAutomationEngine, ElementPicker } from '../utils/automation-helpers';
 
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_start',
   main() {
     initContentScript();
+    listenForExtensionEvents();
   },
 });
+
+function listenForExtensionEvents() {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'START_ELEMENT_PICKER') {
+      const picker = new ElementPicker();
+      picker.start().then((selector) => {
+        sendResponse({ selector });
+      });
+      return true;
+    }
+
+    if (message.type === 'EXECUTE_AUTOFILL_NOW') {
+      chrome.runtime.sendMessage({ type: 'GET_CV_PROFILE' }).then((res) => {
+        if (res?.profile) {
+          const report = FormAutomationEngine.autofill(res.profile);
+          sendResponse({ report });
+        } else {
+          sendResponse({ error: 'No profile found' });
+        }
+      });
+      return true;
+    }
+  });
+}
 
 async function initContentScript() {
   const currentUrl = window.location.href;
@@ -108,12 +133,10 @@ function executeScript(script: UserScript) {
   try {
     const sendMessage = (msg: any) => chrome.runtime.sendMessage(msg);
 
-    // Instantiate bridges
-    const gm = createGMBridge(script, sendMessage);
-    const autobrow = createAutobrowHelper(script.id, sendMessage);
+    // Instantiate and freeze bridges to prevent tampering by untrusted page scripts
+    const gm = Object.freeze(createGMBridge(script, sendMessage));
+    const autobrow = Object.freeze(createAutobrowHelper(script.id, sendMessage));
 
-    // Prepare execution context wrapper
-    // In Content Script context, we pass the GM and autobrow APIs
     const contextKeys = [
       'autobrow',
       'GM',
@@ -148,22 +171,20 @@ function executeScript(script: UserScript) {
       gm.GM_log,
     ];
 
-    // Strip metadata block before executing to avoid duplicate headers execution
     const runner = new Function(
       ...contextKeys,
-      `try {\n${script.code}\n} catch (err) {\n  console.error('[Autobrow: ${script.name}] Error:', err);\n}`
+      `try {\n${script.code}\n} catch (err) {\n  console.error('[Autobrow: ${script.name.replace(/['"\\]/g, '')}] Error:', err);\n}`
     );
 
     runner.apply(window, contextValues);
 
-    // Log execution
     chrome.runtime.sendMessage({
       type: 'LOG_MESSAGE',
       log: {
         scriptId: script.id,
         scriptName: script.name,
         level: 'info',
-        message: `Script executed successfully (${script.runAt})`,
+        message: `Script executed (${script.runAt})`,
         timestamp: Date.now(),
         url: window.location.href,
       },
