@@ -7,7 +7,10 @@ export type MacroActionType =
   | 'scroll'
   | 'extract'
   | 'download'
-  | 'select';
+  | 'select'
+  | 'dismissOverlays'
+  | 'infiniteScroll'
+  | 'toast';
 
 export interface MacroStep {
   id: string;
@@ -106,6 +109,18 @@ export class MacroEngine {
 
         case 'download':
           lines.push(`  await autobrow.download(${JSON.stringify(step.value || '')}, ${JSON.stringify(step.options?.filename || '')});`);
+          break;
+
+        case 'dismissOverlays':
+          lines.push('  autobrow.dismissOverlays();');
+          break;
+
+        case 'infiniteScroll':
+          lines.push(`  await autobrow.infiniteScroll({ maxScrolls: ${step.options?.maxScrolls || 5}, scrollDelayMs: ${step.delayMs || 1000} });`);
+          break;
+
+        case 'toast':
+          lines.push(`  autobrow.toast(${JSON.stringify(step.value || 'Step completed')});`);
           break;
       }
 

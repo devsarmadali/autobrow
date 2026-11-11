@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { storage } from '../../../utils/storage';
 import { VaultEngine } from '../../../utils/automation-modules/vault';
-import { validateScriptCode, RequestRateLimiter } from '../../../utils/security';
+import { validateScriptCode, RequestRateLimiter, validateScriptConnect, sanitizeHtml } from '../../../utils/security';
 import { doesScriptMatchUrl } from '../../../utils/matcher';
 import {
   ShieldCheck,
@@ -38,6 +38,8 @@ export function SystemDiagnostics() {
     { id: 'scanner', name: 'AST Code Security Scanner', category: 'security', status: 'pending', details: 'Verifies detection of prototype pollution and unsafe eval' },
     { id: 'matcher', name: 'Pattern Matcher & LRU Cache', category: 'core', status: 'pending', details: 'Validates URL globbing and compiled regex cache pool' },
     { id: 'rateLimiter', name: 'Token Bucket Rate Limiter', category: 'core', status: 'pending', details: 'Verifies burst consumption and request throttling' },
+    { id: 'egress', name: 'Outbound Egress Network Firewall', category: 'security', status: 'pending', details: 'Enforces @connect domain permissions and blocks unauthorized C2 exfiltration' },
+    { id: 'xss', name: 'DOM XSS HTML Sanitizer', category: 'security', status: 'pending', details: 'Neutralizes malicious <script> tags, iframes, and on* event injection' },
   ]);
 
   const [systemStats, setSystemStats] = useState<{
@@ -201,6 +203,38 @@ export function SystemDiagnostics() {
       updateDiag('rateLimiter', { status: 'fail', error: err.message });
     }
 
+    // 7. Outbound Egress Firewall
+    updateDiag('egress', { status: 'running' });
+    const egressStart = performance.now();
+    try {
+      const allowed = validateScriptConnect('https://api.github.com/repos', ['github.com']);
+      const blocked = validateScriptConnect('https://evil-c2.net/steal', ['github.com']);
+      const egressTime = Math.round(performance.now() - egressStart);
+      if (allowed.permitted && !blocked.permitted) {
+        updateDiag('egress', { status: 'pass', durationMs: egressTime, details: `Egress rules correctly permitted github.com and blocked rogue host in ${egressTime}ms` });
+      } else {
+        updateDiag('egress', { status: 'fail', error: 'Egress firewall rule validation failure' });
+      }
+    } catch (err: any) {
+      updateDiag('egress', { status: 'fail', error: err.message });
+    }
+
+    // 8. DOM XSS Sanitizer
+    updateDiag('xss', { status: 'running' });
+    const xssStart = performance.now();
+    try {
+      const dirty = '<div class="alert">Notice<script>alert(1)</script><a href="javascript:steal()">Click</a></div>';
+      const clean = sanitizeHtml(dirty);
+      const xssTime = Math.round(performance.now() - xssStart);
+      if (!clean.includes('<script') && !clean.includes('javascript:') && clean.includes('Notice')) {
+        updateDiag('xss', { status: 'pass', durationMs: xssTime, details: `DOM XSS payload stripped and safe markup preserved in ${xssTime}ms` });
+      } else {
+        updateDiag('xss', { status: 'fail', error: 'DOM sanitizer failed to strip active vectors' });
+      }
+    } catch (err: any) {
+      updateDiag('xss', { status: 'fail', error: err.message });
+    }
+
     setIsRunning(false);
   }
 
@@ -279,7 +313,7 @@ export function SystemDiagnostics() {
             <span className="text-emerald-400">{passCount} Passed</span>
             {failCount > 0 && <span className="text-rose-400 ml-2">{failCount} Failed</span>}
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">6/6 subsystem checks</div>
+          <div className="text-[10px] text-slate-500 mt-0.5">8/8 subsystem checks</div>
         </div>
       </div>
 

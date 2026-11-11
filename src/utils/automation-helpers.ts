@@ -14,6 +14,8 @@ import { InfiniteScrollEngine, InfiniteScrollOptions, InfiniteScrollResult } fro
 import { NetworkInterceptor, InterceptFilter, NetworkResponseEvent, NetworkRequestEvent } from './automation-modules/network-interceptor';
 import { MutationWatcherEngine, WatcherOptions } from './automation-modules/mutation-watcher';
 import { TabOrchestrator, OpenTabOptions } from './automation-modules/tab-orchestrator';
+import { ScriptConfigEngine, ScriptConfigSchema, ScriptConfigInstance, ConfigFieldDefinition, ConfigFieldType } from './automation-modules/script-config';
+import { MemoryWatchdogEngine, MemoryHealthSnapshot } from './automation-modules/memory-watchdog';
 
 export {
   FormAutomationEngine,
@@ -31,6 +33,8 @@ export {
   NetworkInterceptor,
   MutationWatcherEngine,
   TabOrchestrator,
+  ScriptConfigEngine,
+  MemoryWatchdogEngine,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
@@ -42,6 +46,11 @@ export {
   type NetworkRequestEvent,
   type WatcherOptions,
   type OpenTabOptions,
+  type ScriptConfigSchema,
+  type ScriptConfigInstance,
+  type ConfigFieldDefinition,
+  type ConfigFieldType,
+  type MemoryHealthSnapshot,
 };
 
 /**
@@ -456,7 +465,7 @@ export function createAutobrowHelper(
         dataset: {
           name,
           records,
-          sourceUrl: options.sourceUrl || window.location.href,
+          sourceUrl: options.sourceUrl || (typeof window !== 'undefined' ? window.location?.href : ''),
           columns: options.columns,
         },
       });
@@ -499,6 +508,32 @@ export function createAutobrowHelper(
       },
       on(channel: string, handler: (payload: any) => void) {
         return TabOrchestrator.on(channel, handler);
+      },
+    },
+
+    /**
+     * User-customizable script parameters and configuration schema.
+     */
+    async config<T extends Record<string, any>>(schema: ScriptConfigSchema): Promise<ScriptConfigInstance<T>> {
+      const getVal = async (key: string, def?: any) => {
+        const res = await sendMessage({ type: 'GET_STORAGE_VALUE', scriptId, key });
+        return res?.value !== undefined ? res.value : def;
+      };
+      const setVal = async (key: string, value: any) => {
+        await sendMessage({ type: 'SET_STORAGE_VALUE', scriptId, key, value });
+      };
+      return ScriptConfigEngine.initConfig<T>(scriptId, schema, getVal, setVal);
+    },
+
+    /**
+     * DOM bloat and memory safeguards for heavy, long-running batch tasks.
+     */
+    memory: {
+      getHealth(): MemoryHealthSnapshot {
+        return MemoryWatchdogEngine.getHealth();
+      },
+      prune(selector: string, keepCount: number = 200): number {
+        return MemoryWatchdogEngine.pruneExcessNodes(selector, keepCount);
       },
     },
   };
