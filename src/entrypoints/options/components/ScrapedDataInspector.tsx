@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { ScrapedDataset } from '../../../types/script';
 import { storage } from '../../../utils/storage';
 import { DataExportEngine } from '../../../utils/automation-modules/data-exporter';
@@ -17,6 +17,13 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  BarChart3,
+  Hash,
+  Link,
+  Calendar,
+  Type,
+  CheckCircle2,
+  Cpu,
 } from 'lucide-react';
 
 export function ScrapedDataInspector() {
@@ -25,6 +32,7 @@ export function ScrapedDataInspector() {
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [previewRow, setPreviewRow] = useState<Record<string, any> | null>(null);
+  const [viewMode, setViewMode] = useState<'table' | 'analytics'>('table');
   const pageSize = 15;
 
   useEffect(() => {
@@ -86,6 +94,119 @@ export function ScrapedDataInspector() {
 
   const totalPages = Math.ceil(filteredRecords.length / pageSize) || 1;
   const paginatedRecords = filteredRecords.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  // Compute profiling analytics
+  const analytics = useMemo(() => {
+    if (!selectedDataset || selectedDataset.records.length === 0) return null;
+    const records = selectedDataset.records;
+    const totalRows = records.length;
+    const columns = selectedDataset.columns;
+
+    let totalCells = totalRows * columns.length;
+    let filledCells = 0;
+
+    const columnStats = columns.map((col) => {
+      let nullCount = 0;
+      const valueMap = new Map<string, number>();
+      const numbers: number[] = [];
+      let isAllNumeric = true;
+      let isAllUrl = true;
+      let isAllDate = true;
+      let minLen = Infinity;
+      let maxLen = 0;
+      let totalLen = 0;
+
+      for (const row of records) {
+        const raw = row[col];
+        if (raw === null || raw === undefined || raw === '') {
+          nullCount++;
+          continue;
+        }
+        filledCells++;
+        const str = String(raw).trim();
+        const len = str.length;
+        totalLen += len;
+        if (len < minLen) minLen = len;
+        if (len > maxLen) maxLen = len;
+
+        valueMap.set(str, (valueMap.get(str) || 0) + 1);
+
+        // Check if numeric
+        const num = Number(raw);
+        if (typeof raw === 'number' || (!isNaN(num) && str !== '')) {
+          numbers.push(num);
+        } else {
+          isAllNumeric = false;
+        }
+
+        // Check URL
+        if (!str.startsWith('http://') && !str.startsWith('https://')) {
+          isAllUrl = false;
+        }
+
+        // Check Date
+        const parsedDate = Date.parse(str);
+        if (isNaN(parsedDate) || str.length < 4 || /^\d+$/.test(str)) {
+          isAllDate = false;
+        }
+      }
+
+      const presentCount = totalRows - nullCount;
+      let inferredType: 'number' | 'url' | 'date' | 'string' = 'string';
+      if (presentCount > 0) {
+        if (isAllNumeric) inferredType = 'number';
+        else if (isAllUrl) inferredType = 'url';
+        else if (isAllDate) inferredType = 'date';
+      }
+
+      const topValues = Array.from(valueMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([val, count]) => ({
+          val,
+          count,
+          pct: Math.round((count / (presentCount || 1)) * 100),
+        }));
+
+      let numMin: number | null = null;
+      let numMax: number | null = null;
+      let numAvg: number | null = null;
+
+      if (inferredType === 'number' && numbers.length > 0) {
+        numMin = Math.min(...numbers);
+        numMax = Math.max(...numbers);
+        numAvg = Number((numbers.reduce((acc, v) => acc + v, 0) / numbers.length).toFixed(2));
+      }
+
+      return {
+        column: col,
+        inferredType,
+        presentCount,
+        nullCount,
+        nullPct: Math.round((nullCount / totalRows) * 100),
+        distinctCount: valueMap.size,
+        distinctPct: Math.round((valueMap.size / (presentCount || 1)) * 100),
+        minLen: minLen === Infinity ? 0 : minLen,
+        maxLen,
+        avgLen: presentCount > 0 ? Math.round(totalLen / presentCount) : 0,
+        numMin,
+        numMax,
+        numAvg,
+        topValues,
+      };
+    });
+
+    const completeness = totalCells > 0 ? Math.round((filledCells / totalCells) * 100) : 0;
+    const approxBytes = JSON.stringify(records).length;
+
+    return {
+      totalRows,
+      totalColumns: columns.length,
+      completeness,
+      approxBytes,
+      columnStats,
+    };
+  }, [selectedDataset]);
 
   return (
     <div className="flex h-full gap-4 overflow-hidden">
@@ -193,8 +314,29 @@ export function ScrapedDataInspector() {
                 )}
               </div>
 
-              {/* Action Buttons */}
+              {/* Action Buttons & View Mode Toggle */}
               <div className="flex items-center gap-2">
+                <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 mr-2">
+                  <button
+                    onClick={() => setViewMode('table')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md flex items-center gap-1.5 transition-colors ${
+                      viewMode === 'table' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Table className="w-3.5 h-3.5" />
+                    <span>Table View</span>
+                  </button>
+                  <button
+                    onClick={() => setViewMode('analytics')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md flex items-center gap-1.5 transition-colors ${
+                      viewMode === 'analytics' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>Data Profiler</span>
+                  </button>
+                </div>
+
                 <button
                   onClick={() => handleExport('csv')}
                   className="px-2.5 py-1.5 bg-emerald-700/30 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-600/40 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
@@ -219,103 +361,284 @@ export function ScrapedDataInspector() {
               </div>
             </div>
 
-            {/* Filter / Search Bar */}
-            <div className="px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-950 flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-                <input
-                  type="text"
-                  placeholder="Filter across all columns and values..."
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setCurrentPage(1);
-                  }}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-              <span className="text-[11px] text-slate-400 whitespace-nowrap">
-                Showing {filteredRecords.length} records
-              </span>
-            </div>
+            {viewMode === 'table' ? (
+              <>
+                {/* Filter / Search Bar */}
+                <div className="px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-950 flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                    <input
+                      type="text"
+                      placeholder="Filter across all columns and values..."
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setCurrentPage(1);
+                      }}
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                    Showing {filteredRecords.length} records
+                  </span>
+                </div>
 
-            {/* Data Grid Table */}
-            <div className="flex-1 overflow-auto bg-slate-950">
-              <table className="w-full border-collapse text-left text-xs text-slate-300">
-                <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 z-10">
-                  <tr>
-                    <th className="py-2.5 px-3 font-semibold text-slate-400 w-12 text-center">#</th>
-                    {selectedDataset.columns.map((col) => (
-                      <th key={col} className="py-2.5 px-3 font-semibold text-slate-300 uppercase tracking-wider text-[11px]">
-                        {col}
-                      </th>
-                    ))}
-                    <th className="py-2.5 px-3 font-semibold text-slate-400 w-16 text-center">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-850">
-                  {paginatedRecords.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={selectedDataset.columns.length + 2}
-                        className="py-12 text-center text-slate-400 text-xs"
-                      >
-                        No matching records found.
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedRecords.map((row, idx) => (
-                      <tr key={idx} className="hover:bg-slate-900/50 transition-colors">
-                        <td className="py-2 px-3 text-center text-[10px] text-slate-400 font-mono">
-                          {(currentPage - 1) * pageSize + idx + 1}
-                        </td>
-                        {selectedDataset.columns.map((col) => {
-                          const val = row[col];
-                          const strVal = typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val ?? '');
-                          return (
-                            <td key={col} className="py-2 px-3 max-w-xs truncate font-mono text-[11px]" title={strVal}>
-                              {strVal}
+                {/* Data Grid Table */}
+                <div className="flex-1 overflow-auto bg-slate-950">
+                  <table className="w-full border-collapse text-left text-xs text-slate-300">
+                    <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 z-10">
+                      <tr>
+                        <th className="py-2.5 px-3 font-semibold text-slate-400 w-12 text-center">#</th>
+                        {selectedDataset.columns.map((col) => (
+                          <th key={col} className="py-2.5 px-3 font-semibold text-slate-300 uppercase tracking-wider text-[11px]">
+                            {col}
+                          </th>
+                        ))}
+                        <th className="py-2.5 px-3 font-semibold text-slate-400 w-16 text-center">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-850">
+                      {paginatedRecords.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={selectedDataset.columns.length + 2}
+                            className="py-12 text-center text-slate-400 text-xs"
+                          >
+                            No matching records found.
+                          </td>
+                        </tr>
+                      ) : (
+                        paginatedRecords.map((row, idx) => (
+                          <tr key={idx} className="hover:bg-slate-900/50 transition-colors">
+                            <td className="py-2 px-3 text-center text-[10px] text-slate-400 font-mono">
+                              {(currentPage - 1) * pageSize + idx + 1}
                             </td>
+                            {selectedDataset.columns.map((col) => {
+                              const val = row[col];
+                              const strVal = typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val ?? '');
+                              return (
+                                <td key={col} className="py-2 px-3 max-w-xs truncate font-mono text-[11px]" title={strVal}>
+                                  {strVal}
+                                </td>
+                              );
+                            })}
+                            <td className="py-2 px-3 text-center">
+                              <button
+                                onClick={() => setPreviewRow(row)}
+                                className="p-1 text-slate-400 hover:text-indigo-400 rounded hover:bg-slate-800 transition-colors"
+                                title="Inspect row JSON"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination footer */}
+                <div className="p-2.5 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 bg-slate-900/40">
+                  <div>
+                    Page {currentPage} of {totalPages}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      disabled={currentPage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-slate-800 text-slate-300"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      disabled={currentPage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-slate-800 text-slate-300"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              /* Data Profiler / Analytics View */
+              <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-950">
+                {analytics && (
+                  <>
+                    {/* Top Metric Cards */}
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                      <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl">
+                        <div className="flex items-center justify-between text-slate-400 text-xs">
+                          <span>Total Rows</span>
+                          <Database className="w-4 h-4 text-indigo-400" />
+                        </div>
+                        <div className="text-xl font-bold text-white mt-1">
+                          {analytics.totalRows.toLocaleString()}
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl">
+                        <div className="flex items-center justify-between text-slate-400 text-xs">
+                          <span>Total Fields</span>
+                          <Hash className="w-4 h-4 text-cyan-400" />
+                        </div>
+                        <div className="text-xl font-bold text-white mt-1">
+                          {analytics.totalColumns}
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl">
+                        <div className="flex items-center justify-between text-slate-400 text-xs">
+                          <span>Completeness</span>
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        </div>
+                        <div className="text-xl font-bold text-emerald-400 mt-1">
+                          {analytics.completeness}%
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl">
+                        <div className="flex items-center justify-between text-slate-400 text-xs">
+                          <span>Approx. Payload</span>
+                          <Cpu className="w-4 h-4 text-amber-400" />
+                        </div>
+                        <div className="text-xl font-bold text-white mt-1">
+                          {(analytics.approxBytes / 1024).toFixed(1)} <span className="text-xs font-normal text-slate-400">kB</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Column Profiling Breakdown */}
+                    <div className="space-y-3">
+                      <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                        Field Diagnostics & Distributions ({analytics.columnStats.length})
+                      </h3>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {analytics.columnStats.map((col) => {
+                          const typeIcon =
+                            col.inferredType === 'number' ? (
+                              <Hash className="w-3.5 h-3.5 text-cyan-400" />
+                            ) : col.inferredType === 'url' ? (
+                              <Link className="w-3.5 h-3.5 text-indigo-400" />
+                            ) : col.inferredType === 'date' ? (
+                              <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                            ) : (
+                              <Type className="w-3.5 h-3.5 text-emerald-400" />
+                            );
+
+                          return (
+                            <div
+                              key={col.column}
+                              className="bg-slate-900 border border-slate-800/90 rounded-xl p-3.5 flex flex-col justify-between"
+                            >
+                              <div>
+                                <div className="flex items-center justify-between gap-2 mb-2">
+                                  <div className="font-semibold text-xs text-white flex items-center gap-1.5 truncate">
+                                    {typeIcon}
+                                    <span className="truncate">{col.column}</span>
+                                  </div>
+                                  <span className="bg-slate-800 border border-slate-700 text-slate-300 uppercase text-[10px] font-mono px-1.5 py-0.5 rounded">
+                                    {col.inferredType}
+                                  </span>
+                                </div>
+
+                                {/* Completeness / Null bar */}
+                                <div className="text-[11px] text-slate-400 flex items-center justify-between mb-1">
+                                  <span>Fill Rate</span>
+                                  <span className="font-mono text-slate-200">
+                                    {col.presentCount} / {analytics.totalRows} ({100 - col.nullPct}%)
+                                  </span>
+                                </div>
+                                <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden mb-3 flex">
+                                  <div
+                                    className="h-full bg-emerald-500 rounded-full transition-all"
+                                    style={{ width: `${100 - col.nullPct}%` }}
+                                  />
+                                  {col.nullPct > 0 && (
+                                    <div
+                                      className="h-full bg-rose-500/80 transition-all"
+                                      style={{ width: `${col.nullPct}%` }}
+                                    />
+                                  )}
+                                </div>
+
+                                {/* Stats row */}
+                                <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-950/60 p-2 rounded-lg border border-slate-850 mb-3">
+                                  <div>
+                                    <span className="text-slate-500">Unique Values: </span>
+                                    <span className="font-mono text-slate-300 font-semibold">{col.distinctCount}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500">Missing / Null: </span>
+                                    <span className={`font-mono font-semibold ${col.nullCount > 0 ? 'text-rose-400' : 'text-slate-300'}`}>
+                                      {col.nullCount}
+                                    </span>
+                                  </div>
+                                  {col.inferredType === 'number' && col.numMin !== null ? (
+                                    <>
+                                      <div>
+                                        <span className="text-slate-500">Min / Max: </span>
+                                        <span className="font-mono text-slate-300">{col.numMin} / {col.numMax}</span>
+                                      </div>
+                                      <div>
+                                        <span className="text-slate-500">Mean / Avg: </span>
+                                        <span className="font-mono text-slate-300">{col.numAvg}</span>
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <div>
+                                        <span className="text-slate-500">Min / Max Len: </span>
+                                        <span className="font-mono text-slate-300">{col.minLen} / {col.maxLen}</span>
+                                      </div>
+                                      <div>
+                                        <span className="text-slate-500">Avg Len: </span>
+                                        <span className="font-mono text-slate-300">{col.avgLen} chars</span>
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Top 3 frequent values */}
+                              {col.topValues.length > 0 && (
+                                <div>
+                                  <div className="text-[10px] text-slate-500 uppercase font-semibold mb-1">
+                                    Top Frequent Values
+                                  </div>
+                                  <div className="space-y-1">
+                                    {col.topValues.map((tv, idx) => (
+                                      <div key={idx} className="space-y-0.5">
+                                        <div className="flex items-center justify-between text-[11px]">
+                                          <span className="truncate max-w-[180px] font-mono text-slate-300" title={tv.val}>
+                                            {tv.val || '<empty>'}
+                                          </span>
+                                          <span className="text-slate-400 font-mono text-[10px]">
+                                            {tv.count} ({tv.pct}%)
+                                          </span>
+                                        </div>
+                                        <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
+                                          <div
+                                            className="h-full bg-indigo-500 rounded-full"
+                                            style={{ width: `${tv.pct}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
                           );
                         })}
-                        <td className="py-2 px-3 text-center">
-                          <button
-                            onClick={() => setPreviewRow(row)}
-                            className="p-1 text-slate-400 hover:text-indigo-400 rounded hover:bg-slate-800 transition-colors"
-                            title="Inspect row JSON"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Pagination footer */}
-            <div className="p-2.5 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 bg-slate-900/40">
-              <div>
-                Page {currentPage} of {totalPages}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-slate-800 text-slate-300"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-slate-800 text-slate-300"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+            )}
           </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">

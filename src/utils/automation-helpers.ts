@@ -16,6 +16,8 @@ import { MutationWatcherEngine, WatcherOptions } from './automation-modules/muta
 import { TabOrchestrator, OpenTabOptions } from './automation-modules/tab-orchestrator';
 import { ScriptConfigEngine, ScriptConfigSchema, ScriptConfigInstance, ConfigFieldDefinition, ConfigFieldType } from './automation-modules/script-config';
 import { MemoryWatchdogEngine, MemoryHealthSnapshot } from './automation-modules/memory-watchdog';
+import { StealthEngine } from './automation-modules/stealth-engine';
+import { AutomationHUDEngine, HUDInitOptions } from './automation-modules/automation-hud';
 
 export {
   FormAutomationEngine,
@@ -35,6 +37,8 @@ export {
   TabOrchestrator,
   ScriptConfigEngine,
   MemoryWatchdogEngine,
+  StealthEngine,
+  AutomationHUDEngine,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
@@ -51,6 +55,7 @@ export {
   type ConfigFieldDefinition,
   type ConfigFieldType,
   type MemoryHealthSnapshot,
+  type HUDInitOptions,
 };
 
 /**
@@ -534,6 +539,36 @@ export function createAutobrowHelper(
       },
       prune(selector: string, keepCount: number = 200): number {
         return MemoryWatchdogEngine.pruneExcessNodes(selector, keepCount);
+      },
+    },
+
+    /**
+     * Stealth and bot-evasion countermeasures (masks webdriver, Canvas noise).
+     */
+    stealth: {
+      enable(): { applied: boolean; patches: string[] } {
+        return StealthEngine.applyStealth();
+      },
+      isActive(): boolean {
+        return StealthEngine.isStealthActive();
+      },
+    },
+
+    /**
+     * Isolated Shadow-DOM Heads-Up Display (HUD) widget for live in-page automation tracking.
+     */
+    hud: {
+      create(options?: HUDInitOptions): boolean {
+        return AutomationHUDEngine.init(options);
+      },
+      setProgress(current: number, message?: string): void {
+        AutomationHUDEngine.setProgress(current, message);
+      },
+      log(message: string): void {
+        AutomationHUDEngine.log(message);
+      },
+      close(): void {
+        AutomationHUDEngine.destroy();
       },
     },
   };

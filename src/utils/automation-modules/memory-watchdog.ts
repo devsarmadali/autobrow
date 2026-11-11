@@ -20,9 +20,10 @@ export class MemoryWatchdogEngine {
    * Captures a health snapshot of the current DOM and memory consumption.
    */
   static getHealth(): MemoryHealthSnapshot {
-    const domNodeCount = typeof document !== 'undefined'
-      ? document.getElementsByTagName('*').length
-      : 0;
+    const domNodeCount =
+      typeof document !== 'undefined' && typeof document.getElementsByTagName === 'function'
+        ? document.getElementsByTagName('*').length
+        : 0;
 
     let jsHeapSizeMb: number | undefined;
     if (typeof performance !== 'undefined' && (performance as any).memory) {
@@ -51,7 +52,7 @@ export class MemoryWatchdogEngine {
    * Trims off-screen elements matching a selector, keeping only the most recent N elements in the DOM.
    */
   static pruneExcessNodes(selector: string, keepCount: number = 200): number {
-    if (typeof document === 'undefined') return 0;
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
 
     const elements = Array.from(document.querySelectorAll(selector));
     if (elements.length <= keepCount) return 0;
