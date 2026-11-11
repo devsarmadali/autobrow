@@ -1,0 +1,185 @@
+import { defineContentScript } from 'wxt/utils/define-content-script';
+import { UserScript } from '../types/script';
+import { createGMBridge } from '../utils/gm-bridge';
+import { createAutobrowHelper } from '../utils/automation-helpers';
+
+export default defineContentScript({
+  matches: ['<all_urls>'],
+  runAt: 'document_start',
+  main() {
+    initContentScript();
+  },
+});
+
+async function initContentScript() {
+  const currentUrl = window.location.href;
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'GET_SCRIPTS_FOR_URL',
+      url: currentUrl,
+    });
+
+    if (!response || !response.scripts || response.scripts.length === 0) {
+      return;
+    }
+
+    const scripts: UserScript[] = response.scripts;
+
+    // Group scripts by run-at stage
+    const startScripts = scripts.filter((s) => s.runAt === 'document-start');
+    const bodyScripts = scripts.filter((s) => s.runAt === 'document-body');
+    const endScripts = scripts.filter((s) => s.runAt === 'document-end');
+    const idleScripts = scripts.filter((s) => s.runAt === 'document-idle' || !s.runAt);
+
+    // 1. Execute document-start scripts immediately
+    for (const script of startScripts) {
+      executeScript(script);
+    }
+
+    // 2. Execute document-body scripts once <body> exists
+    if (bodyScripts.length > 0) {
+      waitForBody(() => {
+        for (const script of bodyScripts) {
+          executeScript(script);
+        }
+      });
+    }
+
+    // 3. Execute document-end scripts on DOMContentLoaded
+    if (endScripts.length > 0) {
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => {
+          for (const script of endScripts) {
+            executeScript(script);
+          }
+        }, { once: true });
+      } else {
+        for (const script of endScripts) {
+          executeScript(script);
+        }
+      }
+    }
+
+    // 4. Execute document-idle scripts on window load or idle callback
+    if (idleScripts.length > 0) {
+      const runIdle = () => {
+        for (const script of idleScripts) {
+          executeScript(script);
+        }
+      };
+
+      if (document.readyState === 'complete') {
+        if ('requestIdleCallback' in window) {
+          (window as any).requestIdleCallback(runIdle);
+        } else {
+          setTimeout(runIdle, 50);
+        }
+      } else {
+        window.addEventListener('load', () => {
+          if ('requestIdleCallback' in window) {
+            (window as any).requestIdleCallback(runIdle);
+          } else {
+            setTimeout(runIdle, 50);
+          }
+        }, { once: true });
+      }
+    }
+  } catch (err) {
+    console.debug('[Autobrow] Script initialization skipped or blocked:', err);
+  }
+}
+
+function waitForBody(callback: () => void) {
+  if (document.body) {
+    callback();
+    return;
+  }
+  const observer = new MutationObserver(() => {
+    if (document.body) {
+      observer.disconnect();
+      callback();
+    }
+  });
+  observer.observe(document.documentElement, { childList: true });
+}
+
+function executeScript(script: UserScript) {
+  try {
+    const sendMessage = (msg: any) => chrome.runtime.sendMessage(msg);
+
+    // Instantiate bridges
+    const gm = createGMBridge(script, sendMessage);
+    const autobrow = createAutobrowHelper(script.id, sendMessage);
+
+    // Prepare execution context wrapper
+    // In Content Script context, we pass the GM and autobrow APIs
+    const contextKeys = [
+      'autobrow',
+      'GM',
+      'GM_info',
+      'GM_setValue',
+      'GM_getValue',
+      'GM_deleteValue',
+      'GM_listValues',
+      'GM_addStyle',
+      'GM_xmlhttpRequest',
+      'GM_notification',
+      'GM_setClipboard',
+      'GM_openInTab',
+      'GM_download',
+      'GM_log',
+    ];
+
+    const contextValues = [
+      autobrow,
+      gm.GM,
+      gm.GM_info,
+      gm.GM_setValue,
+      gm.GM_getValue,
+      gm.GM_deleteValue,
+      gm.GM_listValues,
+      gm.GM_addStyle,
+      gm.GM_xmlhttpRequest,
+      gm.GM_notification,
+      gm.GM_setClipboard,
+      gm.GM_openInTab,
+      gm.GM_download,
+      gm.GM_log,
+    ];
+
+    // Strip metadata block before executing to avoid duplicate headers execution
+    const runner = new Function(
+      ...contextKeys,
+      `try {\n${script.code}\n} catch (err) {\n  console.error('[Autobrow: ${script.name}] Error:', err);\n}`
+    );
+
+    runner.apply(window, contextValues);
+
+    // Log execution
+    chrome.runtime.sendMessage({
+      type: 'LOG_MESSAGE',
+      log: {
+        scriptId: script.id,
+        scriptName: script.name,
+        level: 'info',
+        message: `Script executed successfully (${script.runAt})`,
+        timestamp: Date.now(),
+        url: window.location.href,
+      },
+    }).catch(() => {});
+  } catch (err: any) {
+    console.error(`[Autobrow] Failed to execute script "${script.name}":`, err);
+    chrome.runtime.sendMessage({
+      type: 'LOG_MESSAGE',
+      log: {
+        scriptId: script.id,
+        scriptName: script.name,
+        level: 'error',
+        message: err?.message || String(err),
+        timestamp: Date.now(),
+        url: window.location.href,
+      },
+    }).catch(() => {});
+  }
+}

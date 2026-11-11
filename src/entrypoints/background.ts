@@ -1,0 +1,190 @@
+import { defineBackground } from 'wxt/utils/define-background';
+import { storage } from '../utils/storage';
+import { doesScriptMatchUrl } from '../utils/matcher';
+import { ExtensionMessage } from '../types/script';
+
+export default defineBackground(() => {
+  console.log('[Autobrow] Background Service Worker initialized.');
+
+  // Set action badge color to brand indigo
+  if (chrome.action?.setBadgeBackgroundColor) {
+    chrome.action.setBadgeBackgroundColor({ color: '#6366f1' });
+  }
+
+  // Handle messages from content scripts and UI pages
+  chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
+    handleMessage(message, sender)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ error: error?.message || 'Unknown error' }));
+    return true; // Keep sendResponse channel open for async replies
+  });
+
+  // Update badge on tab navigation
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status === 'complete' && tab.url) {
+      updateTabBadge(tabId, tab.url);
+    }
+  });
+
+  // Update badge when switching active tabs
+  chrome.tabs.onActivated.addListener(async (activeInfo) => {
+    try {
+      const tab = await chrome.tabs.get(activeInfo.tabId);
+      if (tab?.url) {
+        updateTabBadge(activeInfo.tabId, tab.url);
+      }
+    } catch {
+      // Tab might have closed
+    }
+  });
+});
+
+async function updateTabBadge(tabId: number, url: string) {
+  try {
+    const settings = await storage.getSettings();
+    if (!settings.showBadgeCount) {
+      chrome.action.setBadgeText({ text: '', tabId });
+      return;
+    }
+
+    const scripts = await storage.getScripts();
+    const matchedCount = scripts.filter(
+      (s) => s.enabled && doesScriptMatchUrl(s, url)
+    ).length;
+
+    chrome.action.setBadgeText({
+      text: matchedCount > 0 ? String(matchedCount) : '',
+      tabId,
+    });
+  } catch (err) {
+    console.error('[Autobrow] Failed to update badge:', err);
+  }
+}
+
+async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.MessageSender): Promise<any> {
+  switch (message.type) {
+    case 'GET_SCRIPTS_FOR_URL': {
+      const allScripts = await storage.getScripts();
+      const matched = allScripts.filter(
+        (s) => s.enabled && doesScriptMatchUrl(s, message.url)
+      );
+      return { scripts: matched };
+    }
+
+    case 'EXECUTE_GM_XHR': {
+      const { details } = message;
+      try {
+        const fetchOptions: RequestInit = {
+          method: details.method || 'GET',
+          headers: details.headers || {},
+        };
+
+        if (details.data && !['GET', 'HEAD'].includes((details.method || '').toUpperCase())) {
+          fetchOptions.body = typeof details.data === 'string' ? details.data : JSON.stringify(details.data);
+        }
+
+        const resp = await fetch(details.url, fetchOptions);
+        const responseText = await resp.text();
+        const headers: Record<string, string> = {};
+        resp.headers.forEach((val, key) => {
+          headers[key] = val;
+        });
+
+        return {
+          status: resp.status,
+          statusText: resp.statusText,
+          responseText,
+          headers,
+          finalUrl: resp.url,
+        };
+      } catch (err: any) {
+        return { error: err.message || 'Network request failed' };
+      }
+    }
+
+    case 'DOWNLOAD_FILE': {
+      return new Promise((resolve, reject) => {
+        if (!chrome.downloads?.download) {
+          return reject(new Error('Downloads API not available'));
+        }
+        chrome.downloads.download(
+          {
+            url: message.url,
+            filename: message.filename || undefined,
+            saveAs: false,
+          },
+          (downloadId) => {
+            if (chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message));
+            } else {
+              resolve({ success: true, downloadId });
+            }
+          }
+        );
+      });
+    }
+
+    case 'GET_STORAGE_VALUE': {
+      const value = await storage.getScriptGMValue(message.scriptId, message.key);
+      return { value };
+    }
+
+    case 'SET_STORAGE_VALUE': {
+      await storage.setScriptGMValue(message.scriptId, message.key, message.value);
+      return { success: true };
+    }
+
+    case 'DELETE_STORAGE_VALUE': {
+      await storage.deleteScriptGMValue(message.scriptId, message.key);
+      return { success: true };
+    }
+
+    case 'LIST_STORAGE_VALUES': {
+      const keys = await storage.listScriptGMValues(message.scriptId);
+      return { keys };
+    }
+
+    case 'GET_CV_PROFILES': {
+      const profiles = await storage.getCVProfiles();
+      return { profiles };
+    }
+
+    case 'GET_CV_PROFILE': {
+      const profiles = await storage.getCVProfiles();
+      if (!message.idOrName) {
+        const defaultProfile = profiles.find((p) => p.isDefault) || profiles[0] || null;
+        return { profile: defaultProfile };
+      }
+      const query = message.idOrName.toLowerCase();
+      const matched = profiles.find(
+        (p) => p.id.toLowerCase() === query || p.name.toLowerCase() === query
+      ) || profiles[0] || null;
+      return { profile: matched };
+    }
+
+    case 'LOG_MESSAGE': {
+      await storage.addLog(message.log);
+      return { success: true };
+    }
+
+    case 'OPEN_TAB': {
+      chrome.tabs.create({ url: message.url, active: message.active !== false });
+      return { success: true };
+    }
+
+    case 'SHOW_NOTIFICATION': {
+      if (chrome.notifications?.create) {
+        chrome.notifications.create({
+          type: 'basic',
+          iconUrl: message.icon || chrome.runtime.getURL('/icon/128.png'),
+          title: message.title || 'Autobrow',
+          message: message.text,
+        });
+      }
+      return { success: true };
+    }
+
+    default:
+      return { error: 'Unknown message type' };
+  }
+}

@@ -1,0 +1,91 @@
+export type RunAt = 'document-start' | 'document-body' | 'document-end' | 'document-idle';
+
+export interface ScriptMetadata {
+  name: string;
+  namespace?: string;
+  version: string;
+  description?: string;
+  author?: string;
+  matches: string[];
+  includes: string[];
+  excludes: string[];
+  runAt: RunAt;
+  grants: string[];
+  icon?: string;
+  homepage?: string;
+  downloadURL?: string;
+  updateURL?: string;
+  tags?: string[];
+}
+
+export interface UserScript extends ScriptMetadata {
+  id: string;
+  code: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastExecutedAt?: number;
+  executionCount?: number;
+}
+
+export interface CVProfile {
+  id: string;
+  name: string;
+  isDefault?: boolean;
+  personal: {
+    firstName: string;
+    lastName: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    address: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    country: string;
+    linkedin: string;
+    github: string;
+    portfolio: string;
+    summary: string;
+  };
+  experience: Array<{
+    company: string;
+    position: string;
+    startDate: string;
+    endDate: string;
+    current: boolean;
+    description: string;
+  }>;
+  education: Array<{
+    institution: string;
+    degree: string;
+    field: string;
+    graduationYear: string;
+  }>;
+  skills: string[];
+  customFields: Record<string, string>;
+}
+
+export interface ScriptLog {
+  id: string;
+  scriptId: string;
+  scriptName: string;
+  level: 'info' | 'warn' | 'error' | 'debug';
+  message: string;
+  timestamp: number;
+  url: string;
+}
+
+export type ExtensionMessage =
+  | { type: 'GET_SCRIPTS_FOR_URL'; url: string }
+  | { type: 'EXECUTE_GM_XHR'; details: any }
+  | { type: 'DOWNLOAD_FILE'; url: string; filename?: string }
+  | { type: 'GET_STORAGE_VALUE'; scriptId: string; key: string }
+  | { type: 'SET_STORAGE_VALUE'; scriptId: string; key: string; value: any }
+  | { type: 'DELETE_STORAGE_VALUE'; scriptId: string; key: string }
+  | { type: 'LIST_STORAGE_VALUES'; scriptId: string }
+  | { type: 'GET_CV_PROFILES' }
+  | { type: 'GET_CV_PROFILE'; idOrName?: string }
+  | { type: 'LOG_MESSAGE'; log: Omit<ScriptLog, 'id'> }
+  | { type: 'OPEN_TAB'; url: string; active?: boolean }
+  | { type: 'SHOW_NOTIFICATION'; text: string; title?: string; icon?: string };
