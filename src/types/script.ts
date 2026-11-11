@@ -11,6 +11,7 @@ export interface ScriptMetadata {
   excludes: string[];
   runAt: RunAt;
   grants: string[];
+  connects?: string[];
   icon?: string;
   homepage?: string;
   downloadURL?: string;
@@ -107,4 +108,7 @@ export type ExtensionMessage =
   | { type: 'GET_DATASET'; id: string }
   | { type: 'DELETE_DATASET'; id: string }
   | { type: 'CLEAR_DATASETS' }
+  | { type: 'TAB_ORCHESTRATE_OPEN'; url: string; active?: boolean }
+  | { type: 'TAB_ORCHESTRATE_CLOSE'; tabId: number }
+  | { type: 'TAB_ORCHESTRATE_BROADCAST'; channel: string; payload: any }
   | { type: 'PING' };

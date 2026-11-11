@@ -1,7 +1,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { UserScript } from '../types/script';
 import { createGMBridge } from '../utils/gm-bridge';
-import { createAutobrowHelper, FormAutomationEngine, ElementPicker } from '../utils/automation-helpers';
+import { createAutobrowHelper, FormAutomationEngine, ElementPicker, MutationWatcherEngine } from '../utils/automation-helpers';
 import { deepFreeze } from '../utils/security';
 
 export default defineContentScript({
@@ -33,6 +33,12 @@ function listenForExtensionEvents() {
         }
       });
       return true;
+    }
+
+    if (message.type === 'DISMISS_OVERLAYS_NOW') {
+      const result = MutationWatcherEngine.dismissOverlays();
+      sendResponse(result);
+      return false;
     }
   });
 }

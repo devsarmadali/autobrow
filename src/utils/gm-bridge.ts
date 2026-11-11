@@ -91,6 +91,7 @@ export function createGMBridge(
         sendMessage({
           type: 'EXECUTE_GM_XHR',
           details: {
+            scriptId: script.id,
             method: details.method || 'GET',
             url: details.url,
             headers: details.headers || {},

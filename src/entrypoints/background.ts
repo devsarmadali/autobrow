@@ -8,6 +8,7 @@ import {
   sanitizeFilename,
   sanitizeStorageKey,
   sanitizeRequestHeaders,
+  validateScriptConnect,
   RequestRateLimiter,
 } from '../utils/security';
 
@@ -145,7 +146,18 @@ async function handleMessage(
         return { error: `Blocked by Autobrow Security: ${urlValidation.error}` };
       }
 
-      // 3. Security check: Sanitize headers against CRLF injection and forbidden headers
+      // 3. Egress Firewall: Validate against script's @connect directives
+      if (details.scriptId) {
+        const script = await storage.getScript(details.scriptId);
+        if (script?.connects && script.connects.length > 0) {
+          const connectCheck = validateScriptConnect(details.url, script.connects, sender.url);
+          if (!connectCheck.permitted) {
+            return { error: connectCheck.reason };
+          }
+        }
+      }
+
+      // 4. Security check: Sanitize headers against CRLF injection and forbidden headers
       const { cleanHeaders } = sanitizeRequestHeaders(details.headers);
 
       try {
@@ -296,6 +308,54 @@ async function handleMessage(
 
     case 'CLEAR_DATASETS': {
       await storage.clearDatasets();
+      return { success: true };
+    }
+
+    case 'TAB_ORCHESTRATE_OPEN': {
+      const urlValidation = validateUrl(message.url);
+      if (!urlValidation.valid) {
+        return { success: false, error: `Blocked invalid URL: ${urlValidation.error}` };
+      }
+      return new Promise((resolve) => {
+        chrome.tabs.create(
+          { url: message.url, active: message.active === true },
+          (tab) => {
+            if (chrome.runtime.lastError) {
+              resolve({ success: false, error: chrome.runtime.lastError.message });
+            } else {
+              resolve({ success: true, tabId: tab.id });
+            }
+          }
+        );
+      });
+    }
+
+    case 'TAB_ORCHESTRATE_CLOSE': {
+      return new Promise((resolve) => {
+        chrome.tabs.remove(message.tabId, () => {
+          if (chrome.runtime.lastError) {
+            resolve({ success: false, error: chrome.runtime.lastError.message });
+          } else {
+            resolve({ success: true });
+          }
+        });
+      });
+    }
+
+    case 'TAB_ORCHESTRATE_BROADCAST': {
+      if (chrome.tabs?.query) {
+        chrome.tabs.query({}, (tabs) => {
+          tabs.forEach((tab) => {
+            if (tab.id) {
+              chrome.tabs.sendMessage(tab.id, {
+                type: 'CROSS_TAB_MESSAGE',
+                channel: message.channel,
+                payload: message.payload,
+              }).catch(() => {});
+            }
+          });
+        });
+      }
       return { success: true };
     }
 

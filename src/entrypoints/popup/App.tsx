@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { storage } from '../../utils/storage';
 import { doesScriptMatchUrl } from '../../utils/matcher';
 import { UserScript } from '../../types/script';
-import { Settings, Plus, Sparkles, ExternalLink, Check, Crosshair, Layers, Globe } from 'lucide-react';
+import { Settings, Plus, Sparkles, ExternalLink, Check, Crosshair, Layers, Globe, EyeOff, ShieldCheck } from 'lucide-react';
 
 export default function PopupApp() {
   const [currentUrl, setCurrentUrl] = useState<string>('');
@@ -91,6 +91,24 @@ export default function PopupApp() {
       window.close();
     } catch {
       flashMessage('Failed to start element inspector');
+    }
+  }
+
+  async function handleDismissOverlays() {
+    if (!currentTabId) return;
+
+    try {
+      chrome.tabs.sendMessage(currentTabId, { type: 'DISMISS_OVERLAYS_NOW' }, (response) => {
+        if (chrome.runtime.lastError) {
+          flashMessage('Cannot access this protected tab');
+        } else if (response?.dismissedCount > 0) {
+          flashMessage(`Dismissed ${response.dismissedCount} cookie / overlay banners! 🛡️`);
+        } else {
+          flashMessage('No blocking overlays or banners detected');
+        }
+      });
+    } catch {
+      flashMessage('Failed to scan for overlays');
     }
   }
 
@@ -223,6 +241,15 @@ export default function PopupApp() {
 
         <div className="flex gap-2">
           <button
+            onClick={handleDismissOverlays}
+            title="Auto-detect & dismiss blocking cookie/GDPR banners"
+            className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
+          >
+            <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+            <span>Dismiss Banners</span>
+          </button>
+
+          <button
             onClick={handlePickElement}
             title="Inspect & click elements to capture optimal CSS selector"
             className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
@@ -230,7 +257,9 @@ export default function PopupApp() {
             <Crosshair className="w-3.5 h-3.5 text-indigo-400" />
             <span>Pick Selector</span>
           </button>
+        </div>
 
+        <div className="flex gap-2">
           {currentHost && (
             <button
               onClick={() => openDashboard('editor', currentHost)}
@@ -243,11 +272,18 @@ export default function PopupApp() {
 
           <button
             onClick={() => openDashboard()}
-            className="py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center transition-colors border border-slate-700"
+            className="flex-1 py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
             title="Open Full Dashboard"
           >
-            <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+            <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
+            <span>Full Dashboard</span>
           </button>
+        </div>
+
+        {/* Security & Sandbox Status Pill */}
+        <div className="pt-1 flex items-center justify-center gap-1.5 text-[10px] text-emerald-400/90 font-medium">
+          <ShieldCheck className="w-3 h-3 text-emerald-400" />
+          <span>Egress Firewall & Token Rate Limiter Active</span>
         </div>
       </div>
     </div>

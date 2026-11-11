@@ -81,12 +81,12 @@ export class InfiniteScrollEngine {
       const defaultDistance = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight * 0.85 : 600;
       const distance = options.scrollDistance || defaultDistance;
 
-      if (targetElement) {
-        targetElement.scrollBy({
+      if (targetElement && typeof (targetElement as any).scrollBy === 'function') {
+        (targetElement as any).scrollBy({
           top: distance,
           behavior: smooth ? 'smooth' : 'auto',
         });
-      } else if (typeof window !== 'undefined') {
+      } else if (typeof window !== 'undefined' && typeof (window as any).scrollBy === 'function') {
         window.scrollBy({
           top: distance,
           behavior: smooth ? 'smooth' : 'auto',

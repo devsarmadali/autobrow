@@ -357,3 +357,76 @@ export async function computeScriptHash(code: string): Promise<string> {
   }
   return `hash_${Math.abs(hash).toString(16)}`;
 }
+
+/**
+ * Validates that an outbound network request destination URL is permitted by the script's @connect directives.
+ */
+export function validateScriptConnect(
+  targetUrl: string,
+  connects?: string[],
+  currentOrigin?: string
+): { permitted: boolean; reason?: string } {
+  if (!connects || connects.length === 0) {
+    return { permitted: true };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return { permitted: false, reason: 'Invalid target URL' };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+
+  for (const pattern of connects) {
+    const p = pattern.trim().toLowerCase();
+    if (p === '*') {
+      return { permitted: true };
+    }
+
+    if (p === 'self') {
+      if (currentOrigin) {
+        try {
+          const originUrl = new URL(currentOrigin);
+          if (originUrl.hostname.toLowerCase() === hostname) {
+            return { permitted: true };
+          }
+        } catch {}
+      }
+      continue;
+    }
+
+    if (p === hostname) {
+      return { permitted: true };
+    }
+
+    if (hostname.endsWith(`.${p}`)) {
+      return { permitted: true };
+    }
+
+    if (p.startsWith('*.') && hostname.endsWith(p.slice(2))) {
+      return { permitted: true };
+    }
+  }
+
+  return {
+    permitted: false,
+    reason: `Target host "${hostname}" is blocked by Autobrow Egress Firewall. It is not declared in script's @connect directives: [${connects.join(', ')}]`,
+  };
+}
+
+/**
+ * Lightweight DOM XSS sanitizer for injected HTML strings.
+ * Removes dangerous script tags, iframes, objects, embeds, and on* inline event handlers.
+ */
+export function sanitizeHtml(rawHtml: string): string {
+  if (!rawHtml || typeof rawHtml !== 'string') return '';
+  return rawHtml
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
+    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
+    .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
+    .replace(/\bon\w+\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, 'blocked:');
+}

@@ -1,18 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { UserScript, CVProfile } from '../../types/script';
 import { storage } from '../../utils/storage';
 import { parseUserScript } from '../../utils/parser';
 import { validateScriptCode } from '../../utils/security';
-import { CodeEditor } from './components/CodeEditor';
 import { ScriptList } from './components/ScriptList';
-import { CVProfileManager } from './components/CVProfileManager';
-import { TemplateLibrary } from './components/TemplateLibrary';
-import { MacroStudio } from './components/MacroStudio';
-import { VaultManager } from './components/VaultManager';
-import { LogsViewer } from './components/LogsViewer';
-import { SettingsView } from './components/SettingsView';
-import { ScrapedDataInspector } from './components/ScrapedDataInspector';
-import { SystemDiagnostics } from './components/SystemDiagnostics';
+
+// Code-split heavy views for optimal initial paint performance
+const CodeEditor = React.lazy(() => import('./components/CodeEditor').then((m) => ({ default: m.CodeEditor })));
+const CVProfileManager = React.lazy(() => import('./components/CVProfileManager').then((m) => ({ default: m.CVProfileManager })));
+const TemplateLibrary = React.lazy(() => import('./components/TemplateLibrary').then((m) => ({ default: m.TemplateLibrary })));
+const MacroStudio = React.lazy(() => import('./components/MacroStudio').then((m) => ({ default: m.MacroStudio })));
+const VaultManager = React.lazy(() => import('./components/VaultManager').then((m) => ({ default: m.VaultManager })));
+const LogsViewer = React.lazy(() => import('./components/LogsViewer').then((m) => ({ default: m.LogsViewer })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const ScrapedDataInspector = React.lazy(() => import('./components/ScrapedDataInspector').then((m) => ({ default: m.ScrapedDataInspector })));
+const SystemDiagnostics = React.lazy(() => import('./components/SystemDiagnostics').then((m) => ({ default: m.SystemDiagnostics })));
+
+function TabLoading() {
+  return (
+    <div className="flex h-full items-center justify-center p-8 text-slate-500">
+      <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
+        <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+        <span>Loading Module...</span>
+      </div>
+    </div>
+  );
+}
 import {
   Code,
   FileText,
@@ -474,20 +487,21 @@ export default function OptionsApp() {
 
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col h-full bg-slate-900 overflow-hidden">
-        {activeTab === 'scripts' && (
-          <div className="p-6 h-full overflow-hidden">
-            <ScriptList
-              scripts={scripts}
-              onEditScript={handleEditScript}
-              onNewScript={() => handleNewScript()}
-              onToggleScript={handleToggleScript}
-              onDeleteScript={handleDeleteScript}
-              onDuplicateScript={handleDuplicateScript}
-              onExportScript={handleExportScript}
-              onImportFile={handleImportFile}
-            />
-          </div>
-        )}
+        <Suspense fallback={<TabLoading />}>
+          {activeTab === 'scripts' && (
+            <div className="p-6 h-full overflow-hidden">
+              <ScriptList
+                scripts={scripts}
+                onEditScript={handleEditScript}
+                onNewScript={() => handleNewScript()}
+                onToggleScript={handleToggleScript}
+                onDeleteScript={handleDeleteScript}
+                onDuplicateScript={handleDuplicateScript}
+                onExportScript={handleExportScript}
+                onImportFile={handleImportFile}
+              />
+            </div>
+          )}
 
         {activeTab === 'editor' && currentScript && (
           <div className="flex flex-col h-full">
@@ -642,6 +656,7 @@ export default function OptionsApp() {
             <SettingsView />
           </div>
         )}
+        </Suspense>
       </main>
     </div>
   );

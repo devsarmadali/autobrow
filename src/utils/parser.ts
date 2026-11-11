@@ -78,6 +78,14 @@ export function parseUserScript(rawCode: string): { metadata: ScriptMetadata; cl
           }
         }
         break;
+      case 'connect':
+        if (value) {
+          if (!metadata.connects) metadata.connects = [];
+          if (!metadata.connects.includes(value)) {
+            metadata.connects.push(value);
+          }
+        }
+        break;
       case 'icon':
         metadata.icon = value;
         break;
@@ -135,6 +143,12 @@ export function generateMetadataHeader(metadata: ScriptMetadata): string {
 
   for (const grant of metadata.grants) {
     lines.push(`// @grant        ${grant}`);
+  }
+
+  if (metadata.connects && metadata.connects.length > 0) {
+    for (const connect of metadata.connects) {
+      lines.push(`// @connect      ${connect}`);
+    }
   }
 
   if (metadata.tags && metadata.tags.length > 0) {

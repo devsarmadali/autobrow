@@ -12,6 +12,8 @@ import { NotifierEngine } from './automation-modules/notifier';
 import { FileUploadEngine } from './automation-modules/file-uploader';
 import { InfiniteScrollEngine, InfiniteScrollOptions, InfiniteScrollResult } from './automation-modules/infinite-scroll';
 import { NetworkInterceptor, InterceptFilter, NetworkResponseEvent, NetworkRequestEvent } from './automation-modules/network-interceptor';
+import { MutationWatcherEngine, WatcherOptions } from './automation-modules/mutation-watcher';
+import { TabOrchestrator, OpenTabOptions } from './automation-modules/tab-orchestrator';
 
 export {
   FormAutomationEngine,
@@ -27,6 +29,8 @@ export {
   FileUploadEngine,
   InfiniteScrollEngine,
   NetworkInterceptor,
+  MutationWatcherEngine,
+  TabOrchestrator,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
@@ -36,6 +40,8 @@ export {
   type InterceptFilter,
   type NetworkResponseEvent,
   type NetworkRequestEvent,
+  type WatcherOptions,
+  type OpenTabOptions,
 };
 
 /**
@@ -462,6 +468,38 @@ export function createAutobrowHelper(
     async getDatasets(): Promise<ScrapedDataset[]> {
       const res = await sendMessage({ type: 'GET_DATASETS' });
       return res?.datasets || [];
+    },
+
+    /**
+     * Declarative DOM element watcher reacting to asynchronously rendered SPA components.
+     */
+    watch(options: WatcherOptions): { disconnect: () => void } {
+      return MutationWatcherEngine.watch(options);
+    },
+
+    /**
+     * Automatically discovers and dismisses blocking cookie banners, GDPR prompts, and overlays.
+     */
+    dismissOverlays(): { dismissedCount: number; dismissedSelectors: string[] } {
+      return MutationWatcherEngine.dismissOverlays();
+    },
+
+    /**
+     * Cross-tab orchestration and messaging namespace.
+     */
+    tabs: {
+      open(url: string, options?: OpenTabOptions) {
+        return TabOrchestrator.open(sendMessage, url, options);
+      },
+      close(tabId: number) {
+        return TabOrchestrator.close(sendMessage, tabId);
+      },
+      broadcast(channel: string, payload: any) {
+        return TabOrchestrator.broadcast(sendMessage, channel, payload);
+      },
+      on(channel: string, handler: (payload: any) => void) {
+        return TabOrchestrator.on(channel, handler);
+      },
     },
   };
 }
