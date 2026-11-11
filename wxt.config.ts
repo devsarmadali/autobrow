@@ -17,6 +17,7 @@ export default defineConfig({
       'downloads',
       'notifications',
       'clipboardWrite',
+      'alarms',
     ],
     host_permissions: ['<all_urls>'],
     action: {

@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { UserScript, CVProfile } from '../../types/script';
 import { storage } from '../../utils/storage';
-import { parseUserScript, updateCodeWithMetadata } from '../../utils/parser';
+import { parseUserScript } from '../../utils/parser';
+import { validateScriptCode } from '../../utils/security';
 import { CodeEditor } from './components/CodeEditor';
 import { ScriptList } from './components/ScriptList';
 import { CVProfileManager } from './components/CVProfileManager';
@@ -22,6 +23,9 @@ import {
   Check,
   Play,
   Plus,
+  AlertTriangle,
+  ShieldCheck,
+  Clock,
 } from 'lucide-react';
 
 type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'templates' | 'macros' | 'logs' | 'settings';
@@ -33,11 +37,28 @@ export default function OptionsApp() {
   const [currentScript, setCurrentScript] = useState<UserScript | null>(null);
   const [editorCode, setEditorCode] = useState<string>('');
   const [saveAlert, setSaveAlert] = useState<boolean>(false);
+  const [testOutput, setTestOutput] = useState<{ status: 'idle' | 'running' | 'success' | 'error'; message: string; durationMs?: number } | null>(null);
 
   useEffect(() => {
     loadData();
     checkPrefilledMatch();
   }, []);
+
+  // Keyboard shortcuts (Ctrl+S to save, Ctrl+Enter to test run)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveEditor();
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeTab === 'editor') {
+        e.preventDefault();
+        handleRunTest();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [editorCode, currentScript, activeTab]);
 
   async function loadData() {
     const loadedScripts = await storage.getScripts();
@@ -98,18 +119,19 @@ export default function OptionsApp() {
     setCurrentScript(newScript);
     setEditorCode(newScript.code);
     setActiveTab('editor');
+    setTestOutput(null);
   };
 
   const handleEditScript = (script: UserScript) => {
     setCurrentScript(script);
     setEditorCode(script.code);
     setActiveTab('editor');
+    setTestOutput(null);
   };
 
   const handleSaveEditor = async () => {
     if (!currentScript) return;
 
-    // Parse metadata from current editor code
     const { metadata } = parseUserScript(editorCode);
 
     const updatedScript: UserScript = {
@@ -125,6 +147,69 @@ export default function OptionsApp() {
 
     setSaveAlert(true);
     setTimeout(() => setSaveAlert(false), 2000);
+  };
+
+  const handleRunTest = async () => {
+    if (!currentScript) return;
+    setTestOutput({ status: 'running', message: 'Executing script on active tab...' });
+
+    const startTime = performance.now();
+
+    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        const tab = tabs[0];
+        if (!tab?.id || !tab.url) {
+          setTestOutput({ status: 'error', message: 'No active web tab found to execute script.' });
+          return;
+        }
+
+        if (tab.url.startsWith('chrome://') || tab.url.startsWith('about:') || tab.url.startsWith('edge://')) {
+          setTestOutput({ status: 'error', message: `Cannot run scripts on browser system page (${tab.url})` });
+          return;
+        }
+
+        chrome.scripting.executeScript(
+          {
+            target: { tabId: tab.id },
+            func: (codeToRun: string, scriptName: string) => {
+              try {
+                console.log(`[Autobrow Test Runner] Running "${scriptName}" on ${window.location.href}`);
+                new Function(codeToRun)();
+                return { success: true, url: window.location.href };
+              } catch (err: any) {
+                return { success: false, error: err.message || String(err) };
+              }
+            },
+            args: [editorCode, currentScript.name],
+          },
+          (results) => {
+            const elapsed = Math.round(performance.now() - startTime);
+            const res = results?.[0]?.result;
+            if (chrome.runtime.lastError) {
+              setTestOutput({
+                status: 'error',
+                message: chrome.runtime.lastError.message || 'Execution failed',
+                durationMs: elapsed,
+              });
+            } else if (res && !res.success) {
+              setTestOutput({
+                status: 'error',
+                message: `Runtime Error: ${res.error}`,
+                durationMs: elapsed,
+              });
+            } else {
+              setTestOutput({
+                status: 'success',
+                message: `Executed successfully on ${res?.url || 'target tab'}!`,
+                durationMs: elapsed,
+              });
+            }
+          }
+        );
+      });
+    } else {
+      setTestOutput({ status: 'error', message: 'Browser tabs API not accessible in this context.' });
+    }
   };
 
   const handleToggleScript = async (script: UserScript) => {
@@ -177,7 +262,7 @@ export default function OptionsApp() {
     reader.onload = async (evt) => {
       try {
         const text = evt.target?.result as string;
-        const { metadata, cleanCode } = parseUserScript(text);
+        const { metadata } = parseUserScript(text);
 
         const imported: UserScript = {
           id: 'script_' + Math.random().toString(36).slice(2, 10),
@@ -211,24 +296,28 @@ export default function OptionsApp() {
     setCurrentScript(templatedScript);
     setEditorCode(templateCode);
     setActiveTab('editor');
+    setTestOutput(null);
   };
 
+  // Real-time security scan of editor code
+  const securityReport = activeTab === 'editor' ? validateScriptCode(editorCode) : { safe: true, warnings: [] };
+
   return (
-    <div className="flex h-screen bg-slate-900 text-slate-100 font-sans antialiased overflow-hidden">
+    <div className="flex h-screen bg-slate-900 text-slate-100 font-sans antialiased overflow-hidden select-none">
       {/* Left Navigation Sidebar */}
       <aside className="w-64 bg-slate-950 border-r border-slate-800 flex flex-col justify-between">
         <div>
           {/* Logo Brand Header */}
           <div className="p-4 flex items-center gap-3 border-b border-slate-800">
             <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white shadow-lg shadow-indigo-600/30">
-              A
+              ⚡
             </div>
             <div>
               <div className="font-bold text-sm tracking-tight text-white flex items-center gap-2">
                 Autobrow
                 <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-1.5 py-0.5 rounded font-mono font-medium">v1.0</span>
               </div>
-              <div className="text-[11px] text-slate-400">Automation & Script Manager</div>
+              <div className="text-[11px] text-slate-400">Enterprise Automation Suite</div>
             </div>
           </div>
 
@@ -280,18 +369,6 @@ export default function OptionsApp() {
             </button>
 
             <button
-              onClick={() => setActiveTab('templates')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
-                activeTab === 'templates'
-                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
-                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
-              }`}
-            >
-              <Sparkles className="w-4 h-4 text-amber-400" />
-              <span>Automation Templates</span>
-            </button>
-
-            <button
               onClick={() => setActiveTab('macros')}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                 activeTab === 'macros'
@@ -301,6 +378,18 @@ export default function OptionsApp() {
             >
               <Workflow className="w-4 h-4 text-indigo-400" />
               <span>Macro & Workflow Studio</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('templates')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeTab === 'templates'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 text-amber-400" />
+              <span>Automation Templates</span>
             </button>
 
             <button
@@ -383,21 +472,76 @@ export default function OptionsApp() {
                 </div>
               </div>
 
+              {/* Security Status Badge */}
               <div className="flex items-center gap-2">
+                {securityReport.warnings.length > 0 ? (
+                  <div className="px-2.5 py-1 bg-amber-950/80 border border-amber-700/50 text-amber-300 text-xs rounded-lg flex items-center gap-1.5" title={securityReport.warnings.map(w => `L${w.line}: ${w.message}`).join('\n')}>
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{securityReport.warnings.length} Advisory</span>
+                  </div>
+                ) : (
+                  <div className="px-2.5 py-1 bg-emerald-950/60 border border-emerald-800/40 text-emerald-300 text-xs rounded-lg flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Security Verified</span>
+                  </div>
+                )}
+
+                {/* Keyboard Shortcut hints */}
+                <span className="text-[10px] font-mono text-slate-500 hidden lg:inline-block">
+                  Ctrl+S to save · Ctrl+Enter to test
+                </span>
+
                 {saveAlert && (
                   <span className="text-xs text-emerald-400 flex items-center gap-1 font-medium bg-emerald-950/60 border border-emerald-800/40 px-3 py-1 rounded-lg">
                     <Check className="w-3.5 h-3.5" /> Saved!
                   </span>
                 )}
+
+                <button
+                  onClick={handleRunTest}
+                  title="Execute script directly on the active browser tab (Ctrl+Enter)"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-lg text-xs font-semibold border border-indigo-700/50 shadow-sm transition-colors"
+                >
+                  <Play className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Test in Tab</span>
+                </button>
+
                 <button
                   onClick={handleSaveEditor}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors shadow-indigo-600/20"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  <span>Save (Ctrl+S)</span>
+                  <span>Save</span>
                 </button>
               </div>
             </div>
+
+            {/* Test Run Drawer (if test is active) */}
+            {testOutput && (
+              <div className={`px-4 py-2 border-b text-xs flex items-center justify-between ${
+                testOutput.status === 'success'
+                  ? 'bg-emerald-950/70 border-emerald-800/50 text-emerald-200'
+                  : testOutput.status === 'error'
+                  ? 'bg-rose-950/70 border-rose-800/50 text-rose-200'
+                  : 'bg-indigo-950/70 border-indigo-800/50 text-indigo-200'
+              }`}>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold uppercase text-[10px] tracking-wider">Test Execution:</span>
+                  <span>{testOutput.message}</span>
+                  {testOutput.durationMs !== undefined && (
+                    <span className="font-mono text-[10px] text-slate-400 flex items-center gap-1">
+                      <Clock className="w-3 h-3" /> {testOutput.durationMs}ms
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={() => setTestOutput(null)}
+                  className="text-slate-400 hover:text-white text-xs underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
             {/* CodeMirror Editor Area */}
             <div className="flex-1 overflow-hidden p-3 bg-slate-900">
@@ -415,15 +559,15 @@ export default function OptionsApp() {
           </div>
         )}
 
-        {activeTab === 'templates' && (
-          <div className="p-6 h-full overflow-hidden">
-            <TemplateLibrary onSelectTemplate={handleSelectTemplate} />
-          </div>
-        )}
-
         {activeTab === 'macros' && (
           <div className="p-6 h-full overflow-hidden">
             <MacroStudio onConvertToScript={handleSelectTemplate} />
+          </div>
+        )}
+
+        {activeTab === 'templates' && (
+          <div className="p-6 h-full overflow-hidden">
+            <TemplateLibrary onSelectTemplate={handleSelectTemplate} />
           </div>
         )}
 

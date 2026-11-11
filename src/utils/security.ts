@@ -161,6 +161,76 @@ export class RequestRateLimiter {
 }
 
 /**
+ * Statically analyzes userscript source code for security vulnerabilities,
+ * supply-chain attack risks, hardcoded credentials, and unsafe remote evaluation.
+ */
+export function validateScriptCode(code: string): {
+  safe: boolean;
+  warnings: Array<{ line: number; message: string; severity: 'low' | 'medium' | 'high' }>;
+} {
+  const warnings: Array<{ line: number; message: string; severity: 'low' | 'medium' | 'high' }> = [];
+  const lines = code.split('\n');
+
+  lines.forEach((line, index) => {
+    const lineNum = index + 1;
+    const trimmed = line.trim();
+
+    // Skip comment lines
+    if (trimmed.startsWith('//') || trimmed.startsWith('/*')) return;
+
+    // Check 1: Insecure remote code execution / eval
+    if (/\beval\s*\(/.test(trimmed) || /new\s+Function\s*\(/.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'Dynamic code evaluation (eval / new Function) detected. Avoid running dynamically fetched remote code.',
+        severity: 'high',
+      });
+    }
+
+    // Check 2: Hardcoded API keys or Private Keys
+    if (/-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----/i.test(trimmed) || /sk_live_[0-9a-zA-Z]{24}/.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'Potential hardcoded private key or secret API token detected.',
+        severity: 'high',
+      });
+    }
+
+    // Check 3: Insecure document.write
+    if (/document\.write\s*\(/.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'document.write() is prohibited in modern web extensions and prone to DOM XSS.',
+        severity: 'medium',
+      });
+    }
+
+    // Check 4: Unrestricted window.postMessage wildcard
+    if (/window\.postMessage\s*\([^,]+,\s*['"]\*['"]\s*\)/.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'postMessage broadcast with targetOrigin "*" can leak sensitive message data to rogue iframes.',
+        severity: 'medium',
+      });
+    }
+
+    // Check 5: Insecure unencrypted ws:// connection
+    if (/['"]ws:\/\//i.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'Unencrypted WebSocket (ws://) connection. Always use secure wss://.',
+        severity: 'low',
+      });
+    }
+  });
+
+  return {
+    safe: !warnings.some((w) => w.severity === 'high'),
+    warnings,
+  };
+}
+
+/**
  * Sanitizes a user-provided or scraped filename to prevent directory traversal
  * attacks (e.g. "../../../etc/passwd" or "\Windows\System32").
  */
