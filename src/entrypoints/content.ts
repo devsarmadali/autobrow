@@ -1,7 +1,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { UserScript } from '../types/script';
 import { createGMBridge } from '../utils/gm-bridge';
-import { createAutobrowHelper, FormAutomationEngine, ElementPicker, MutationWatcherEngine } from '../utils/automation-helpers';
+import { createAutobrowHelper, FormAutomationEngine, ElementPicker, MutationWatcherEngine, StealthEngine } from '../utils/automation-helpers';
 import { deepFreeze } from '../utils/security';
 
 export default defineContentScript({
@@ -15,6 +15,12 @@ export default defineContentScript({
 
 function listenForExtensionEvents() {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'APPLY_STEALTH') {
+      const result = StealthEngine.applyStealth();
+      sendResponse(result);
+      return false;
+    }
+
     if (message.type === 'START_ELEMENT_PICKER') {
       const picker = new ElementPicker();
       picker.start().then((selector) => {

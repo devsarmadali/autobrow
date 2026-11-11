@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { storage } from '../../utils/storage';
 import { doesScriptMatchUrl } from '../../utils/matcher';
 import { UserScript } from '../../types/script';
-import { Settings, Plus, Sparkles, ExternalLink, Check, Crosshair, Layers, Globe, EyeOff, ShieldCheck } from 'lucide-react';
+import { Settings, Plus, Sparkles, ExternalLink, Check, Crosshair, Layers, Globe, EyeOff, ShieldCheck, ShieldAlert } from 'lucide-react';
 
 export default function PopupApp() {
   const [currentUrl, setCurrentUrl] = useState<string>('');
@@ -12,6 +12,7 @@ export default function PopupApp() {
   const [matchingScripts, setMatchingScripts] = useState<UserScript[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [stealthActive, setStealthActive] = useState(false);
 
   useEffect(() => {
     loadData();
@@ -112,6 +113,26 @@ export default function PopupApp() {
     }
   }
 
+  async function handleApplyStealth() {
+    if (!currentTabId) return;
+
+    try {
+      chrome.tabs.sendMessage(currentTabId, { type: 'APPLY_STEALTH' }, (response) => {
+        if (chrome.runtime.lastError) {
+          flashMessage('Cannot apply stealth on this tab');
+        } else if (response?.applied) {
+          setStealthActive(true);
+          flashMessage('Stealth ON: navigator.webdriver masked & Canvas noise applied! 🥷');
+        } else {
+          setStealthActive(true);
+          flashMessage('Stealth mode already active on this tab.');
+        }
+      });
+    } catch {
+      flashMessage('Failed to activate stealth mode');
+    }
+  }
+
   function openDashboard(view?: string, matchDomain?: string) {
     if (typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage) {
       if (matchDomain) {
@@ -145,13 +166,15 @@ export default function PopupApp() {
           </div>
         </div>
 
-        <button
-          onClick={() => openDashboard()}
-          title="Open Full Dashboard & Editor"
-          className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => openDashboard()}
+            title="Open Full Dashboard & Editor"
+            className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Target Site Bar */}
@@ -250,12 +273,24 @@ export default function PopupApp() {
           </button>
 
           <button
+            onClick={handleApplyStealth}
+            title="Mask navigator.webdriver and inject canvas noise on this tab"
+            className={`flex-1 py-1.5 px-2 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border ${
+              stealthActive
+                ? 'bg-emerald-950 border-emerald-700 text-emerald-300'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+            }`}
+          >
+            <ShieldAlert className={`w-3.5 h-3.5 ${stealthActive ? 'text-emerald-400' : 'text-indigo-400'}`} />
+            <span>{stealthActive ? 'Stealth: Active' : 'Stealth Mode'}</span>
+          </button>
+
+          <button
             onClick={handlePickElement}
             title="Inspect & click elements to capture optimal CSS selector"
-            className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
+            className="p-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center transition-colors border border-slate-700"
           >
             <Crosshair className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Pick Selector</span>
           </button>
         </div>
 
@@ -281,7 +316,11 @@ export default function PopupApp() {
         </div>
 
         {/* Security & Sandbox Status Pill */}
-        <div className="pt-1 flex items-center justify-center gap-1.5 text-[10px] text-emerald-400/90 font-medium">
+        <div
+          onClick={() => openDashboard()}
+          className="pt-1 flex items-center justify-center gap-1.5 text-[10px] text-emerald-400/90 font-medium cursor-pointer hover:underline"
+          title="Click to view Cyber Defense & Firewall Dashboard"
+        >
           <ShieldCheck className="w-3 h-3 text-emerald-400" />
           <span>Egress Firewall & Token Rate Limiter Active</span>
         </div>

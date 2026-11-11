@@ -15,6 +15,8 @@ const LogsViewer = React.lazy(() => import('./components/LogsViewer').then((m) =
 const SettingsView = React.lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const ScrapedDataInspector = React.lazy(() => import('./components/ScrapedDataInspector').then((m) => ({ default: m.ScrapedDataInspector })));
 const SystemDiagnostics = React.lazy(() => import('./components/SystemDiagnostics').then((m) => ({ default: m.SystemDiagnostics })));
+const SecurityFirewall = React.lazy(() => import('./components/SecurityFirewall').then((m) => ({ default: m.SecurityFirewall })));
+const BatchOrchestrator = React.lazy(() => import('./components/BatchOrchestrator').then((m) => ({ default: m.BatchOrchestrator })));
 
 function TabLoading() {
   return (
@@ -45,9 +47,10 @@ import {
   Clock,
   Database,
   Activity,
+  Layers,
 } from 'lucide-react';
 
-type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'datasets' | 'diagnostics' | 'vault' | 'templates' | 'logs' | 'settings';
+type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'batch' | 'datasets' | 'firewall' | 'diagnostics' | 'vault' | 'templates' | 'logs' | 'settings';
 
 export default function OptionsApp() {
   const [activeTab, setActiveTab] = useState<NavigationTab>('scripts');
@@ -400,6 +403,18 @@ export default function OptionsApp() {
             </button>
 
             <button
+              onClick={() => setActiveTab('batch')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeTab === 'batch'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+              }`}
+            >
+              <Layers className="w-4 h-4 text-indigo-400" />
+              <span>Batch URL Pipeline</span>
+            </button>
+
+            <button
               onClick={() => setActiveTab('datasets')}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                 activeTab === 'datasets'
@@ -409,6 +424,18 @@ export default function OptionsApp() {
             >
               <Database className="w-4 h-4 text-emerald-400" />
               <span>Scraped Datasets</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('firewall')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeTab === 'firewall'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>Cyber Defense & Firewall</span>
             </button>
 
             <button
@@ -621,9 +648,21 @@ export default function OptionsApp() {
           </div>
         )}
 
+        {activeTab === 'batch' && (
+          <div className="h-full overflow-hidden">
+            <BatchOrchestrator scripts={scripts} />
+          </div>
+        )}
+
         {activeTab === 'datasets' && (
           <div className="p-6 h-full overflow-hidden">
             <ScrapedDataInspector />
+          </div>
+        )}
+
+        {activeTab === 'firewall' && (
+          <div className="h-full overflow-hidden">
+            <SecurityFirewall scripts={scripts} onRefreshScripts={loadData} />
           </div>
         )}
 

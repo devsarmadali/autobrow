@@ -39,6 +39,8 @@ describe('StealthEngine', () => {
   afterEach(() => {
     delete (globalThis as any).HTMLCanvasElement;
     delete (globalThis as any).document;
+    delete (globalThis as any).chrome;
+    delete (globalThis as any).window;
   });
 
   it('applies stealth patches and masks navigator flags', () => {
