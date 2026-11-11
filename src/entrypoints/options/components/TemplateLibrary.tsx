@@ -236,6 +236,60 @@ export const TEMPLATES = [
   }
 })();`,
   },
+  {
+    id: 'infinite-scroll-scraper',
+    title: 'Infinite Feed Scraper & Dataset Storage',
+    category: 'Heavy Scraping',
+    icon: Database,
+    description: 'Continuously scrolls infinite feeds (LinkedIn, job boards, e-commerce), scrapes repeating cards, and saves structured records into Autobrow Datasets.',
+    code: `// ==UserScript==
+// @name         Infinite Feed Scraper & Dataset Storage
+// @namespace    autobrow
+// @version      1.0.0
+// @description  Emulates smooth human-like scrolling and saves scraped data to Datasets.
+// @match        <all_urls>
+// @run-at       document-idle
+// @grant        GM_log
+// @tag          scraping
+// @tag          infinite-scroll
+// ==/UserScript==
+
+(async function() {
+  'use strict';
+  GM_log('[Autobrow] Starting infinite feed scraper...');
+  autobrow.toast('Starting infinite feed collection...');
+
+  // 1. Scroll page 5 times with natural human jitter
+  await autobrow.infiniteScroll({
+    maxScrolls: 5,
+    scrollDelayMs: 1200,
+    jitterMs: 300,
+    smooth: true,
+    onProgress: (p) => {
+      GM_log(\`Scroll cycle \${p.scrollCount} completed\`);
+    },
+  });
+
+  // 2. Scrape cards (adjust selectors to match target website)
+  const items = autobrow.scrapeCards({
+    cardSelector: '.item-card, article, [data-testid="job-card"]',
+    fields: [
+      { key: 'title', selector: 'h2, h3, .title' },
+      { key: 'link', selector: 'a', attribute: 'href' },
+      { key: 'subtitle', selector: '.company, .author, .subtitle' },
+      { key: 'details', selector: '.description, p' }
+    ]
+  });
+
+  GM_log(\`Extracted \${items.length} records\`);
+
+  // 3. Persist into Autobrow Scraped Datasets
+  if (items.length > 0) {
+    await autobrow.saveDataset('Feed Scraped Records', items);
+    autobrow.toast(\`Saved \${items.length} items to Scraped Datasets! 📊\`);
+  }
+})();`,
+  },
 ];
 
 export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({ onSelectTemplate }) => {

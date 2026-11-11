@@ -1,4 +1,4 @@
-import { CVProfile } from '../types/script';
+import { CVProfile, ScrapedDataset } from '../types/script';
 import { FormAutomationEngine, FormMatchReport } from './automation-modules/form-engine';
 import { BatchQueueRunner, QueueOptions, TaskResult } from './automation-modules/batch-runner';
 import { DataExportEngine } from './automation-modules/data-exporter';
@@ -9,6 +9,9 @@ import { HumanMimicEngine, HumanClickOptions, HumanTypeOptions } from './automat
 import { PersistentQueueEngine, PersistentJob } from './automation-modules/persistent-queue';
 import { VaultEngine } from './automation-modules/vault';
 import { NotifierEngine } from './automation-modules/notifier';
+import { FileUploadEngine } from './automation-modules/file-uploader';
+import { InfiniteScrollEngine, InfiniteScrollOptions, InfiniteScrollResult } from './automation-modules/infinite-scroll';
+import { NetworkInterceptor, InterceptFilter, NetworkResponseEvent, NetworkRequestEvent } from './automation-modules/network-interceptor';
 
 export {
   FormAutomationEngine,
@@ -21,10 +24,18 @@ export {
   PersistentQueueEngine,
   VaultEngine,
   NotifierEngine,
+  FileUploadEngine,
+  InfiniteScrollEngine,
+  NetworkInterceptor,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
   type PersistentJob,
+  type InfiniteScrollOptions,
+  type InfiniteScrollResult,
+  type InterceptFilter,
+  type NetworkResponseEvent,
+  type NetworkRequestEvent,
 };
 
 /**
@@ -398,6 +409,59 @@ export function createAutobrowHelper(
         toast.style.transition = 'opacity 0.3s ease';
         setTimeout(() => toast.remove(), 300);
       }, duration);
+    },
+
+    /**
+     * Attaches a File or generated content to an HTML `<input type="file">`.
+     */
+    uploadFile(
+      target: string | HTMLInputElement,
+      fileOrContent: File | string,
+      filename: string = 'resume.pdf',
+      mimeType: string = 'application/pdf'
+    ): boolean {
+      return FileUploadEngine.attachFile(target, fileOrContent, filename, mimeType);
+    },
+
+    /**
+     * Emulates human-like continuous scrolling on dynamic infinite feeds.
+     */
+    infiniteScroll(options: InfiniteScrollOptions = {}): Promise<InfiniteScrollResult> {
+      return InfiniteScrollEngine.scrollUntil(options);
+    },
+
+    /**
+     * Intercepts Fetch and XHR network traffic to inspect or harvest REST / GraphQL responses.
+     */
+    interceptNetwork(filter: InterceptFilter): { unregister: () => void } {
+      return NetworkInterceptor.attach(filter);
+    },
+
+    /**
+     * Persists structured scraped records to Autobrow extension datasets.
+     */
+    async saveDataset(
+      name: string,
+      records: Record<string, any>[],
+      options: { sourceUrl?: string; columns?: string[] } = {}
+    ): Promise<any> {
+      return sendMessage({
+        type: 'SAVE_DATASET',
+        dataset: {
+          name,
+          records,
+          sourceUrl: options.sourceUrl || window.location.href,
+          columns: options.columns,
+        },
+      });
+    },
+
+    /**
+     * Retrieves all saved datasets from extension storage.
+     */
+    async getDatasets(): Promise<ScrapedDataset[]> {
+      const res = await sendMessage({ type: 'GET_DATASETS' });
+      return res?.datasets || [];
     },
   };
 }

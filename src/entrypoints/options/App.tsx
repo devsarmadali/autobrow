@@ -11,6 +11,8 @@ import { MacroStudio } from './components/MacroStudio';
 import { VaultManager } from './components/VaultManager';
 import { LogsViewer } from './components/LogsViewer';
 import { SettingsView } from './components/SettingsView';
+import { ScrapedDataInspector } from './components/ScrapedDataInspector';
+import { SystemDiagnostics } from './components/SystemDiagnostics';
 import {
   Code,
   FileText,
@@ -28,9 +30,11 @@ import {
   AlertTriangle,
   ShieldCheck,
   Clock,
+  Database,
+  Activity,
 } from 'lucide-react';
 
-type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'vault' | 'templates' | 'logs' | 'settings';
+type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'datasets' | 'diagnostics' | 'vault' | 'templates' | 'logs' | 'settings';
 
 export default function OptionsApp() {
   const [activeTab, setActiveTab] = useState<NavigationTab>('scripts');
@@ -383,6 +387,30 @@ export default function OptionsApp() {
             </button>
 
             <button
+              onClick={() => setActiveTab('datasets')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeTab === 'datasets'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+              }`}
+            >
+              <Database className="w-4 h-4 text-emerald-400" />
+              <span>Scraped Datasets</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('diagnostics')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeTab === 'diagnostics'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 font-semibold'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+              }`}
+            >
+              <Activity className="w-4 h-4 text-cyan-400" />
+              <span>Diagnostics & Smoke Suite</span>
+            </button>
+
+            <button
               onClick={() => setActiveTab('vault')}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                 activeTab === 'vault'
@@ -576,6 +604,18 @@ export default function OptionsApp() {
         {activeTab === 'macros' && (
           <div className="p-6 h-full overflow-hidden">
             <MacroStudio onConvertToScript={handleSelectTemplate} />
+          </div>
+        )}
+
+        {activeTab === 'datasets' && (
+          <div className="p-6 h-full overflow-hidden">
+            <ScrapedDataInspector />
+          </div>
+        )}
+
+        {activeTab === 'diagnostics' && (
+          <div className="h-full overflow-hidden">
+            <SystemDiagnostics />
           </div>
         )}
 

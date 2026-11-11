@@ -26,6 +26,19 @@ export interface UserScript extends ScriptMetadata {
   updatedAt: number;
   lastExecutedAt?: number;
   executionCount?: number;
+  sha256?: string;
+}
+
+export interface ScrapedDataset {
+  id: string;
+  name: string;
+  sourceUrl?: string;
+  columns: string[];
+  records: Record<string, any>[];
+  recordCount: number;
+  createdAt: number;
+  updatedAt: number;
+  sizeBytes?: number;
 }
 
 export interface CVProfile {
@@ -88,4 +101,10 @@ export type ExtensionMessage =
   | { type: 'GET_CV_PROFILE'; idOrName?: string }
   | { type: 'LOG_MESSAGE'; log: Omit<ScriptLog, 'id'> }
   | { type: 'OPEN_TAB'; url: string; active?: boolean }
-  | { type: 'SHOW_NOTIFICATION'; text: string; title?: string; icon?: string };
+  | { type: 'SHOW_NOTIFICATION'; text: string; title?: string; icon?: string }
+  | { type: 'SAVE_DATASET'; dataset: Partial<ScrapedDataset> & { records: Record<string, any>[] } }
+  | { type: 'GET_DATASETS' }
+  | { type: 'GET_DATASET'; id: string }
+  | { type: 'DELETE_DATASET'; id: string }
+  | { type: 'CLEAR_DATASETS' }
+  | { type: 'PING' };

@@ -1,4 +1,4 @@
-import { UserScript, CVProfile, ScriptLog } from '../types/script';
+import { UserScript, CVProfile, ScriptLog, ScrapedDataset } from '../types/script';
 
 const STORAGE_KEYS = {
   SCRIPTS: 'autobrow_scripts',
@@ -6,6 +6,7 @@ const STORAGE_KEYS = {
   LOGS: 'autobrow_logs',
   SETTINGS: 'autobrow_settings',
   SCRIPT_STORAGE_PREFIX: 'autobrow_gm_',
+  DATASETS: 'autobrow_datasets',
 };
 
 export interface ExtensionSettings {
@@ -412,6 +413,70 @@ class ExtensionStorage {
 
   async clearLogs(): Promise<void> {
     await this.set(STORAGE_KEYS.LOGS, []);
+  }
+
+  // --- Scraped Datasets Management ---
+
+  async getDatasets(): Promise<ScrapedDataset[]> {
+    return this.get<ScrapedDataset[]>(STORAGE_KEYS.DATASETS, []);
+  }
+
+  async getDataset(id: string): Promise<ScrapedDataset | null> {
+    const datasets = await this.getDatasets();
+    return datasets.find((d) => d.id === id) || null;
+  }
+
+  async saveDataset(dataset: Partial<ScrapedDataset> & { records: Record<string, any>[] }): Promise<ScrapedDataset> {
+    const datasets = await this.getDatasets();
+    const records = dataset.records || [];
+
+    // Discover column names from up to first 25 records
+    const colSet = new Set<string>();
+    records.slice(0, 25).forEach((rec) => {
+      if (rec && typeof rec === 'object') {
+        Object.keys(rec).forEach((k) => colSet.add(k));
+      }
+    });
+    const columns = dataset.columns || (colSet.size > 0 ? Array.from(colSet) : ['value']);
+
+    const id = dataset.id || 'dataset_' + Math.random().toString(36).slice(2, 10);
+    const now = Date.now();
+    const serialized = JSON.stringify(records);
+    const sizeBytes = typeof Blob !== 'undefined'
+      ? new Blob([serialized]).size
+      : Buffer.byteLength(serialized, 'utf8');
+
+    const completeDataset: ScrapedDataset = {
+      id,
+      name: dataset.name || `Scraped Dataset (${new Date().toLocaleDateString()})`,
+      sourceUrl: dataset.sourceUrl || '',
+      columns,
+      records,
+      recordCount: records.length,
+      createdAt: dataset.createdAt || now,
+      updatedAt: now,
+      sizeBytes,
+    };
+
+    const idx = datasets.findIndex((d) => d.id === id);
+    if (idx >= 0) {
+      datasets[idx] = completeDataset;
+    } else {
+      datasets.unshift(completeDataset);
+    }
+
+    await this.set(STORAGE_KEYS.DATASETS, datasets);
+    return completeDataset;
+  }
+
+  async deleteDataset(id: string): Promise<void> {
+    const datasets = await this.getDatasets();
+    const filtered = datasets.filter((d) => d.id !== id);
+    await this.set(STORAGE_KEYS.DATASETS, filtered);
+  }
+
+  async clearDatasets(): Promise<void> {
+    await this.set(STORAGE_KEYS.DATASETS, []);
   }
 }
 

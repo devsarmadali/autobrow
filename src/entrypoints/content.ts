@@ -2,6 +2,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { UserScript } from '../types/script';
 import { createGMBridge } from '../utils/gm-bridge';
 import { createAutobrowHelper, FormAutomationEngine, ElementPicker } from '../utils/automation-helpers';
+import { deepFreeze } from '../utils/security';
 
 export default defineContentScript({
   matches: ['<all_urls>'],
@@ -133,9 +134,9 @@ function executeScript(script: UserScript) {
   try {
     const sendMessage = (msg: any) => chrome.runtime.sendMessage(msg);
 
-    // Instantiate and freeze bridges to prevent tampering by untrusted page scripts
-    const gm = Object.freeze(createGMBridge(script, sendMessage));
-    const autobrow = Object.freeze(createAutobrowHelper(script.id, sendMessage));
+    // Instantiate and recursively freeze bridges to prevent cyber tampering or prototype poisoning
+    const gm = deepFreeze(createGMBridge(script, sendMessage));
+    const autobrow = deepFreeze(createAutobrowHelper(script.id, sendMessage));
 
     const contextKeys = [
       'autobrow',

@@ -274,6 +274,40 @@ async function handleMessage(
       return { success: true };
     }
 
+    case 'SAVE_DATASET': {
+      const saved = await storage.saveDataset(message.dataset);
+      return { success: true, dataset: saved };
+    }
+
+    case 'GET_DATASETS': {
+      const datasets = await storage.getDatasets();
+      return { datasets };
+    }
+
+    case 'GET_DATASET': {
+      const dataset = await storage.getDataset(message.id);
+      return { dataset };
+    }
+
+    case 'DELETE_DATASET': {
+      await storage.deleteDataset(message.id);
+      return { success: true };
+    }
+
+    case 'CLEAR_DATASETS': {
+      await storage.clearDatasets();
+      return { success: true };
+    }
+
+    case 'PING': {
+      return {
+        pong: true,
+        timestamp: Date.now(),
+        version: chrome.runtime.getManifest?.()?.version || '1.0.0',
+        rateLimiterCapacity: rateLimiter.availableTokens,
+      };
+    }
+
     default:
       return { error: 'Unknown message type' };
   }

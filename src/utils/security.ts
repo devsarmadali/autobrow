@@ -150,6 +150,11 @@ export class RequestRateLimiter {
     return false;
   }
 
+  get availableTokens(): number {
+    this.refill();
+    return Math.floor(this.tokens);
+  }
+
   private refill(): void {
     const now = Date.now();
     const elapsedSeconds = (now - this.lastRefillTime) / 1000;
@@ -222,6 +227,33 @@ export function validateScriptCode(code: string): {
         severity: 'low',
       });
     }
+
+    // Check 6: Prototype Pollution attempt
+    if (/__proto__|constructor\.prototype|Object\.setPrototypeOf\s*\(/.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'Potential prototype pollution pattern detected. Never tamper with Object or Function prototypes.',
+        severity: 'high',
+      });
+    }
+
+    // Check 7: Dynamic script injection
+    if (/document\.createElement\s*\(\s*['"]script['"]\s*\)/i.test(trimmed) || /importScripts\s*\(/.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'Dynamic <script> tag creation or importScripts detected. Content Security Policy will block external code.',
+        severity: 'high',
+      });
+    }
+
+    // Check 8: Obfuscated payload execution
+    if (/(?:atob|unescape)\s*\([^)]+\)\s*\.\s*(?:call|apply)|Function\s*\(\s*(?:atob|unescape)/i.test(trimmed)) {
+      warnings.push({
+        line: lineNum,
+        message: 'Obfuscated payload execution pattern detected.',
+        severity: 'high',
+      });
+    }
   });
 
   return {
@@ -274,4 +306,54 @@ export function sanitizeStorageKey(key: string): string {
     return `safe_${key.trim()}`;
   }
   return key.trim();
+}
+
+/**
+ * Recursively deep freezes an object to prevent runtime modification or prototype pollution.
+ */
+export function deepFreeze<T>(obj: T): Readonly<T> {
+  if (obj === null || typeof obj !== 'object') {
+    return obj;
+  }
+
+  Object.freeze(obj);
+  Object.getOwnPropertyNames(obj).forEach((prop) => {
+    try {
+      const value = (obj as any)[prop];
+      if (
+        value !== null &&
+        (typeof value === 'object' || typeof value === 'function') &&
+        !Object.isFrozen(value)
+      ) {
+        deepFreeze(value);
+      }
+    } catch {
+      // In case property getter throws
+    }
+  });
+
+  return obj as Readonly<T>;
+}
+
+/**
+ * Computes SHA-256 integrity checksum for script code.
+ */
+export async function computeScriptHash(code: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    try {
+      const encoder = new TextEncoder();
+      const data = encoder.encode(code);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {}
+  }
+
+  // Fast lightweight fallback hash
+  let hash = 0;
+  for (let i = 0; i < code.length; i++) {
+    hash = (hash << 5) - hash + code.charCodeAt(i);
+    hash |= 0;
+  }
+  return `hash_${Math.abs(hash).toString(16)}`;
 }
