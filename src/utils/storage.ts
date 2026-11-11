@@ -210,6 +210,8 @@ export const INITIAL_SCRIPTS: UserScript[] = [
  * Storage API with fallback to localStorage when running outside extension context.
  */
 class ExtensionStorage {
+  private inMemoryFallback = new Map<string, any>();
+
   private hasChromeStorage(): boolean {
     return typeof chrome !== 'undefined' && !!chrome?.storage?.local;
   }
@@ -228,11 +230,15 @@ class ExtensionStorage {
     }
 
     try {
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : defaultValue;
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : defaultValue;
+      }
     } catch {
-      return defaultValue;
+      // fallback to memory map
     }
+
+    return this.inMemoryFallback.has(key) ? this.inMemoryFallback.get(key) : defaultValue;
   }
 
   async set<T>(key: string, value: T): Promise<void> {
@@ -242,8 +248,12 @@ class ExtensionStorage {
       });
     }
 
+    this.inMemoryFallback.set(key, value);
+
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(key, JSON.stringify(value));
+      }
     } catch {
       // storage full or blocked
     }
@@ -256,8 +266,12 @@ class ExtensionStorage {
       });
     }
 
+    this.inMemoryFallback.delete(key);
+
     try {
-      localStorage.removeItem(key);
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(key);
+      }
     } catch {}
   }
 

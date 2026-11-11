@@ -7,6 +7,8 @@ import { MacroEngine, MacroWorkflow, MacroStep } from './automation-modules/macr
 import { ScraperEngine, FieldMapping } from './automation-modules/scraper-engine';
 import { HumanMimicEngine, HumanClickOptions, HumanTypeOptions } from './automation-modules/human-mimic';
 import { PersistentQueueEngine, PersistentJob } from './automation-modules/persistent-queue';
+import { VaultEngine } from './automation-modules/vault';
+import { NotifierEngine } from './automation-modules/notifier';
 
 export {
   FormAutomationEngine,
@@ -17,6 +19,8 @@ export {
   ScraperEngine,
   HumanMimicEngine,
   PersistentQueueEngine,
+  VaultEngine,
+  NotifierEngine,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
@@ -204,6 +208,34 @@ export function createAutobrowHelper(
     },
 
     /**
+     * Encrypted Credential Vault access.
+     */
+    vault: {
+      get(key: string, masterPass?: string): Promise<string | null> {
+        return VaultEngine.getSecret(key, masterPass);
+      },
+      set(key: string, value: string, masterPass?: string, label?: string): Promise<void> {
+        return VaultEngine.setSecret(key, value, masterPass, label);
+      },
+      list(): Promise<string[]> {
+        return VaultEngine.listKeys();
+      },
+    },
+
+    /**
+     * Webhook and notification dispatchers.
+     */
+    notifyDiscord(webhookUrl: string, content: string, embeds?: any[]): Promise<{ success: boolean; error?: string }> {
+      return NotifierEngine.sendDiscord(webhookUrl, content, embeds);
+    },
+    notifySlack(webhookUrl: string, text: string): Promise<{ success: boolean; error?: string }> {
+      return NotifierEngine.sendSlack(webhookUrl, text);
+    },
+    notifyWebhook(url: string, data: any, headers?: Record<string, string>): Promise<{ success: boolean; status?: number; error?: string }> {
+      return NotifierEngine.sendCustom(url, data, headers);
+    },
+
+    /**
      * Runs a batch queue of tasks with concurrency, automatic retries, and delay pacing.
      */
     queue<T, R = any>(
@@ -230,7 +262,6 @@ export function createAutobrowHelper(
         job = await PersistentQueueEngine.createJob<T>(jobId, jobName, items);
       }
 
-      // Resume from checkpoint
       const startIndex = job.currentIndex > 0 ? job.currentIndex + 1 : 0;
       const remainingItems = items.slice(startIndex);
 
