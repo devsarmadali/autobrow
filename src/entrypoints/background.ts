@@ -2,10 +2,20 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { storage } from '../utils/storage';
 import { doesScriptMatchUrl } from '../utils/matcher';
 import { ExtensionMessage } from '../types/script';
-import { validateSender, validateUrl, sanitizeFilename, sanitizeStorageKey } from '../utils/security';
+import {
+  validateSender,
+  validateUrl,
+  sanitizeFilename,
+  sanitizeStorageKey,
+  sanitizeRequestHeaders,
+  RequestRateLimiter,
+} from '../utils/security';
 
 export default defineBackground(() => {
   console.log('[Autobrow] Background Service Worker initialized.');
+
+  // Rate limiter instance: 60 burst capacity, refills at 30 requests/second
+  const rateLimiter = new RequestRateLimiter(60, 30);
 
   // Set action badge color to brand indigo
   if (chrome.action?.setBadgeBackgroundColor) {
@@ -20,7 +30,7 @@ export default defineBackground(() => {
       return false;
     }
 
-    handleMessage(message, sender)
+    handleMessage(message, sender, rateLimiter)
       .then(sendResponse)
       .catch((error) => sendResponse({ error: error?.message || 'Unknown error' }));
     return true; // Keep sendResponse channel open for async replies
@@ -77,7 +87,11 @@ async function updateTabBadge(tabId: number, url: string) {
   }
 }
 
-async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.MessageSender): Promise<any> {
+async function handleMessage(
+  message: ExtensionMessage,
+  sender: chrome.runtime.MessageSender,
+  rateLimiter: RequestRateLimiter
+): Promise<any> {
   switch (message.type) {
     case 'GET_SCRIPTS_FOR_URL': {
       const allScripts = await storage.getScripts();
@@ -90,16 +104,24 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
     case 'EXECUTE_GM_XHR': {
       const { details } = message;
 
-      // Security check: Validate URL
+      // 1. Rate limiting check (protects against DOS / runaway script loops)
+      if (!rateLimiter.tryAcquire()) {
+        return { error: 'Autobrow Rate Limit: Too many requests. Please throttle your script.' };
+      }
+
+      // 2. Security check: Validate URL
       const urlValidation = validateUrl(details.url);
       if (!urlValidation.valid) {
         return { error: `Blocked by Autobrow Security: ${urlValidation.error}` };
       }
 
+      // 3. Security check: Sanitize headers against CRLF injection and forbidden headers
+      const { cleanHeaders } = sanitizeRequestHeaders(details.headers);
+
       try {
         const fetchOptions: RequestInit = {
           method: details.method || 'GET',
-          headers: details.headers || {},
+          headers: cleanHeaders,
         };
 
         if (details.data && !['GET', 'HEAD'].includes((details.method || '').toUpperCase())) {

@@ -1,7 +1,7 @@
 /**
  * Security validation and sanitization suite for Autobrow.
  * Protects extension background services and content scripts against remote attacks,
- * SSRF, directory traversal, prototype pollution, and malicious message injection.
+ * SSRF, directory traversal, prototype pollution, CRLF injection, and DOS loops.
  */
 
 // Blocked hostnames / IP ranges for SSRF protection
@@ -13,9 +13,27 @@ const FORBIDDEN_HOST_PATTERNS = [
   /^0\.0\.0\.0$/,
 ];
 
-// Dangerous file extensions that should not be directly downloaded without warning
-const DANGEROUS_EXTENSIONS = new Set([
-  'bat', 'cmd', 'ps1', 'sh', 'vbs', 'exe', 'com', 'scr', 'msi', 'reg', 'pif'
+// Prohibited request headers that should not be set manually by scripts
+const FORBIDDEN_HEADERS = new Set([
+  'accept-charset',
+  'accept-encoding',
+  'access-control-request-headers',
+  'access-control-request-method',
+  'connection',
+  'content-length',
+  'cookie2',
+  'date',
+  'dnt',
+  'expect',
+  'host',
+  'keep-alive',
+  'origin',
+  'referer',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'via',
 ]);
 
 /**
@@ -23,7 +41,6 @@ const DANGEROUS_EXTENSIONS = new Set([
  */
 export function validateSender(sender: chrome.runtime.MessageSender): boolean {
   if (!sender) return false;
-  // If sender has an ID, it must match the current extension ID
   if (sender.id && typeof chrome !== 'undefined' && chrome.runtime?.id) {
     if (sender.id !== chrome.runtime.id) {
       console.warn('[Autobrow Security] Blocked message from unauthorized extension ID:', sender.id);
@@ -78,6 +95,72 @@ export function validateUrl(
 }
 
 /**
+ * Sanitizes request headers against CRLF header injection and strips prohibited headers.
+ */
+export function sanitizeRequestHeaders(headers: Record<string, string> = {}): {
+  cleanHeaders: Record<string, string>;
+  warnings: string[];
+} {
+  const cleanHeaders: Record<string, string> = {};
+  const warnings: string[] = [];
+
+  for (const [key, value] of Object.entries(headers)) {
+    const cleanKey = key.trim().toLowerCase();
+
+    // Check for CRLF injection in key or value
+    if (/[\r\n]/.test(key) || /[\r\n]/.test(String(value))) {
+      warnings.push(`Blocked header "${key}" containing illegal CRLF control characters.`);
+      continue;
+    }
+
+    // Strip forbidden browser-managed headers
+    if (FORBIDDEN_HEADERS.has(cleanKey) || cleanKey.startsWith('proxy-') || cleanKey.startsWith('sec-')) {
+      warnings.push(`Stripped forbidden header "${key}".`);
+      continue;
+    }
+
+    cleanHeaders[key] = String(value).trim();
+  }
+
+  return { cleanHeaders, warnings };
+}
+
+/**
+ * Token Bucket Rate Limiter to protect extension background worker from rogue DOS loops.
+ */
+export class RequestRateLimiter {
+  private tokens: number;
+  private lastRefillTime: number;
+  private readonly maxCapacity: number;
+  private readonly refillRatePerSecond: number;
+
+  constructor(maxCapacity: number = 60, refillRatePerSecond: number = 30) {
+    this.maxCapacity = maxCapacity;
+    this.tokens = maxCapacity;
+    this.refillRatePerSecond = refillRatePerSecond;
+    this.lastRefillTime = Date.now();
+  }
+
+  tryAcquire(count: number = 1): boolean {
+    this.refill();
+    if (this.tokens >= count) {
+      this.tokens -= count;
+      return true;
+    }
+    return false;
+  }
+
+  private refill(): void {
+    const now = Date.now();
+    const elapsedSeconds = (now - this.lastRefillTime) / 1000;
+    const addedTokens = elapsedSeconds * this.refillRatePerSecond;
+
+    this.tokens = Math.min(this.maxCapacity, this.tokens + addedTokens);
+    this.lastRefillTime = now;
+  }
+}
+
+/**
  * Sanitizes a user-provided or scraped filename to prevent directory traversal
  * attacks (e.g. "../../../etc/passwd" or "\Windows\System32").
  */
@@ -86,27 +169,24 @@ export function sanitizeFilename(filename?: string, defaultName: string = 'downl
     return `${defaultName}_${Date.now()}`;
   }
 
-  // Remove any path traversal sequences: ../, ..\, /..\
   let clean = filename
     .replace(/^(\.\.[\/\\])+/, '')
     .replace(/[\/\\]/g, '_')
-    .replace(/[\x00-\x1f\x80-\x9f]/g, '') // remove control characters
+    .replace(/[\x00-\x1f\x80-\x9f]/g, '')
     .trim();
 
-  // Strip Windows reserved names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+  // Strip Windows reserved names
   const reservedRegex = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
   if (reservedRegex.test(clean)) {
     clean = `safe_${clean}`;
   }
 
-  // Ensure length limit
   if (clean.length > 200) {
     const extIndex = clean.lastIndexOf('.');
     const ext = extIndex !== -1 ? clean.slice(extIndex) : '';
     clean = clean.slice(0, 190) + ext;
   }
 
-  // Disallow bare extension or empty name
   if (!clean || clean === '.' || clean === '..') {
     clean = `${defaultName}_${Date.now()}`;
   }

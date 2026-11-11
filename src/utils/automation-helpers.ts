@@ -5,6 +5,8 @@ import { DataExportEngine } from './automation-modules/data-exporter';
 import { ElementPicker } from './automation-modules/element-picker';
 import { MacroEngine, MacroWorkflow, MacroStep } from './automation-modules/macro-engine';
 import { ScraperEngine, FieldMapping } from './automation-modules/scraper-engine';
+import { HumanMimicEngine, HumanClickOptions, HumanTypeOptions } from './automation-modules/human-mimic';
+import { PersistentQueueEngine, PersistentJob } from './automation-modules/persistent-queue';
 
 export {
   FormAutomationEngine,
@@ -13,9 +15,12 @@ export {
   ElementPicker,
   MacroEngine,
   ScraperEngine,
+  HumanMimicEngine,
+  PersistentQueueEngine,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
+  type PersistentJob,
 };
 
 /**
@@ -107,6 +112,13 @@ export function createAutobrowHelper(
     },
 
     /**
+     * Natural human click simulation with randomized coordinate jitter and pause intervals.
+     */
+    humanClick(target: string | Element, options?: HumanClickOptions): Promise<boolean> {
+      return HumanMimicEngine.click(target, options);
+    },
+
+    /**
      * Types text into an input or textarea element with React/Vue-compatible event dispatching.
      */
     async type(
@@ -133,6 +145,13 @@ export function createAutobrowHelper(
 
       el.blur();
       return true;
+    },
+
+    /**
+     * Natural human typing cadence simulation with variable keystroke delay and punctuation pauses.
+     */
+    humanType(target: string | Element, text: string, options?: HumanTypeOptions): Promise<boolean> {
+      return HumanMimicEngine.type(target, text, options);
     },
 
     /**
@@ -193,6 +212,44 @@ export function createAutobrowHelper(
       options?: QueueOptions<T>
     ): Promise<TaskResult<T, R>[]> {
       const runner = new BatchQueueRunner(items, worker, options);
+      return runner.run();
+    },
+
+    /**
+     * Resilient persistent batch queue that checkpoints progress to extension storage.
+     */
+    async persistentQueue<T, R = any>(
+      jobId: string,
+      jobName: string,
+      items: T[],
+      worker: (item: T, index: number) => Promise<R>,
+      options: QueueOptions<T> = {}
+    ): Promise<TaskResult<T, R>[]> {
+      let job = await PersistentQueueEngine.getJob<T>(jobId);
+      if (!job) {
+        job = await PersistentQueueEngine.createJob<T>(jobId, jobName, items);
+      }
+
+      // Resume from checkpoint
+      const startIndex = job.currentIndex > 0 ? job.currentIndex + 1 : 0;
+      const remainingItems = items.slice(startIndex);
+
+      const runner = new BatchQueueRunner(
+        remainingItems,
+        async (item, relativeIndex) => {
+          const absoluteIndex = startIndex + relativeIndex;
+          try {
+            const res = await worker(item, absoluteIndex);
+            await PersistentQueueEngine.updateProgress(jobId, absoluteIndex, { success: true, data: res });
+            return res;
+          } catch (err: any) {
+            await PersistentQueueEngine.updateProgress(jobId, absoluteIndex, { success: false, error: err.message });
+            throw err;
+          }
+        },
+        options
+      );
+
       return runner.run();
     },
 
