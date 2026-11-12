@@ -14,6 +14,9 @@ import {
   Activity,
   RefreshCw,
   Lock,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
@@ -91,6 +94,27 @@ export const SettingsView: React.FC = () => {
   }
 
   if (!settings) return null;
+
+  const handleSetTheme = async (newTheme: 'light' | 'dark' | 'system') => {
+    const updated = await storage.saveSettings({ theme: newTheme });
+    setSettings(updated);
+    setSavedAlert(true);
+    setTimeout(() => setSavedAlert(false), 2000);
+
+    const isDark =
+      newTheme === 'dark' ||
+      (newTheme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+    if (isDark) {
+      document.documentElement.classList.add('dark');
+      document.documentElement.classList.remove('light');
+      document.documentElement.setAttribute('data-theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light');
+      document.documentElement.setAttribute('data-theme', 'light');
+    }
+  };
 
   const handleToggleBadge = async () => {
     const updated = await storage.saveSettings({ showBadgeCount: !settings.showBadgeCount });
@@ -176,7 +200,61 @@ export const SettingsView: React.FC = () => {
 
       {/* General Settings */}
       <div className="space-y-4">
-        <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Interface</h3>
+        <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Interface & Appearance</h3>
+
+        {/* Color Theme Selector */}
+        <div className="p-4 bg-slate-850 rounded-xl border border-slate-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-medium text-white flex items-center gap-2">
+              <Sun className="w-4 h-4 text-amber-500" />
+              <span>Theme Appearance</span>
+            </div>
+            <div className="text-xs text-slate-400 mt-0.5">
+              Choose between clean, crisp Light Mode or modern Soft Dark Mode.
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 bg-slate-800 p-1 rounded-xl border border-slate-700/60">
+            <button
+              type="button"
+              onClick={() => handleSetTheme('light')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+                settings.theme === 'light'
+                  ? 'bg-white text-amber-600 shadow-sm font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5" />
+              <span>Light</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSetTheme('dark')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+                settings.theme === 'dark'
+                  ? 'bg-slate-900 text-indigo-400 shadow-sm font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>Dark</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSetTheme('system')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+                settings.theme === 'system'
+                  ? 'bg-indigo-600 text-white shadow-sm font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>System</span>
+            </button>
+          </div>
+        </div>
+
         <div className="p-4 bg-slate-850 rounded-xl border border-slate-800 flex items-center justify-between">
           <div>
             <div className="text-sm font-medium text-white">Show Active Scripts Badge</div>

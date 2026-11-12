@@ -19,7 +19,7 @@ export interface ExtensionSettings {
 const DEFAULT_SETTINGS: ExtensionSettings = {
   showBadgeCount: true,
   developerModeNoticeDismissed: false,
-  theme: 'dark',
+  theme: 'light',
   logRetentionLimit: 200,
 };
 

@@ -4,8 +4,155 @@
 
 @layer base {
   body {
-    @apply bg-slate-900 text-slate-100 font-sans antialiased;
+    @apply font-sans antialiased;
   }
+}
+
+/* =========================================================================
+   Light Theme (Clean, Crisp, Modern Productivity Interface)
+   ========================================================================= */
+html[data-theme="light"],
+html.light {
+  color-scheme: light;
+}
+
+html[data-theme="light"] body,
+html.light body {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+/* Base Layout Containers & Panels */
+html[data-theme="light"] .bg-slate-900,
+html.light .bg-slate-900 {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html[data-theme="light"] .bg-slate-950,
+html.light .bg-slate-950 {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+html[data-theme="light"] .bg-slate-850,
+html.light .bg-slate-850 {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
+  color: #0f172a !important;
+}
+
+html[data-theme="light"] .bg-slate-800,
+html.light .bg-slate-800 {
+  background-color: #f1f5f9 !important;
+  border-color: #e2e8f0 !important;
+  color: #1e293b !important;
+}
+
+/* Text Hierarchy */
+html[data-theme="light"] .text-white,
+html.light .text-white {
+  color: #0f172a !important;
+}
+
+html[data-theme="light"] .text-slate-100,
+html.light .text-slate-100 {
+  color: #0f172a !important;
+}
+
+html[data-theme="light"] .text-slate-200,
+html.light .text-slate-200 {
+  color: #1e293b !important;
+}
+
+html[data-theme="light"] .text-slate-300,
+html.light .text-slate-300 {
+  color: #334155 !important;
+}
+
+html[data-theme="light"] .text-slate-400,
+html.light .text-slate-400 {
+  color: #64748b !important;
+}
+
+html[data-theme="light"] .text-slate-500,
+html.light .text-slate-500 {
+  color: #64748b !important;
+}
+
+/* Borders */
+html[data-theme="light"] .border-slate-800,
+html.light .border-slate-800 {
+  border-color: #e2e8f0 !important;
+}
+
+html[data-theme="light"] .border-slate-700,
+html.light .border-slate-700 {
+  border-color: #cbd5e1 !important;
+}
+
+/* Interactive Hover States */
+html[data-theme="light"] .hover\:bg-slate-900:hover,
+html.light .hover\:bg-slate-900:hover {
+  background-color: #f1f5f9 !important;
+}
+
+html[data-theme="light"] .hover\:bg-slate-850:hover,
+html.light .hover\:bg-slate-850:hover {
+  background-color: #f8fafc !important;
+}
+
+html[data-theme="light"] .hover\:bg-slate-800:hover,
+html.light .hover\:bg-slate-800:hover {
+  background-color: #e2e8f0 !important;
+}
+
+html[data-theme="light"] .hover\:bg-slate-700:hover,
+html.light .hover\:bg-slate-700:hover {
+  background-color: #cbd5e1 !important;
+}
+
+html[data-theme="light"] .hover\:text-slate-100:hover,
+html.light .hover\:text-slate-100:hover {
+  color: #0f172a !important;
+}
+
+html[data-theme="light"] .hover\:text-white:hover,
+html.light .hover\:text-white:hover {
+  color: #4f46e5 !important;
+}
+
+/* Form Inputs, Selects, and Textareas */
+html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]),
+html[data-theme="light"] textarea,
+html[data-theme="light"] select,
+html.light input:not([type="checkbox"]):not([type="radio"]),
+html.light textarea,
+html.light select {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder,
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #94a3b8 !important;
+}
+
+/* Table Headers and Zebra striping */
+html[data-theme="light"] thead,
+html.light thead {
+  background-color: #f1f5f9 !important;
+  color: #475569 !important;
+}
+
+html[data-theme="light"] tbody tr:hover,
+html.light tbody tr:hover {
+  background-color: #f8fafc !important;
 }
 
 /* Custom scrollbars */
@@ -14,14 +161,14 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.6);
+  background: rgba(15, 23, 42, 0.05);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(99, 102, 241, 0.4);
+  background: rgba(99, 102, 241, 0.3);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(99, 102, 241, 0.7);
+  background: rgba(99, 102, 241, 0.6);
 }
 
 .cm-editor {

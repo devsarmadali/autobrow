@@ -16,9 +16,12 @@ import {
   ShieldAlert,
   CircleDot,
   Square,
+  Sun,
+  Moon,
 } from 'lucide-react';
 
 export default function PopupApp() {
+  const [theme, setTheme] = useState<'light' | 'dark' | 'system'>('light');
   const [currentUrl, setCurrentUrl] = useState<string>('');
   const [currentHost, setCurrentHost] = useState<string>('');
   const [currentTabId, setCurrentTabId] = useState<number | null>(null);
@@ -32,7 +35,34 @@ export default function PopupApp() {
 
   useEffect(() => {
     loadData();
+    storage.getSettings().then((s) => {
+      const activeTheme = s?.theme || 'light';
+      setTheme(activeTheme);
+      applyTheme(activeTheme);
+    });
   }, []);
+
+  function applyTheme(newTheme: 'light' | 'dark' | 'system') {
+    const isDark =
+      newTheme === 'dark' ||
+      (newTheme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    if (isDark) {
+      document.documentElement.classList.add('dark');
+      document.documentElement.classList.remove('light');
+      document.documentElement.setAttribute('data-theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light');
+      document.documentElement.setAttribute('data-theme', 'light');
+    }
+  }
+
+  async function handleToggleTheme() {
+    const next = theme === 'light' ? 'dark' : 'light';
+    setTheme(next);
+    applyTheme(next);
+    await storage.saveSettings({ theme: next });
+  }
 
   async function loadData() {
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
@@ -246,6 +276,13 @@ export default function PopupApp() {
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            onClick={handleToggleTheme}
+            title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
+            className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
+          >
+            {theme === 'light' ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-400" />}
+          </button>
           <button
             onClick={() => openDashboard()}
             title="Open Full Dashboard & Editor"

@@ -51,12 +51,16 @@ import {
   Activity,
   Layers,
   Search,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react';
 
 type NavigationTab = 'scripts' | 'editor' | 'cv-profiles' | 'macros' | 'batch' | 'scheduler' | 'datasets' | 'firewall' | 'diagnostics' | 'vault' | 'templates' | 'logs' | 'settings';
 
 export default function OptionsApp() {
   const [activeTab, setActiveTab] = useState<NavigationTab>('scripts');
+  const [theme, setTheme] = useState<'light' | 'dark' | 'system'>('light');
   const [scripts, setScripts] = useState<UserScript[]>([]);
   const [cvProfiles, setCvProfiles] = useState<CVProfile[]>([]);
   const [currentScript, setCurrentScript] = useState<UserScript | null>(null);
@@ -68,7 +72,32 @@ export default function OptionsApp() {
   useEffect(() => {
     loadData();
     checkPrefilledMatch();
+    storage.getSettings().then((s) => {
+      applyTheme(s?.theme || 'light');
+    });
   }, []);
+
+  function applyTheme(newTheme: 'light' | 'dark' | 'system') {
+    setTheme(newTheme);
+    const isDark =
+      newTheme === 'dark' ||
+      (newTheme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+    if (isDark) {
+      document.documentElement.classList.add('dark');
+      document.documentElement.classList.remove('light');
+      document.documentElement.setAttribute('data-theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light');
+      document.documentElement.setAttribute('data-theme', 'light');
+    }
+  }
+
+  async function handleToggleTheme(next: 'light' | 'dark' | 'system') {
+    applyTheme(next);
+    await storage.saveSettings({ theme: next });
+  }
 
   // Keyboard shortcuts (Ctrl+S to save, Ctrl+Enter to test run, Ctrl+K for command menu)
   useEffect(() => {
@@ -565,8 +594,40 @@ export default function OptionsApp() {
           </nav>
         </div>
 
-        {/* Bottom CTA in sidebar */}
-        <div className="p-3 border-t border-slate-800">
+        {/* Bottom CTA & Theme Switcher in sidebar */}
+        <div className="p-3 border-t border-slate-800 space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] text-slate-400 font-medium">Theme</span>
+            <div className="flex items-center gap-1 bg-slate-800 p-0.5 rounded-lg border border-slate-700/60">
+              <button
+                type="button"
+                onClick={() => handleToggleTheme('light')}
+                className={`p-1 rounded text-xs transition-colors flex items-center gap-1 ${
+                  theme === 'light'
+                    ? 'bg-white text-amber-600 shadow-sm font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Switch to Light Theme"
+              >
+                <Sun className="w-3.5 h-3.5" />
+                <span className="text-[10px]">Light</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleTheme('dark')}
+                className={`p-1 rounded text-xs transition-colors flex items-center gap-1 ${
+                  theme === 'dark'
+                    ? 'bg-slate-900 text-indigo-400 shadow-sm font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Switch to Dark Theme"
+              >
+                <Moon className="w-3.5 h-3.5" />
+                <span className="text-[10px]">Dark</span>
+              </button>
+            </div>
+          </div>
+
           <button
             onClick={() => handleNewScript()}
             className="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-colors shadow-indigo-600/20"
