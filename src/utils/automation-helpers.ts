@@ -18,6 +18,9 @@ import { ScriptConfigEngine, ScriptConfigSchema, ScriptConfigInstance, ConfigFie
 import { MemoryWatchdogEngine, MemoryHealthSnapshot } from './automation-modules/memory-watchdog';
 import { StealthEngine } from './automation-modules/stealth-engine';
 import { AutomationHUDEngine, HUDInitOptions } from './automation-modules/automation-hud';
+import { DataPipelineEngine, PipelineRule, FilterOperator, TransformAction } from './automation-modules/data-pipeline';
+import { CSPGuard } from './automation-modules/csp-guard';
+import { WebhookDispatcher, WebhookConfig, WebhookPayload } from './automation-modules/webhook-dispatcher';
 
 export {
   FormAutomationEngine,
@@ -39,6 +42,9 @@ export {
   MemoryWatchdogEngine,
   StealthEngine,
   AutomationHUDEngine,
+  DataPipelineEngine,
+  CSPGuard,
+  WebhookDispatcher,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
@@ -56,6 +62,11 @@ export {
   type ConfigFieldType,
   type MemoryHealthSnapshot,
   type HUDInitOptions,
+  type PipelineRule,
+  type FilterOperator,
+  type TransformAction,
+  type WebhookConfig,
+  type WebhookPayload,
 };
 
 /**
@@ -569,6 +580,54 @@ export function createAutobrowHelper(
       },
       close(): void {
         AutomationHUDEngine.destroy();
+      },
+    },
+
+    /**
+     * Data Cleaning & Pipeline Engine for tabular dataset transformations.
+     */
+    pipeline: {
+      deduplicate(records: Record<string, any>[], keyField: string) {
+        return DataPipelineEngine.deduplicate(records, keyField);
+      },
+      filter(records: Record<string, any>[], column: string, operator: FilterOperator, value?: string) {
+        return DataPipelineEngine.filter(records, column, operator, value);
+      },
+      transform(records: Record<string, any>[], column: string, action: TransformAction, options?: any) {
+        return DataPipelineEngine.transformColumn(records, column, action, options);
+      },
+      dropColumns(records: Record<string, any>[], columns: string[]) {
+        return DataPipelineEngine.dropColumns(records, columns);
+      },
+      renameColumn(records: Record<string, any>[], oldName: string, newName: string) {
+        return DataPipelineEngine.renameColumn(records, oldName, newName);
+      },
+      executePipeline(records: Record<string, any>[], rules: PipelineRule[]) {
+        return DataPipelineEngine.executePipeline(records, rules);
+      },
+    },
+
+    /**
+     * Outbound webhook dispatcher with HMAC-SHA256 signature and SSRF protection.
+     */
+    async dispatchWebhook(config: WebhookConfig, payload: WebhookPayload, options?: any) {
+      return sendMessage({
+        type: 'DISPATCH_WEBHOOK',
+        config,
+        payload,
+        options,
+      });
+    },
+
+    /**
+     * CSP & Context Sandbox boundary validators.
+     */
+    csp: {
+      validatePostMessageOrigin(targetOrigin: string) {
+        return CSPGuard.validatePostMessageOrigin(targetOrigin);
+      },
+      sanitizeIframeAttributes(attrs: Record<string, string>) {
+        return CSPGuard.sanitizeIframeAttributes(attrs);
       },
     },
   };

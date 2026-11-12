@@ -111,4 +111,6 @@ export type ExtensionMessage =
   | { type: 'TAB_ORCHESTRATE_OPEN'; url: string; active?: boolean }
   | { type: 'TAB_ORCHESTRATE_CLOSE'; tabId: number }
   | { type: 'TAB_ORCHESTRATE_BROADCAST'; channel: string; payload: any }
+  | { type: 'DISPATCH_WEBHOOK'; config: any; payload: any; options?: any }
+  | { type: 'GET_WEBHOOK_LOGS' }
   | { type: 'PING' };

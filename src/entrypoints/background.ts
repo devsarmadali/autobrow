@@ -12,6 +12,7 @@ import {
   RequestRateLimiter,
 } from '../utils/security';
 import { ScheduleEngine } from '../utils/automation-modules/scheduler';
+import { WebhookDispatcher } from '../utils/automation-modules/webhook-dispatcher';
 
 export default defineBackground(() => {
   console.log('[Autobrow] Background Service Worker initialized.');
@@ -339,6 +340,16 @@ async function handleMessage(
         });
       }
       return { success: true };
+    }
+
+    case 'DISPATCH_WEBHOOK': {
+      const result = await WebhookDispatcher.dispatch(message.config, message.payload, message.options);
+      return result;
+    }
+
+    case 'GET_WEBHOOK_LOGS': {
+      const logs = WebhookDispatcher.getDeliveryLogs();
+      return { logs };
     }
 
     case 'PING': {
