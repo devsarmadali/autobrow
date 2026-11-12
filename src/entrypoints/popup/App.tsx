@@ -207,13 +207,19 @@ export default function PopupApp() {
   }
 
   function openDashboard(view?: string, matchDomain?: string) {
-    if (typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage) {
-      if (matchDomain) {
-        chrome.storage.local.set({ 'autobrow_new_script_match': `*://${matchDomain}/*` }, () => {
+    if (typeof chrome !== 'undefined') {
+      const open = () => {
+        if (chrome.tabs?.create) {
+          chrome.tabs.create({ url: chrome.runtime.getURL('options.html') });
+        } else if (chrome.runtime?.openOptionsPage) {
           chrome.runtime.openOptionsPage();
-        });
+        }
+      };
+
+      if (matchDomain) {
+        chrome.storage.local.set({ 'autobrow_new_script_match': `*://${matchDomain}/*` }, open);
       } else {
-        chrome.runtime.openOptionsPage();
+        open();
       }
     }
   }

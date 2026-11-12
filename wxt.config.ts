@@ -24,6 +24,10 @@ export default defineConfig({
     action: {
       default_title: 'Autobrow',
     },
+    options_ui: {
+      page: 'options.html',
+      open_in_tab: true,
+    },
     browser_specific_settings: {
       gecko: {
         id: 'autobrow@extension.local',
