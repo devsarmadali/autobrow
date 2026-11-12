@@ -21,6 +21,7 @@ import { AutomationHUDEngine, HUDInitOptions } from './automation-modules/automa
 import { DataPipelineEngine, PipelineRule, FilterOperator, TransformAction } from './automation-modules/data-pipeline';
 import { CSPGuard } from './automation-modules/csp-guard';
 import { WebhookDispatcher, WebhookConfig, WebhookPayload } from './automation-modules/webhook-dispatcher';
+import { ActionRecorderEngine, ActionRecorderConfig, RecordedAction } from './automation-modules/action-recorder';
 
 export {
   FormAutomationEngine,
@@ -45,6 +46,7 @@ export {
   DataPipelineEngine,
   CSPGuard,
   WebhookDispatcher,
+  ActionRecorderEngine,
   type MacroWorkflow,
   type MacroStep,
   type FieldMapping,
@@ -67,6 +69,8 @@ export {
   type TransformAction,
   type WebhookConfig,
   type WebhookPayload,
+  type ActionRecorderConfig,
+  type RecordedAction,
 };
 
 /**
@@ -628,6 +632,36 @@ export function createAutobrowHelper(
       },
       sanitizeIframeAttributes(attrs: Record<string, string>) {
         return CSPGuard.sanitizeIframeAttributes(attrs);
+      },
+    },
+
+    /**
+     * Visual Action Recorder for capturing user flows and generating userscripts.
+     */
+    recorder: {
+      start(config?: ActionRecorderConfig) {
+        return ActionRecorderEngine.start(config);
+      },
+      pause() {
+        return ActionRecorderEngine.pause();
+      },
+      resume() {
+        return ActionRecorderEngine.resume();
+      },
+      stop() {
+        return ActionRecorderEngine.stop();
+      },
+      addWait(durationMs?: number) {
+        return ActionRecorderEngine.addWait(durationMs);
+      },
+      generateScript(actions: RecordedAction[], options?: any) {
+        return ActionRecorderEngine.generateUserScript(actions, options);
+      },
+      generateMacro(actions: RecordedAction[], options?: any) {
+        return ActionRecorderEngine.generateMacroWorkflow(actions, options);
+      },
+      isRecording() {
+        return ActionRecorderEngine.isCurrentlyRecording();
       },
     },
   };

@@ -113,4 +113,6 @@ export type ExtensionMessage =
   | { type: 'TAB_ORCHESTRATE_BROADCAST'; channel: string; payload: any }
   | { type: 'DISPATCH_WEBHOOK'; config: any; payload: any; options?: any }
   | { type: 'GET_WEBHOOK_LOGS' }
+  | { type: 'FINISH_RECORDING_SESSION'; scriptCode: string; actions: any[] }
+  | { type: 'SAVE_RECORDED_SCRIPT'; script: Partial<UserScript> }
   | { type: 'PING' };

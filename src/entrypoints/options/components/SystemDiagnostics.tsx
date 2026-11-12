@@ -8,6 +8,7 @@ import { SubresourceManager } from '../../../utils/automation-modules/subresourc
 import { DataPipelineEngine } from '../../../utils/automation-modules/data-pipeline';
 import { CSPGuard } from '../../../utils/automation-modules/csp-guard';
 import { WebhookDispatcher } from '../../../utils/automation-modules/webhook-dispatcher';
+import { ActionRecorderEngine } from '../../../utils/automation-modules/action-recorder';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -50,6 +51,7 @@ export function SystemDiagnostics() {
     { id: 'pipeline', name: 'Data Pipeline & Deduplication Engine', category: 'core', status: 'pending', details: 'Validates primary key deduplication and numeric normalization' },
     { id: 'sandbox', name: 'Context Isolation & PostMessage Guard', category: 'security', status: 'pending', details: 'Enforces strict scope boundaries and blocks wildcard postMessage leaks' },
     { id: 'webhook', name: 'HMAC-SHA256 Webhook & Outbound Signer', category: 'security', status: 'pending', details: 'Validates cryptographic payload signing and private SSRF rejection' },
+    { id: 'recorder', name: 'Visual Action Recorder & Synthesizer', category: 'core', status: 'pending', details: 'Validates action flow capture, selector synthesis, and userscript generation' },
   ]);
 
   const [systemStats, setSystemStats] = useState<{
@@ -376,6 +378,40 @@ export function SystemDiagnostics() {
       }
     } catch (err: any) {
       updateDiag('webhook', { status: 'fail', error: err.message });
+    }
+
+    // 14. Visual Action Recorder & Synthesizer
+    updateDiag('recorder', { status: 'running' });
+    const recStart = performance.now();
+    try {
+      const sampleActions: any = [
+        { id: '1', type: 'click', selector: 'button.submit-btn', timestamp: 1000, delayFromPreviousMs: 0 },
+        { id: '2', type: 'type', selector: 'input[name="email"]', value: 'user@example.com', timestamp: 2000, delayFromPreviousMs: 1000 },
+      ];
+      const generatedScript = ActionRecorderEngine.generateUserScript(sampleActions, {
+        scriptName: 'Diagnostic Smoke Test Flow',
+        targetUrl: 'https://example.com/checkout',
+      });
+      const generatedMacro = ActionRecorderEngine.generateMacroWorkflow(sampleActions, {
+        name: 'Diag Macro',
+      });
+      const recTime = Math.round(performance.now() - recStart);
+
+      if (
+        generatedScript.includes("await autobrow.humanClick('button.submit-btn');") &&
+        generatedScript.includes("await autobrow.humanType('input[name=\"email\"]', 'user@example.com');") &&
+        generatedMacro.steps.length === 2
+      ) {
+        updateDiag('recorder', {
+          status: 'pass',
+          durationMs: recTime,
+          details: `Synthesized userscript code and macro workflow from captured actions in ${recTime}ms`,
+        });
+      } else {
+        updateDiag('recorder', { status: 'fail', error: 'Action recorder script synthesis failed' });
+      }
+    } catch (err: any) {
+      updateDiag('recorder', { status: 'fail', error: err.message });
     }
 
     setIsRunning(false);

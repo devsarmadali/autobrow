@@ -2,6 +2,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { UserScript } from '../types/script';
 import { createGMBridge } from '../utils/gm-bridge';
 import { createAutobrowHelper, FormAutomationEngine, ElementPicker, MutationWatcherEngine, StealthEngine } from '../utils/automation-helpers';
+import { ActionRecorderEngine } from '../utils/automation-modules/action-recorder';
 import { deepFreeze } from '../utils/security';
 
 export default defineContentScript({
@@ -44,6 +45,32 @@ function listenForExtensionEvents() {
     if (message.type === 'DISMISS_OVERLAYS_NOW') {
       const result = MutationWatcherEngine.dismissOverlays();
       sendResponse(result);
+      return false;
+    }
+
+    if (message.type === 'START_RECORDING_FLOW') {
+      const started = ActionRecorderEngine.start({
+        showFloatingControl: true,
+      });
+      sendResponse({ started });
+      return false;
+    }
+
+    if (message.type === 'STOP_RECORDING_FLOW') {
+      const actions = ActionRecorderEngine.stop();
+      const code = ActionRecorderEngine.generateUserScript(actions, {
+        targetUrl: window.location.href,
+        scriptName: (document.title || 'Recorded Flow').slice(0, 35) + ' Flow',
+      });
+      sendResponse({ actions, code });
+      return false;
+    }
+
+    if (message.type === 'GET_RECORDER_STATUS') {
+      sendResponse({
+        isRecording: ActionRecorderEngine.isCurrentlyRecording(),
+        actionsCount: ActionRecorderEngine.getActions().length,
+      });
       return false;
     }
   });

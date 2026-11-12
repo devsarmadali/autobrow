@@ -2,7 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { storage } from '../../utils/storage';
 import { doesScriptMatchUrl } from '../../utils/matcher';
 import { UserScript } from '../../types/script';
-import { Settings, Plus, Sparkles, ExternalLink, Check, Crosshair, Layers, Globe, EyeOff, ShieldCheck, ShieldAlert } from 'lucide-react';
+import {
+  Settings,
+  Plus,
+  Sparkles,
+  ExternalLink,
+  Check,
+  Crosshair,
+  Layers,
+  Globe,
+  EyeOff,
+  ShieldCheck,
+  ShieldAlert,
+  CircleDot,
+  Square,
+} from 'lucide-react';
 
 export default function PopupApp() {
   const [currentUrl, setCurrentUrl] = useState<string>('');
@@ -13,6 +27,8 @@ export default function PopupApp() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [stealthActive, setStealthActive] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordedActionsCount, setRecordedActionsCount] = useState(0);
 
   useEffect(() => {
     loadData();
@@ -30,6 +46,19 @@ export default function PopupApp() {
             setCurrentHost(parsed.hostname);
           } catch {
             setCurrentHost(tab.url);
+          }
+
+          // Check if action recorder is running on active tab
+          try {
+            chrome.tabs.sendMessage(tab.id, { type: 'GET_RECORDER_STATUS' }, (res) => {
+              if (chrome.runtime.lastError) return;
+              if (res) {
+                setIsRecording(!!res.isRecording);
+                setRecordedActionsCount(res.actionsCount || 0);
+              }
+            });
+          } catch {
+            // Protected tab
           }
         }
       });
@@ -130,6 +159,50 @@ export default function PopupApp() {
       });
     } catch {
       flashMessage('Failed to activate stealth mode');
+    }
+  }
+
+  async function handleStartRecording() {
+    if (!currentTabId) return;
+    try {
+      chrome.tabs.sendMessage(currentTabId, { type: 'START_RECORDING_FLOW' }, (res) => {
+        if (chrome.runtime.lastError) {
+          flashMessage('Cannot record on this protected page');
+        } else if (res?.started) {
+          setIsRecording(true);
+          flashMessage('Recording started! 🔴 Interact with the page');
+          setTimeout(() => window.close(), 500);
+        }
+      });
+    } catch {
+      flashMessage('Failed to start recorder');
+    }
+  }
+
+  async function handleStopRecording() {
+    if (!currentTabId) return;
+    setIsProcessing(true);
+    try {
+      chrome.tabs.sendMessage(currentTabId, { type: 'STOP_RECORDING_FLOW' }, async (res) => {
+        setIsProcessing(false);
+        if (chrome.runtime.lastError) {
+          flashMessage('Error communicating with page');
+        } else if (res?.code) {
+          setIsRecording(false);
+          await chrome.runtime.sendMessage({
+            type: 'FINISH_RECORDING_SESSION',
+            scriptCode: res.code,
+            actions: res.actions,
+          });
+          flashMessage('Flow synthesized! Opening in Code Editor... ⚡');
+          setTimeout(() => window.close(), 500);
+        } else {
+          flashMessage('No actions captured.');
+        }
+      });
+    } catch {
+      setIsProcessing(false);
+      flashMessage('Failed to stop recording');
     }
   }
 
@@ -253,6 +326,26 @@ export default function PopupApp() {
 
       {/* Quick Action Tools */}
       <div className="p-3 bg-slate-950 border-t border-slate-800 space-y-2">
+        {/* Visual Action Recorder Button */}
+        {isRecording ? (
+          <button
+            onClick={handleStopRecording}
+            disabled={isProcessing}
+            className="w-full py-2 px-3 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all shadow-rose-900/30 active:scale-[0.99]"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+            <span>{isProcessing ? 'Synthesizing Flow...' : `Stop & Save Recorded Flow (${recordedActionsCount})`}</span>
+          </button>
+        ) : (
+          <button
+            onClick={handleStartRecording}
+            className="w-full py-2 px-3 bg-gradient-to-r from-rose-600 via-indigo-600 to-indigo-700 hover:from-rose-500 hover:to-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all shadow-indigo-900/30 active:scale-[0.99]"
+          >
+            <CircleDot className="w-3.5 h-3.5 text-rose-300 animate-pulse" />
+            <span>Record Web Flow (Point & Click)</span>
+          </button>
+        )}
+
         <button
           onClick={handleTriggerAutofill}
           disabled={isProcessing}

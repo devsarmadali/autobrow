@@ -99,10 +99,17 @@ export default function OptionsApp() {
 
   async function checkPrefilledMatch() {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      chrome.storage.local.get(['autobrow_new_script_match'], (result) => {
+      chrome.storage.local.get(['autobrow_new_script_match', 'autobrow_open_script_id'], async (result) => {
         if (result.autobrow_new_script_match) {
           handleNewScript(result.autobrow_new_script_match);
           chrome.storage.local.remove(['autobrow_new_script_match']);
+        }
+        if (result.autobrow_open_script_id) {
+          const target = await storage.getScript(result.autobrow_open_script_id);
+          if (target) {
+            handleEditScript(target);
+          }
+          chrome.storage.local.remove(['autobrow_open_script_id']);
         }
       });
     }

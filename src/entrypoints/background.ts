@@ -1,7 +1,8 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { storage } from '../utils/storage';
 import { doesScriptMatchUrl } from '../utils/matcher';
-import { ExtensionMessage } from '../types/script';
+import { ExtensionMessage, UserScript } from '../types/script';
+import { parseUserScript } from '../utils/parser';
 import {
   validateSender,
   validateUrl,
@@ -350,6 +351,41 @@ async function handleMessage(
     case 'GET_WEBHOOK_LOGS': {
       const logs = WebhookDispatcher.getDeliveryLogs();
       return { logs };
+    }
+
+    case 'FINISH_RECORDING_SESSION': {
+      const { scriptCode } = message;
+      const { metadata } = parseUserScript(scriptCode);
+      const newScript: UserScript = {
+        id: 'script_' + Math.random().toString(36).slice(2, 10),
+        ...metadata,
+        code: scriptCode,
+        enabled: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        tags: ['recorded'],
+      };
+
+      await storage.saveScript(newScript);
+
+      if (chrome.storage?.local) {
+        await chrome.storage.local.set({ autobrow_open_script_id: newScript.id });
+      }
+
+      if (chrome.notifications?.create) {
+        chrome.notifications.create({
+          type: 'basic',
+          iconUrl: chrome.runtime.getURL('/icon/128.png'),
+          title: 'Flow Recorded Successfully! 🎉',
+          message: `Saved "${newScript.name}" with ${message.actions?.length || 0} actions. Opening in Code Editor...`,
+        });
+      }
+
+      if (chrome.runtime?.openOptionsPage) {
+        chrome.runtime.openOptionsPage();
+      }
+
+      return { success: true, scriptId: newScript.id };
     }
 
     case 'PING': {
