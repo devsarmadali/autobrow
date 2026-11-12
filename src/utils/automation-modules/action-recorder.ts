@@ -85,18 +85,19 @@ export class ActionRecorderEngine {
     }
 
     // Capture initial page state / navigation
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && window.location) {
+      const pageHref = window.location.href || 'https://example.com';
       this.recordAction({
         id: 'act_' + Date.now() + '_0',
         type: 'navigate',
         selector: 'window',
-        value: window.location.href,
+        value: pageHref,
         timestamp: Date.now(),
         delayFromPreviousMs: 0,
         elementInfo: {
           tagName: 'window',
-          href: window.location.href,
-          text: document.title || 'Page Load',
+          href: pageHref,
+          text: (typeof document !== 'undefined' ? document.title : '') || 'Page Load',
         },
       });
     }
@@ -196,7 +197,8 @@ export class ActionRecorderEngine {
       version?: string;
     } = {}
   ): string {
-    const targetUrl = options.targetUrl || (typeof window !== 'undefined' ? window.location.href : 'https://example.com/*');
+    const currentLoc = (typeof window !== 'undefined' && window.location?.href) ? window.location.href : 'https://example.com/*';
+    const targetUrl = options.targetUrl || currentLoc;
     let originMatch = '*://*/*';
     try {
       const parsed = new URL(targetUrl);
@@ -314,7 +316,8 @@ export class ActionRecorderEngine {
     options: { name?: string; description?: string; targetUrl?: string } = {}
   ): MacroWorkflow {
     const steps: MacroStep[] = [];
-    const targetUrl = options.targetUrl || (typeof window !== 'undefined' ? window.location.href : 'https://example.com');
+    const currentLoc = (typeof window !== 'undefined' && window.location?.href) ? window.location.href : 'https://example.com';
+    const targetUrl = options.targetUrl || currentLoc;
     let runAtUrlMatch = '<all_urls>';
     try {
       const parsed = new URL(targetUrl);

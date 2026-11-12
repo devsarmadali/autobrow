@@ -21,6 +21,13 @@ export default defineBackground(() => {
   // Rate limiter instance: 60 burst capacity, refills at 30 requests/second
   const rateLimiter = new RequestRateLimiter(60, 30);
 
+  // Configure Chrome userScripts execution world CSP if available (Chrome 120+)
+  if (typeof chrome !== 'undefined' && (chrome as any).userScripts?.configureWorld) {
+    (chrome as any).userScripts.configureWorld({
+      csp: "script-src 'self' 'unsafe-eval' 'unsafe-inline';",
+    }).catch(() => {});
+  }
+
   // Set action badge color to brand indigo
   if (chrome.action?.setBadgeBackgroundColor) {
     chrome.action.setBadgeBackgroundColor({ color: '#6366f1' });

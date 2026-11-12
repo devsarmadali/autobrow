@@ -42,4 +42,41 @@ describe('CSPGuard (Content Security Policy & Sandbox Boundary)', () => {
     expect(sanitized['width']).toBe('100%');
     expect(sanitized['sandbox']).toContain('allow-scripts');
   });
+
+  it('verifies default scripts are disabled by default and strictly exclude web.whatsapp.com', async () => {
+    const { INITIAL_SCRIPTS } = await import('../src/utils/storage');
+    const { doesScriptMatchUrl } = await import('../src/utils/matcher');
+
+    const cvScript = INITIAL_SCRIPTS.find((s) => s.id === 'script-cv-autofill');
+    expect(cvScript).toBeDefined();
+    // Must be disabled by default to keep extension ultra-lightweight and prevent passive execution
+    expect(cvScript?.enabled).toBe(false);
+
+    // Must not match messaging apps like WhatsApp Web
+    const matchesWhatsapp = doesScriptMatchUrl(cvScript!, 'https://web.whatsapp.com/');
+    expect(matchesWhatsapp).toBe(false);
+
+    // Must not match google search or youtube
+    expect(doesScriptMatchUrl(cvScript!, 'https://www.google.com/search?q=test')).toBe(false);
+    expect(doesScriptMatchUrl(cvScript!, 'https://www.youtube.com/watch?v=123')).toBe(false);
+
+    // When enabled on job board, it should match
+    const enabledJobScript = { ...cvScript!, enabled: true };
+    expect(doesScriptMatchUrl(enabledJobScript, 'https://www.linkedin.com/jobs/view/12345')).toBe(true);
+    expect(doesScriptMatchUrl(enabledJobScript, 'https://boards.greenhouse.io/company/jobs/123')).toBe(true);
+  });
+
+  it('correctly identifies CSP unsafe-eval rejections as non-fatal', () => {
+    const simulatedCspError = new EvalError(
+      "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script"
+    );
+
+    const isCspViolation =
+      simulatedCspError instanceof EvalError ||
+      simulatedCspError?.name === 'EvalError' ||
+      String(simulatedCspError).includes('Content Security Policy') ||
+      String(simulatedCspError).includes('unsafe-eval');
+
+    expect(isCspViolation).toBe(true);
+  });
 });

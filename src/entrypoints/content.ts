@@ -77,6 +77,11 @@ function listenForExtensionEvents() {
 }
 
 async function initContentScript() {
+  // Only run on standard web pages (http / https)
+  if (!window.location.protocol.startsWith('http')) {
+    return;
+  }
+
   const currentUrl = window.location.href;
 
   try {
@@ -211,10 +216,27 @@ function executeScript(script: UserScript) {
       gm.GM_log,
     ];
 
-    const runner = new Function(
-      ...contextKeys,
-      `try {\n${script.code}\n} catch (err) {\n  console.error('[Autobrow: ${script.name.replace(/['"\\]/g, '')}] Error:', err);\n}`
-    );
+    let runner: Function;
+    try {
+      runner = new Function(
+        ...contextKeys,
+        `try {\n${script.code}\n} catch (err) {\n  console.error('[Autobrow: ${script.name.replace(/['"\\]/g, '')}] Error:', err);\n}`
+      );
+    } catch (evalErr: any) {
+      // Gracefully catch Content Security Policy (CSP) dynamic code evaluation restrictions
+      if (
+        evalErr instanceof EvalError ||
+        evalErr?.name === 'EvalError' ||
+        String(evalErr).includes('Content Security Policy') ||
+        String(evalErr).includes('unsafe-eval')
+      ) {
+        console.debug(
+          `[Autobrow] Script "${script.name}" skipped on ${window.location.hostname}: host CSP forbids dynamic code evaluation (unsafe-eval).`
+        );
+        return;
+      }
+      throw evalErr;
+    }
 
     runner.apply(window, contextValues);
 
@@ -230,6 +252,18 @@ function executeScript(script: UserScript) {
       },
     }).catch(() => {});
   } catch (err: any) {
+    if (
+      err instanceof EvalError ||
+      err?.name === 'EvalError' ||
+      String(err).includes('Content Security Policy') ||
+      String(err).includes('unsafe-eval')
+    ) {
+      console.debug(
+        `[Autobrow] Script "${script.name}" skipped on ${window.location.hostname}: host CSP forbids dynamic code evaluation.`
+      );
+      return;
+    }
+
     console.error(`[Autobrow] Failed to execute script "${script.name}":`, err);
     chrome.runtime.sendMessage({
       type: 'LOG_MESSAGE',

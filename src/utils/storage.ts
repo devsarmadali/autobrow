@@ -98,12 +98,22 @@ export const INITIAL_SCRIPTS: UserScript[] = [
     version: '1.0.0',
     description: 'Automatically detects and fills job application & web form inputs from your Autobrow CV profile.',
     author: 'Autobrow',
-    matches: ['<all_urls>'],
+    matches: [
+      '*://*.linkedin.com/*',
+      '*://*.indeed.com/*',
+      '*://*.greenhouse.io/*',
+      '*://*.lever.co/*',
+      '*://*.workday.com/*',
+    ],
     includes: [],
-    excludes: [],
+    excludes: [
+      '*://web.whatsapp.com/*',
+      '*://*.google.com/*',
+      '*://*.youtube.com/*',
+    ],
     runAt: 'document-idle',
     grants: ['GM_notification', 'GM_log'],
-    enabled: true,
+    enabled: false, // Disabled by default for lightweight performance; trigger on-demand via popup
     createdAt: Date.now() - 86400000,
     updatedAt: Date.now() - 86400000,
     tags: ['cv', 'autofill', 'forms'],
@@ -112,7 +122,14 @@ export const INITIAL_SCRIPTS: UserScript[] = [
 // @namespace    autobrow
 // @version      1.0.0
 // @description  Automatically detects and fills job application & web form inputs from your Autobrow CV profile.
-// @match        <all_urls>
+// @match        *://*.linkedin.com/*
+// @match        *://*.indeed.com/*
+// @match        *://*.greenhouse.io/*
+// @match        *://*.lever.co/*
+// @match        *://*.workday.com/*
+// @exclude      *://web.whatsapp.com/*
+// @exclude      *://*.google.com/*
+// @exclude      *://*.youtube.com/*
 // @run-at       document-idle
 // @grant        GM_notification
 // @grant        GM_log

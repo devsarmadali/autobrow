@@ -18,6 +18,7 @@ export default defineConfig({
       'notifications',
       'clipboardWrite',
       'alarms',
+      'userScripts',
     ],
     host_permissions: ['<all_urls>'],
     action: {
