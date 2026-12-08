@@ -2,16 +2,28 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { StealthEngine } from '../src/utils/automation-modules/stealth-engine';
 
 describe('StealthEngine', () => {
+  let addedGlobalNavigator = false;
+
   beforeEach(() => {
     (globalThis as any).window = globalThis;
 
-    try {
-      Object.defineProperty(navigator, 'webdriver', {
-        value: true,
+    if (typeof (globalThis as any).navigator === 'undefined') {
+      addedGlobalNavigator = true;
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { webdriver: true, languages: [] },
         configurable: true,
         writable: true,
       });
-    } catch {}
+    } else {
+      addedGlobalNavigator = false;
+      try {
+        Object.defineProperty(navigator, 'webdriver', {
+          value: true,
+          configurable: true,
+          writable: true,
+        });
+      } catch {}
+    }
 
     class MockCanvas {
       width = 10;
@@ -37,6 +49,10 @@ describe('StealthEngine', () => {
   });
 
   afterEach(() => {
+    if (addedGlobalNavigator) {
+      delete (globalThis as any).navigator;
+      addedGlobalNavigator = false;
+    }
     delete (globalThis as any).HTMLCanvasElement;
     delete (globalThis as any).document;
     delete (globalThis as any).chrome;
