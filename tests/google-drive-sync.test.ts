@@ -1,0 +1,283 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { GoogleDriveSyncEngine } from '../src/utils/automation-modules/google-drive-sync';
+import { storage } from '../src/utils/storage';
+import { getStoredExcelTasks, setStoredExcelTasks } from '../src/utils/excel-task-storage';
+
+describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', () => {
+  const originalFetch = globalThis.fetch;
+  const originalChrome = (globalThis as any).chrome;
+
+  beforeEach(async () => {
+    await storage.remove(GoogleDriveSyncEngine.STORAGE_KEY);
+    await storage.remove('autobrow_scripts');
+    await storage.remove('autobrow_deleted_script_ids');
+    await storage.remove('autobrow_settings');
+    await storage.remove('autobrow_workflows');
+    await storage.remove('autobrow_migration_v13_done');
+    await setStoredExcelTasks({});
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    (globalThis as any).chrome = originalChrome;
+    vi.restoreAllMocks();
+  });
+
+  it('parses OAuth callback URLs and enforces CSRF state matching', () => {
+    const validCallback =
+      'https://abcdefg.chromiumapp.org/google#access_token=ya29.mock_token_123&token_type=Bearer&expires_in=3599&state=secure_state_42';
+    const parsed = GoogleDriveSyncEngine.parseAuthCallbackUrl(validCallback, 'secure_state_42');
+    expect(parsed.accessToken).toBe('ya29.mock_token_123');
+    expect(parsed.expiresInSec).toBe(3599);
+
+    expect(() =>
+      GoogleDriveSyncEngine.parseAuthCallbackUrl(validCallback, 'wrong_state')
+    ).toThrow(/state mismatch/i);
+
+    expect(() =>
+      GoogleDriveSyncEngine.parseAuthCallbackUrl(
+        'https://abcdefg.chromiumapp.org/google#error=access_denied',
+        'secure_state_42'
+      )
+    ).toThrow(/access_denied/i);
+  });
+
+  it('hydrates scripts, settings, workflows, and Excel tasks onto a new PC on signInAndSync', async () => {
+    // Mock chrome.identity.launchWebAuthFlow
+    (globalThis as any).chrome = {
+      runtime: { id: 'testextid123', sendMessage: vi.fn() },
+      identity: {
+        getRedirectURL: (path?: string) => `https://testextid123.chromiumapp.org/${path || ''}`,
+        launchWebAuthFlow: ({ url }: { url: string }, cb: (responseUrl?: string) => void) => {
+          const parsedAuth = new URL(url);
+          const state = parsedAuth.searchParams.get('state');
+          expect(parsedAuth.searchParams.get('scope')).toContain('drive.appdata');
+          cb(
+            `https://testextid123.chromiumapp.org/google#access_token=ya29.live_token&expires_in=3600&state=${state}`
+          );
+        },
+      },
+    };
+
+    const remoteCloudPayload = {
+      app: 'Autobrow' as const,
+      schemaVersion: 1 as const,
+      version: '1.4.0',
+      timestamp: Date.now(),
+      exportDate: new Date().toISOString(),
+      accountEmail: 'alex@example.com',
+      scripts: [
+        {
+          id: 'script_cloud_1',
+          name: 'Cloud Synced Scraper',
+          version: '1.2.0',
+          matches: ['https://claude.ai/*'],
+          includes: [],
+          excludes: [],
+          runAt: 'document-idle' as const,
+          grants: [],
+          enabled: true,
+          createdAt: 1000,
+          updatedAt: 5000,
+          code: '// ==UserScript==\n// @name Cloud Synced Scraper\n// @match https://claude.ai/*\n// ==/UserScript==\nconsole.log("synced");',
+        },
+      ],
+      deletedScriptIds: {
+        script_deleted_on_pc1: 9000,
+      },
+      cvProfiles: [],
+      settings: {
+        showBadgeCount: true,
+        developerModeNoticeDismissed: true,
+        theme: 'dark' as const,
+        logRetentionLimit: 200,
+        excelBatchUrlPatterns: ['https://claude.ai/*', 'https://chatgpt.com/*'],
+        excelBatchAutoMount: false,
+        excelMaxRows: 500,
+        enableStarterScripts: false,
+      },
+      batchTasks: {
+        task_500: {
+          id: 'task_500',
+          name: 'Documentary_500.xlsx',
+          fileName: 'Documentary_500.xlsx',
+          sheetName: 'Sheet1',
+          rawTable: [['Prompt'], ['Scene 1'], ['Scene 2']],
+          statusColIdx: 1,
+          selectedMode: 'col_0',
+          skipHeader: true,
+          processedRows: [0],
+          lastRowIndex: 1,
+          totalRows: 2,
+          completed: false,
+          createdAt: 1000,
+          updatedAt: 6000,
+        },
+      },
+      activeBatchTaskId: 'task_500',
+      schedules: [],
+      vault: [],
+      workflows: [{ id: 'wf_cloud_1', name: 'Cloud Macro', steps: [], updatedAt: 4000 }],
+      datasets: [],
+    };
+
+    // Seed a local script that was deleted on PC 1 + a brand-new local script on PC 2
+    await storage.saveScriptsBulk(
+      [
+        {
+          id: 'script_deleted_on_pc1',
+          name: 'Old Deleted Script',
+          version: '1.0.0',
+          matches: ['*://example.com/*'],
+          includes: [],
+          excludes: [],
+          runAt: 'document-idle',
+          grants: [],
+          enabled: true,
+          createdAt: 1000,
+          updatedAt: 2000,
+          code: 'console.log("old");',
+        },
+        {
+          id: 'script_local_pc2',
+          name: 'PC2 Local Script',
+          version: '1.0.0',
+          matches: ['https://gemini.google.com/*'],
+          includes: [],
+          excludes: [],
+          runAt: 'document-idle',
+          grants: [],
+          enabled: false,
+          createdAt: 3000,
+          updatedAt: 7000,
+          code: 'console.log("pc2");',
+        },
+      ],
+      { syncCloud: false, replaceAll: true }
+    );
+
+    let patchedPayload: any = null;
+
+    globalThis.fetch = vi.fn(async (input: any, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('oauth2/v3/userinfo')) {
+        return new Response(
+          JSON.stringify({
+            sub: 'google-uid-99',
+            email: 'alex@example.com',
+            name: 'Alex Morgan',
+            picture: 'https://lh3.googleusercontent.com/a/avatar',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/drive/v3/files?spaces=appDataFolder')) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                id: 'drive_file_abc123',
+                name: GoogleDriveSyncEngine.DRIVE_FILE_NAME,
+                modifiedTime: '2026-11-28T11:00:00.000Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/drive/v3/files/drive_file_abc123?alt=media')) {
+        return new Response(JSON.stringify(remoteCloudPayload), { status: 200 });
+      }
+      if (url.includes('/upload/drive/v3/files/drive_file_abc123') && init?.method === 'PATCH') {
+        patchedPayload = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            id: 'drive_file_abc123',
+            modifiedTime: '2026-11-28T11:05:00.000Z',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as any;
+
+    const result = await GoogleDriveSyncEngine.signInAndSync({
+      clientId: '123456-testclient.apps.googleusercontent.com',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.action).toBe('pulled_and_merged');
+    expect(result.user?.email).toBe('alex@example.com');
+
+    // Verify settings hydrated from Google Account onto this PC
+    const syncedSettings = await storage.getSettings();
+    expect(syncedSettings.theme).toBe('dark');
+    expect(syncedSettings.excelBatchUrlPatterns).toEqual([
+      'https://claude.ai/*',
+      'https://chatgpt.com/*',
+    ]);
+
+    // Verify cloud script + PC2 local script merged, and script deleted on PC1 was pruned!
+    const allScripts = await storage.getScripts();
+    expect(allScripts.some((s) => s.id === 'script_cloud_1')).toBe(true);
+    expect(allScripts.some((s) => s.id === 'script_local_pc2')).toBe(true);
+    expect(allScripts.some((s) => s.id === 'script_deleted_on_pc1')).toBe(false);
+
+    // Verify Excel batch task hydrated
+    const tasks = await getStoredExcelTasks();
+    expect(tasks['task_500']?.fileName).toBe('Documentary_500.xlsx');
+
+    // Verify unified merged snapshot was pushed back to Drive
+    expect(patchedPayload).toBeTruthy();
+    expect(patchedPayload.scripts.some((s: any) => s.id === 'script_local_pc2')).toBe(true);
+  });
+
+  it('initializes a brand-new appDataFolder file via multipart upload when signing in for the first time', async () => {
+    (globalThis as any).chrome = {
+      runtime: { id: 'testextid123', sendMessage: vi.fn() },
+      identity: {
+        getRedirectURL: () => 'https://testextid123.chromiumapp.org/google',
+        launchWebAuthFlow: ({ url }: { url: string }, cb: (responseUrl?: string) => void) => {
+          const state = new URL(url).searchParams.get('state');
+          cb(`https://testextid123.chromiumapp.org/google#access_token=ya29.first_time&expires_in=3600&state=${state}`);
+        },
+      },
+    };
+
+    let multipartCreated = false;
+    globalThis.fetch = vi.fn(async (input: any, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('oauth2/v3/userinfo')) {
+        return new Response(
+          JSON.stringify({ sub: 'u1', email: 'newuser@gmail.com', name: 'New User' }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/drive/v3/files?spaces=appDataFolder')) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.includes('/upload/drive/v3/files?uploadType=multipart') && init?.method === 'POST') {
+        multipartCreated = String(init.body).includes('appDataFolder');
+        return new Response(
+          JSON.stringify({ id: 'new_drive_file_1', modifiedTime: '2026-11-28T12:00:00.000Z' }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as any;
+
+    const res = await GoogleDriveSyncEngine.signInAndSync({
+      clientId: '999-new.apps.googleusercontent.com',
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.action).toBe('initialized_cloud');
+    expect(multipartCreated).toBe(true);
+
+    await GoogleDriveSyncEngine.signOut();
+    const afterOut = await GoogleDriveSyncEngine.getConfig();
+    expect(afterOut.signedIn).toBe(false);
+    expect(afterOut.accessToken).toBeUndefined();
+    expect(afterOut.clientId).toBe('999-new.apps.googleusercontent.com');
+  });
+});

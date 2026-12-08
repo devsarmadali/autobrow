@@ -3,7 +3,7 @@ import { FormAutomationEngine, FormMatchReport } from './automation-modules/form
 import { BatchQueueRunner, QueueOptions, TaskResult } from './automation-modules/batch-runner';
 import { DataExportEngine } from './automation-modules/data-exporter';
 import { ElementPicker } from './automation-modules/element-picker';
-import { MacroEngine, MacroWorkflow, MacroStep } from './automation-modules/macro-engine';
+import { MacroEngine, MacroWorkflow, MacroStep, ElementFingerprint } from './automation-modules/macro-engine';
 import { ScraperEngine, FieldMapping } from './automation-modules/scraper-engine';
 import { HumanMimicEngine, HumanClickOptions, HumanTypeOptions } from './automation-modules/human-mimic';
 import { PersistentQueueEngine, PersistentJob } from './automation-modules/persistent-queue';
@@ -21,7 +21,8 @@ import { AutomationHUDEngine, HUDInitOptions } from './automation-modules/automa
 import { DataPipelineEngine, PipelineRule, FilterOperator, TransformAction } from './automation-modules/data-pipeline';
 import { CSPGuard } from './automation-modules/csp-guard';
 import { WebhookDispatcher, WebhookConfig, WebhookPayload } from './automation-modules/webhook-dispatcher';
-import { ActionRecorderEngine, ActionRecorderConfig, RecordedAction } from './automation-modules/action-recorder';
+import type { ActionRecorderConfig, RecordedAction } from './automation-modules/action-recorder';
+import { appendSegments, clearElement } from './dom-safe';
 
 export {
   FormAutomationEngine,
@@ -46,9 +47,9 @@ export {
   DataPipelineEngine,
   CSPGuard,
   WebhookDispatcher,
-  ActionRecorderEngine,
   type MacroWorkflow,
   type MacroStep,
+  type ElementFingerprint,
   type FieldMapping,
   type PersistentJob,
   type InfiniteScrollOptions,
@@ -100,16 +101,54 @@ export function createAutobrowHelper(
     },
 
     /**
+     * Safely queries the DOM, gracefully catching syntax errors from Tailwind pseudo-classes
+     * and falling back to resilient selectors for ChatGPT / ProseMirror inputs.
+     */
+    safeQuery(target: string | Element): Element | null {
+      if (!target) return null;
+      if (typeof target !== 'string') return target;
+      try {
+        return document.querySelector(target);
+      } catch {
+        try {
+          const cleaned = target
+            .replace(/\.[*:][^ >+~]+/g, '')
+            .replace(/:focused/g, '')
+            .replace(/\.ProseMirror-focused/g, '.ProseMirror')
+            .replace(/\s*>\s*>\s*/g, ' > ')
+            .replace(/>\s*$/, '')
+            .trim();
+          if (cleaned) {
+            const el = document.querySelector(cleaned);
+            if (el) return el;
+          }
+        } catch {}
+
+        if (target.includes('ProseMirror') || target.includes('ComposerLayout')) {
+          return document.querySelector('#prompt-textarea, [contenteditable="true"], .ProseMirror');
+        }
+        if (target.toLowerCase().includes('send') || target.toLowerCase().includes('submit')) {
+          return document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="send"]');
+        }
+        return null;
+      }
+    },
+
+    query(target: string | Element): Element | null {
+      return this.safeQuery(target);
+    },
+
+    /**
      * Waits for an element matching the selector to appear in the DOM.
      */
     waitFor(selector: string, timeoutMs: number = 10000): Promise<Element | null> {
       return new Promise((resolve) => {
-        const immediate = document.querySelector(selector);
+        const immediate = this.safeQuery(selector);
         if (immediate) return resolve(immediate);
 
         const startTime = Date.now();
         const observer = new MutationObserver(() => {
-          const el = document.querySelector(selector);
+          const el = this.safeQuery(selector);
           if (el) {
             observer.disconnect();
             resolve(el);
@@ -126,7 +165,7 @@ export function createAutobrowHelper(
 
         setTimeout(() => {
           observer.disconnect();
-          resolve(document.querySelector(selector));
+          resolve(this.safeQuery(selector));
         }, timeoutMs);
       });
     },
@@ -135,10 +174,10 @@ export function createAutobrowHelper(
      * Safely clicks an element (scrolls into view and dispatches full pointer/mouse event cycle).
      */
     async click(target: string | Element): Promise<boolean> {
-      const el = typeof target === 'string' ? document.querySelector(target) : target;
+      const el = this.safeQuery(target);
       if (!el || !(el instanceof HTMLElement)) return false;
 
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       await new Promise((r) => setTimeout(r, 150));
 
       const rect = el.getBoundingClientRect();
@@ -153,62 +192,266 @@ export function createAutobrowHelper(
         clientY,
       };
 
-      el.dispatchEvent(new PointerEvent('pointerdown', eventOpts));
+      if (typeof PointerEvent !== 'undefined') el.dispatchEvent(new PointerEvent('pointerdown', eventOpts));
       el.dispatchEvent(new MouseEvent('mousedown', eventOpts));
-      el.dispatchEvent(new PointerEvent('pointerup', eventOpts));
+      if (typeof PointerEvent !== 'undefined') el.dispatchEvent(new PointerEvent('pointerup', eventOpts));
       el.dispatchEvent(new MouseEvent('mouseup', eventOpts));
       el.dispatchEvent(new MouseEvent('click', eventOpts));
       return true;
     },
 
     /**
-     * Natural human click simulation with randomized coordinate jitter and pause intervals.
+     * Dispatches right-click / contextmenu event sequence on target element.
      */
-    humanClick(target: string | Element, options?: HumanClickOptions): Promise<boolean> {
-      return HumanMimicEngine.click(target, options);
+    async rightClick(target: string | Element): Promise<boolean> {
+      const el = this.safeQuery(target);
+      if (!el || !(el instanceof HTMLElement)) return false;
+
+      el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      await new Promise((r) => setTimeout(r, 100));
+
+      const rect = el.getBoundingClientRect();
+      const clientX = rect.left + rect.width / 2;
+      const clientY = rect.top + rect.height / 2;
+
+      const eventOpts: MouseEventInit = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        button: 2,
+        buttons: 2,
+        clientX,
+        clientY,
+      };
+
+      if (typeof PointerEvent !== 'undefined') el.dispatchEvent(new PointerEvent('pointerdown', eventOpts));
+      el.dispatchEvent(new MouseEvent('mousedown', eventOpts));
+      el.dispatchEvent(new MouseEvent('contextmenu', eventOpts));
+      if (typeof PointerEvent !== 'undefined') el.dispatchEvent(new PointerEvent('pointerup', eventOpts));
+      el.dispatchEvent(new MouseEvent('mouseup', eventOpts));
+      return true;
     },
 
     /**
-     * Types text into an input or textarea element with React/Vue-compatible event dispatching.
+     * Dispatches double-click event sequence on target element.
+     */
+    async doubleClick(target: string | Element): Promise<boolean> {
+      const el = this.safeQuery(target);
+      if (!el || !(el instanceof HTMLElement)) return false;
+
+      await this.click(el);
+      await new Promise((r) => setTimeout(r, 60));
+
+      const rect = el.getBoundingClientRect();
+      const clientX = rect.left + rect.width / 2;
+      const clientY = rect.top + rect.height / 2;
+
+      const eventOpts: MouseEventInit = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        detail: 2,
+        clientX,
+        clientY,
+      };
+
+      el.dispatchEvent(new MouseEvent('dblclick', eventOpts));
+      return true;
+    },
+
+    /**
+     * Simulates mouse hover and pointer movement over target element or coordinates.
+     */
+    async hover(target: string | Element, options: { coords?: { x?: number; y?: number }; delay?: number } = {}): Promise<boolean> {
+      const el = this.safeQuery(target);
+      if (!el || !(el instanceof HTMLElement)) return false;
+
+      const rect = el.getBoundingClientRect();
+      const clientX = options.coords?.x != null ? options.coords.x : rect.left + rect.width / 2;
+      const clientY = options.coords?.y != null ? options.coords.y : rect.top + rect.height / 2;
+
+      const eventOpts: MouseEventInit = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX,
+        clientY,
+      };
+
+      if (typeof PointerEvent !== 'undefined') el.dispatchEvent(new PointerEvent('pointerover', eventOpts));
+      el.dispatchEvent(new MouseEvent('mouseover', eventOpts));
+      if (typeof PointerEvent !== 'undefined') el.dispatchEvent(new PointerEvent('pointermove', eventOpts));
+      el.dispatchEvent(new MouseEvent('mousemove', eventOpts));
+
+      if (options.delay) {
+        await new Promise((r) => setTimeout(r, options.delay));
+      }
+      return true;
+    },
+
+    /**
+     * Resolves an element using multi-strategy smart fingerprinting (id, class, text, aria, color, coords, xpath).
+     */
+    findSmart(selector?: string, fp?: ElementFingerprint): Element | null {
+      return MacroEngine.findElementByFingerprint(selector, fp);
+    },
+
+    /**
+     * Waits for an element predicate or resolver function to return a non-null Element.
+     */
+    waitForElement(resolver: () => Element | null, timeoutMs: number = 10000): Promise<Element | null> {
+      return new Promise((resolve) => {
+        const immediate = resolver();
+        if (immediate) return resolve(immediate);
+
+        const startTime = Date.now();
+        const interval = setInterval(() => {
+          const el = resolver();
+          if (el) {
+            clearInterval(interval);
+            resolve(el);
+          } else if (Date.now() - startTime >= timeoutMs) {
+            clearInterval(interval);
+            resolve(null);
+          }
+        }, 100);
+      });
+    },
+
+    /**
+     * Snapshots all visible inputs, textareas, and selects with values currently on the page.
+     */
+    snapshotFilledFields(container?: Element | string): Record<string, string> {
+      const root = container ? (this.safeQuery(container) || document) : document;
+      const fields: Record<string, string> = {};
+      const inputs = root.querySelectorAll('input:not([type="hidden"]):not([type="password"]), textarea, select');
+      inputs.forEach((input) => {
+        const el = input as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+        const val = el.value?.trim();
+        if (val) {
+          const sel = FormAutomationEngine.generateCssSelector(el);
+          fields[sel] = val;
+        }
+      });
+      return fields;
+    },
+
+    /**
+     * Fills a dictionary of selectors and values into the DOM.
+     */
+    fillFormFields(fields: Record<string, string>, container?: Element | string): number {
+      const root = container ? (this.safeQuery(container) || document) : document;
+      let filled = 0;
+      for (const [selector, value] of Object.entries(fields)) {
+        try {
+          const el = root.querySelector(selector);
+          if (el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
+            setNativeValue(el, value);
+            filled++;
+          }
+        } catch {}
+      }
+      return filled;
+    },
+
+    /**
+     * Natural human click simulation with randomized coordinate jitter and pause intervals.
+     */
+    humanClick(target: string | Element, options?: HumanClickOptions): Promise<boolean> {
+      const el = this.safeQuery(target);
+      return HumanMimicEngine.click(el || target, options);
+    },
+
+    /**
+     * Types text into an input, textarea, or contenteditable/ProseMirror element with React/Vue-compatible event dispatching.
      */
     async type(
       target: string | Element,
       text: string,
       options: { delay?: number; clear?: boolean } = {}
     ): Promise<boolean> {
-      const el = typeof target === 'string' ? document.querySelector(target) : target;
-      if (!el || !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
+      const el = this.safeQuery(target);
+      if (!el || !(el instanceof HTMLElement)) return false;
+
+      const isInput = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+      const isContentEditable = el.isContentEditable || el.getAttribute('contenteditable') === 'true' || el.classList.contains('ProseMirror');
+
+      if (!isInput && !isContentEditable) return false;
 
       el.focus();
-      if (options.clear !== false) {
-        setNativeValue(el, '');
-      }
 
-      if (options.delay && options.delay > 0) {
-        for (const char of text) {
-          setNativeValue(el, el.value + char);
-          await new Promise((r) => setTimeout(r, options.delay));
+      if (isInput) {
+        const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
+        if (options.clear !== false) {
+          setNativeValue(inputEl, '');
         }
-      } else {
-        setNativeValue(el, text);
-      }
 
-      el.blur();
-      return true;
+        if (options.delay && options.delay > 0) {
+          for (const char of text) {
+            setNativeValue(inputEl, inputEl.value + char);
+            await new Promise((r) => setTimeout(r, options.delay));
+          }
+        } else {
+          setNativeValue(inputEl, text);
+        }
+
+        inputEl.blur();
+        return true;
+      } else {
+        // ContentEditable / ProseMirror
+        if (options.clear !== false) {
+          if (typeof window !== 'undefined' && window.getSelection) {
+            const selection = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+          }
+          if (typeof document !== 'undefined' && document.execCommand) {
+            document.execCommand('delete', false);
+          } else {
+            clearElement(el);
+          }
+        }
+
+        if (options.delay && options.delay > 0) {
+          for (const char of text) {
+            if (typeof document !== 'undefined' && document.execCommand) {
+              document.execCommand('insertText', false, char);
+            } else {
+              el.innerText = (el.innerText || '') + char;
+            }
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: char }));
+            await new Promise((r) => setTimeout(r, options.delay));
+          }
+        } else {
+          if (typeof document !== 'undefined' && document.execCommand) {
+            document.execCommand('insertText', false, text);
+          } else {
+            el.innerText = text;
+          }
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        }
+
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.blur();
+        return true;
+      }
     },
 
     /**
      * Natural human typing cadence simulation with variable keystroke delay and punctuation pauses.
      */
     humanType(target: string | Element, text: string, options?: HumanTypeOptions): Promise<boolean> {
-      return HumanMimicEngine.type(target, text, options);
+      const el = this.safeQuery(target);
+      return HumanMimicEngine.type(el || target, text, options);
     },
 
     /**
      * Selects an option in a `<select>` dropdown element.
      */
     select(target: string | HTMLSelectElement, valueOrLabel: string): boolean {
-      const el = typeof target === 'string' ? document.querySelector<HTMLSelectElement>(target) : target;
+      const el = (this.safeQuery(target) as HTMLSelectElement | null) || (typeof target !== 'string' ? target : null);
       if (!el || !(el instanceof HTMLSelectElement)) return false;
       return FormAutomationEngine.selectOption(el, valueOrLabel);
     },
@@ -436,7 +679,10 @@ export function createAutobrowHelper(
         gap: 8px;
         pointer-events: auto;
       `;
-      toast.innerHTML = `<span style="display:inline-block;width:8px;height:8px;background:#10b981;border-radius:50%"></span> ${message}`;
+      appendSegments(toast, [
+        { tag: 'span', style: 'display:inline-block;width:8px;height:8px;background:#10b981;border-radius:50%' },
+        ` ${message}`,
+      ]);
 
       container.appendChild(toast);
       setTimeout(() => {
@@ -640,28 +886,28 @@ export function createAutobrowHelper(
      */
     recorder: {
       start(config?: ActionRecorderConfig) {
-        return ActionRecorderEngine.start(config);
+        return (window as any).__autobrowRecorderBridge?.start?.(config) ?? false;
       },
       pause() {
-        return ActionRecorderEngine.pause();
+        return (window as any).__autobrowRecorderBridge?.pause?.();
       },
       resume() {
-        return ActionRecorderEngine.resume();
+        return (window as any).__autobrowRecorderBridge?.resume?.();
       },
       stop() {
-        return ActionRecorderEngine.stop();
+        return (window as any).__autobrowRecorderBridge?.stop?.() ?? [];
       },
       addWait(durationMs?: number) {
-        return ActionRecorderEngine.addWait(durationMs);
+        return (window as any).__autobrowRecorderBridge?.addWait?.(durationMs);
       },
       generateScript(actions: RecordedAction[], options?: any) {
-        return ActionRecorderEngine.generateUserScript(actions, options);
+        return (window as any).__autobrowRecorderBridge?.generateUserScript?.(actions, options) ?? '';
       },
       generateMacro(actions: RecordedAction[], options?: any) {
-        return ActionRecorderEngine.generateMacroWorkflow(actions, options);
+        return (window as any).__autobrowRecorderBridge?.generateMacroWorkflow?.(actions, options);
       },
       isRecording() {
-        return ActionRecorderEngine.isCurrentlyRecording();
+        return (window as any).__autobrowRecorderBridge?.isCurrentlyRecording?.() ?? false;
       },
     },
   };

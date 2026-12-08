@@ -3,3 +3,7 @@ node_modules
 .wxt
 dist
 *.log
+.env
+.env.*
+prompts_processed.xlsx
+scripts/*.user.js

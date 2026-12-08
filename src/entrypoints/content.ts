@@ -1,94 +1,358 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
-import { UserScript } from '../types/script';
-import { createGMBridge } from '../utils/gm-bridge';
-import { createAutobrowHelper, FormAutomationEngine, ElementPicker, MutationWatcherEngine, StealthEngine } from '../utils/automation-helpers';
-import { ActionRecorderEngine } from '../utils/automation-modules/action-recorder';
-import { deepFreeze } from '../utils/security';
+import type { UserScript } from '../types/script';
+import { isExcelBatchTargetUrl } from '../utils/matcher';
+import { sendRuntimeMessage } from '../utils/webext';
+
+let excelHudInjectionInFlight = false;
+let excelAutoMountTimer: number | null = null;
+let lastExcelToggleAt = 0;
+let hasMatchedExcelScriptOnPage = false;
+let allowExcelAutoMountOnPage = false;
+let configuredExcelUrlPatterns: string[] | undefined = undefined;
+let excelShortcutAttached = false;
+let recorderRuntimePromise: Promise<any> | null = null;
+let automationRuntimePromise: Promise<any> | null = null;
+
+async function ensureRecorderRuntime(): Promise<any> {
+  const w = window as any;
+  if (w.__autobrowRecorderBridge) {
+    return w.__autobrowRecorderBridge;
+  }
+  if (!recorderRuntimePromise) {
+    recorderRuntimePromise = sendRuntimeMessage({ type: 'INJECT_RECORDER_RUNTIME' })
+      .then(() => (window as any).__autobrowRecorderBridge || null)
+      .finally(() => {
+        recorderRuntimePromise = null;
+      });
+  }
+  return recorderRuntimePromise;
+}
+
+async function ensureAutomationRuntime(): Promise<any> {
+  const w = window as any;
+  if (w.__autobrowAutomationBridge) {
+    return w.__autobrowAutomationBridge;
+  }
+  if (!automationRuntimePromise) {
+    automationRuntimePromise = sendRuntimeMessage({ type: 'INJECT_AUTOMATION_RUNTIME' })
+      .then(() => (window as any).__autobrowAutomationBridge || null)
+      .finally(() => {
+        automationRuntimePromise = null;
+      });
+  }
+  return automationRuntimePromise;
+}
+
+function attachExcelShortcutOnce() {
+  if (excelShortcutAttached || typeof window === 'undefined') return;
+  excelShortcutAttached = true;
+  window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (
+      !e.repeat &&
+      e.altKey &&
+      e.shiftKey &&
+      (e.key === 'H' || e.key === 'h' || e.code === 'KeyH') &&
+      ((window as any).__autobrowExcelBridge ||
+        hasMatchedExcelScriptOnPage ||
+        isExcelBatchTargetUrl(window.location.href, true, configuredExcelUrlPatterns))
+    ) {
+      e.preventDefault();
+      triggerExcelHudAction('toggle');
+    }
+  });
+}
+
+function isExcelUserScript(script: UserScript): boolean {
+  const lowerName = (script.name || '').toLowerCase();
+  return (
+    script.id === 'script-chatgpt-excel-batch' ||
+    lowerName.includes('excel') ||
+    lowerName.includes('knowsights')
+  );
+}
+
+function triggerExcelHudAction(action: 'mount' | 'mount_manual' | 'toggle' = 'mount') {
+  if (action === 'toggle') {
+    const now = Date.now();
+    if (now - lastExcelToggleAt < 180) return;
+    lastExcelToggleAt = now;
+  }
+
+  const w = window as any;
+  if (w.__autobrowExcelBridge) {
+    if (action === 'toggle') {
+      w.__autobrowExcelBridge.toggle();
+    } else {
+      w.__autobrowExcelBridge.mount(action === 'mount_manual');
+    }
+    return;
+  }
+
+  w.__autobrowPendingExcelAction = action;
+  if (excelHudInjectionInFlight) return;
+  excelHudInjectionInFlight = true;
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
+    sendRuntimeMessage({ type: 'INJECT_EXCEL_HUD', action }).finally(() => {
+      excelHudInjectionInFlight = false;
+    });
+  } else {
+    excelHudInjectionInFlight = false;
+  }
+}
+
+function scheduleIdleExcelAutoMount(targetUrl?: string) {
+  if (!allowExcelAutoMountOnPage) return;
+  const url = targetUrl || window.location.href;
+  const matchesTarget =
+    hasMatchedExcelScriptOnPage || isExcelBatchTargetUrl(url, false, configuredExcelUrlPatterns);
+  if (!matchesTarget) return;
+  if (excelAutoMountTimer !== null) return;
+
+  const runWhenReady = () => {
+    excelAutoMountTimer = null;
+    if (!allowExcelAutoMountOnPage) return;
+    if (
+      hasMatchedExcelScriptOnPage ||
+      isExcelBatchTargetUrl(window.location.href, false, configuredExcelUrlPatterns)
+    ) {
+      triggerExcelHudAction('mount');
+    }
+  };
+
+  if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
+    excelAutoMountTimer = window.setTimeout(() => {
+      (window as any).requestIdleCallback(runWhenReady, { timeout: 1200 });
+    }, 150);
+  } else {
+    excelAutoMountTimer = window.setTimeout(runWhenReady, 250);
+  }
+}
 
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_start',
   main() {
+    const g = typeof globalThis !== 'undefined' ? globalThis : window;
+    if (typeof (g as any).GM_log === 'undefined') {
+      (g as any).GM_log = console.log.bind(console, '[Autobrow]');
+    }
+    if (typeof (g as any).GM_notification === 'undefined') {
+      (g as any).GM_notification = (text: string, title?: string) =>
+        console.log('[Autobrow Notification]', title || 'Autobrow', text);
+    }
+
     initContentScript();
     listenForExtensionEvents();
   },
 });
 
 function listenForExtensionEvents() {
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === 'APPLY_STEALTH') {
-      const result = StealthEngine.applyStealth();
-      sendResponse(result);
-      return false;
+      ensureAutomationRuntime().then((rt) => sendResponse(rt?.applyStealth?.() ?? { applied: false, patches: [] }));
+      return true;
     }
 
     if (message.type === 'START_ELEMENT_PICKER') {
-      const picker = new ElementPicker();
-      picker.start().then((selector) => {
-        sendResponse({ selector });
-      });
+      ensureAutomationRuntime().then((rt) =>
+        rt?.startElementPicker ? rt.startElementPicker().then((selector: string | null) => sendResponse({ selector })) : sendResponse({ selector: null })
+      );
+      return true;
+    }
+
+    if (message.type === 'PICK_ELEMENT_FOR_MACRO') {
+      ensureAutomationRuntime().then((rt) =>
+        rt?.pickElementForMacro
+          ? rt.pickElementForMacro(message.stepId, message.workflowId, ensureRecorderRuntime).then(sendResponse)
+          : sendResponse({ cancelled: true })
+      );
       return true;
     }
 
     if (message.type === 'EXECUTE_AUTOFILL_NOW') {
-      chrome.runtime.sendMessage({ type: 'GET_CV_PROFILE' }).then((res) => {
-        if (res?.profile) {
-          const report = FormAutomationEngine.autofill(res.profile);
-          sendResponse({ report });
-        } else {
-          sendResponse({ error: 'No profile found' });
-        }
-      });
+      ensureAutomationRuntime().then((rt) =>
+        rt?.executeAutofillNow ? rt.executeAutofillNow().then(sendResponse) : sendResponse({ error: 'Runtime unavailable' })
+      );
       return true;
     }
 
     if (message.type === 'DISMISS_OVERLAYS_NOW') {
-      const result = MutationWatcherEngine.dismissOverlays();
-      sendResponse(result);
-      return false;
+      ensureAutomationRuntime().then((rt) => sendResponse(rt?.dismissOverlaysNow?.() ?? { dismissedCount: 0, dismissedSelectors: [] }));
+      return true;
     }
 
     if (message.type === 'START_RECORDING_FLOW') {
-      const started = ActionRecorderEngine.start({
-        showFloatingControl: true,
+      ensureRecorderRuntime().then((rec) => {
+        const started = rec?.start?.({ showFloatingControl: true }) ?? false;
+        sendResponse({ started });
       });
-      sendResponse({ started });
-      return false;
+      return true;
     }
 
     if (message.type === 'STOP_RECORDING_FLOW') {
-      const actions = ActionRecorderEngine.stop();
-      const code = ActionRecorderEngine.generateUserScript(actions, {
-        targetUrl: window.location.href,
-        scriptName: (document.title || 'Recorded Flow').slice(0, 35) + ' Flow',
+      ensureRecorderRuntime().then((rec) => {
+        const actions = rec?.stop?.() ?? [];
+        const baseTitle = (document.title || 'Recorded Flow').slice(0, 35);
+        const code =
+          rec?.generateUserScript?.(actions, {
+            targetUrl: window.location.href,
+            scriptName: baseTitle + ' Flow',
+          }) ?? '';
+        const macroWorkflow = rec?.generateMacroWorkflow?.(actions, {
+          targetUrl: window.location.href,
+          name: baseTitle + ' Macro',
+        });
+        sendResponse({ actions, code, macroWorkflow });
       });
-      sendResponse({ actions, code });
-      return false;
+      return true;
     }
 
     if (message.type === 'GET_RECORDER_STATUS') {
+      const rec = (window as any).__autobrowRecorderBridge;
       sendResponse({
-        isRecording: ActionRecorderEngine.isCurrentlyRecording(),
-        actionsCount: ActionRecorderEngine.getActions().length,
+        isRecording: rec?.isCurrentlyRecording?.() ?? false,
+        isPaused: rec?.isCurrentlyPaused?.() ?? false,
+        actionsCount: rec?.getActions?.()?.length ?? 0,
       });
+      return false;
+    }
+
+    if (message.type === 'EXECUTE_MACRO_STEP') {
+      ensureAutomationRuntime().then((rt) =>
+        rt?.executeMacroStep ? rt.executeMacroStep(message.step).then(sendResponse) : sendResponse({ success: false, message: 'Runtime unavailable' })
+      );
+      return true;
+    }
+
+    if (message.type === 'EXECUTE_MACRO_WORKFLOW') {
+      ensureAutomationRuntime().then((rt) =>
+        rt?.executeMacroWorkflow
+          ? rt.executeMacroWorkflow(message.workflow).then(sendResponse)
+          : sendResponse({ success: false, executedSteps: 0, totalSteps: 0, message: 'Runtime unavailable', extractedData: {} })
+      );
+      return true;
+    }
+
+    if (message.type === 'SNAPSHOT_FILLED_FIELDS') {
+      ensureRecorderRuntime().then((rec) => {
+        const fields = rec?.snapshotFilledFields?.() ?? {};
+        sendResponse({ success: true, count: Object.keys(fields).length, fields });
+      });
+      return true;
+    }
+
+    if (message.type === 'MOUNT_EXCEL_RUNNER') {
+      triggerExcelHudAction('mount_manual');
+      sendResponse({ success: true, mode: 'excel_hud' });
+      return false;
+    }
+
+    if (message.type === 'TOGGLE_EXCEL_HUD') {
+      triggerExcelHudAction('toggle');
+      sendResponse({ success: true });
+      return false;
+    }
+
+    if (message.type === 'CHATGPT_ROUTE_CHANGED') {
+      const nextUrl: string = message.url || window.location.href;
+      const w = window as any;
+      sendRuntimeMessage<{
+        scripts?: UserScript[];
+        excelAutoMount?: boolean;
+        excelUrlPatterns?: string[];
+      }>({ type: 'GET_SCRIPTS_FOR_URL', url: nextUrl }).then((res) => {
+        if (!res) {
+          if (w.__autobrowExcelBridge) {
+            w.__autobrowExcelBridge.handleRouteChange(nextUrl);
+          }
+          return;
+        }
+        allowExcelAutoMountOnPage = Boolean(res.excelAutoMount);
+        if (Array.isArray(res.excelUrlPatterns)) {
+          configuredExcelUrlPatterns = res.excelUrlPatterns;
+        }
+        const matched: UserScript[] = res?.scripts || [];
+        const isMatchedScript = matched.some((s) => isExcelUserScript(s));
+        const isMatchedUrl = isExcelBatchTargetUrl(nextUrl, false, configuredExcelUrlPatterns);
+        const isMatched = isMatchedScript || isMatchedUrl;
+        hasMatchedExcelScriptOnPage = isMatchedScript;
+        if (w.__autobrowExcelBridge) {
+          w.__autobrowExcelBridge.handleRouteChange(nextUrl, isMatched);
+        }
+        if (isMatched) {
+          attachExcelShortcutOnce();
+          if (allowExcelAutoMountOnPage) {
+            scheduleIdleExcelAutoMount(nextUrl);
+          }
+        }
+      });
+      sendResponse({ success: true });
+      return false;
+    }
+
+    if (message.type === 'EXECUTE_SCRIPT_NOW') {
+      const script: UserScript = message.script;
+      if (script) {
+        executeScript(script, true);
+        sendResponse({ success: true, scriptName: script.name });
+      } else {
+        sendResponse({ error: 'No script provided' });
+      }
       return false;
     }
   });
 }
 
 async function initContentScript() {
-  // Only run on standard web pages (http / https)
   if (!window.location.protocol.startsWith('http')) {
     return;
+  }
+
+  // Fast synchronous check for same-tab active recorder session
+  let hasSessionStorageRecording = false;
+  try {
+    hasSessionStorageRecording =
+      typeof window.sessionStorage !== 'undefined' &&
+      !!window.sessionStorage.getItem('autobrow_active_recording_session');
+  } catch {}
+
+  if (hasSessionStorageRecording) {
+    waitForBody(() => {
+      ensureRecorderRuntime().then((rec) => rec?.restoreSessionIfActive?.().catch?.(() => {}));
+    });
   }
 
   const currentUrl = window.location.href;
 
   try {
-    const response = await chrome.runtime.sendMessage({
+    const response = await sendRuntimeMessage<{
+      scripts?: UserScript[];
+      hasActiveRecording?: boolean;
+      excelAutoMount?: boolean;
+      excelUrlPatterns?: string[];
+    }>({
       type: 'GET_SCRIPTS_FOR_URL',
       url: currentUrl,
     });
+
+    allowExcelAutoMountOnPage = Boolean(response?.excelAutoMount);
+    if (Array.isArray(response?.excelUrlPatterns)) {
+      configuredExcelUrlPatterns = response.excelUrlPatterns;
+    }
+
+    if (isExcelBatchTargetUrl(currentUrl, true, configuredExcelUrlPatterns)) {
+      attachExcelShortcutOnce();
+      if (allowExcelAutoMountOnPage && isExcelBatchTargetUrl(currentUrl, false, configuredExcelUrlPatterns)) {
+        scheduleIdleExcelAutoMount(currentUrl);
+      }
+    }
+
+    if (!hasSessionStorageRecording && response?.hasActiveRecording) {
+      waitForBody(() => {
+        ensureRecorderRuntime().then((rec) => rec?.restoreSessionIfActive?.().catch?.(() => {}));
+      });
+    }
 
     if (!response || !response.scripts || response.scripts.length === 0) {
       return;
@@ -102,12 +366,10 @@ async function initContentScript() {
     const endScripts = scripts.filter((s) => s.runAt === 'document-end');
     const idleScripts = scripts.filter((s) => s.runAt === 'document-idle' || !s.runAt);
 
-    // 1. Execute document-start scripts immediately
     for (const script of startScripts) {
       executeScript(script);
     }
 
-    // 2. Execute document-body scripts once <body> exists
     if (bodyScripts.length > 0) {
       waitForBody(() => {
         for (const script of bodyScripts) {
@@ -116,14 +378,17 @@ async function initContentScript() {
       });
     }
 
-    // 3. Execute document-end scripts on DOMContentLoaded
     if (endScripts.length > 0) {
       if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => {
-          for (const script of endScripts) {
-            executeScript(script);
-          }
-        }, { once: true });
+        document.addEventListener(
+          'DOMContentLoaded',
+          () => {
+            for (const script of endScripts) {
+              executeScript(script);
+            }
+          },
+          { once: true }
+        );
       } else {
         for (const script of endScripts) {
           executeScript(script);
@@ -131,7 +396,6 @@ async function initContentScript() {
       }
     }
 
-    // 4. Execute document-idle scripts on window load or idle callback
     if (idleScripts.length > 0) {
       const runIdle = () => {
         for (const script of idleScripts) {
@@ -146,13 +410,17 @@ async function initContentScript() {
           setTimeout(runIdle, 50);
         }
       } else {
-        window.addEventListener('load', () => {
-          if ('requestIdleCallback' in window) {
-            (window as any).requestIdleCallback(runIdle);
-          } else {
-            setTimeout(runIdle, 50);
-          }
-        }, { once: true });
+        window.addEventListener(
+          'load',
+          () => {
+            if ('requestIdleCallback' in window) {
+              (window as any).requestIdleCallback(runIdle);
+            } else {
+              setTimeout(runIdle, 50);
+            }
+          },
+          { once: true }
+        );
       }
     }
   } catch (err) {
@@ -165,116 +433,35 @@ function waitForBody(callback: () => void) {
     callback();
     return;
   }
-  const observer = new MutationObserver(() => {
-    if (document.body) {
-      observer.disconnect();
-      callback();
-    }
-  });
-  observer.observe(document.documentElement, { childList: true });
+  document.addEventListener('DOMContentLoaded', () => callback(), { once: true });
 }
 
-function executeScript(script: UserScript) {
-  try {
-    const sendMessage = (msg: any) => chrome.runtime.sendMessage(msg);
-
-    // Instantiate and recursively freeze bridges to prevent cyber tampering or prototype poisoning
-    const gm = deepFreeze(createGMBridge(script, sendMessage));
-    const autobrow = deepFreeze(createAutobrowHelper(script.id, sendMessage));
-
-    const contextKeys = [
-      'autobrow',
-      'GM',
-      'GM_info',
-      'GM_setValue',
-      'GM_getValue',
-      'GM_deleteValue',
-      'GM_listValues',
-      'GM_addStyle',
-      'GM_xmlhttpRequest',
-      'GM_notification',
-      'GM_setClipboard',
-      'GM_openInTab',
-      'GM_download',
-      'GM_log',
-    ];
-
-    const contextValues = [
-      autobrow,
-      gm.GM,
-      gm.GM_info,
-      gm.GM_setValue,
-      gm.GM_getValue,
-      gm.GM_deleteValue,
-      gm.GM_listValues,
-      gm.GM_addStyle,
-      gm.GM_xmlhttpRequest,
-      gm.GM_notification,
-      gm.GM_setClipboard,
-      gm.GM_openInTab,
-      gm.GM_download,
-      gm.GM_log,
-    ];
-
-    let runner: Function;
-    try {
-      runner = new Function(
-        ...contextKeys,
-        `try {\n${script.code}\n} catch (err) {\n  console.error('[Autobrow: ${script.name.replace(/['"\\]/g, '')}] Error:', err);\n}`
-      );
-    } catch (evalErr: any) {
-      // Gracefully catch Content Security Policy (CSP) dynamic code evaluation restrictions
-      if (
-        evalErr instanceof EvalError ||
-        evalErr?.name === 'EvalError' ||
-        String(evalErr).includes('Content Security Policy') ||
-        String(evalErr).includes('unsafe-eval')
-      ) {
-        console.debug(
-          `[Autobrow] Script "${script.name}" skipped on ${window.location.hostname}: host CSP forbids dynamic code evaluation (unsafe-eval).`
-        );
-        return;
-      }
-      throw evalErr;
+function executeScript(script: UserScript, manualRun: boolean = false) {
+  if (isExcelUserScript(script)) {
+    hasMatchedExcelScriptOnPage = true;
+    attachExcelShortcutOnce();
+    if (manualRun) {
+      triggerExcelHudAction('mount_manual');
+    } else if (allowExcelAutoMountOnPage) {
+      scheduleIdleExcelAutoMount(window.location.href);
+    } else {
+      return;
     }
-
-    runner.apply(window, contextValues);
-
-    chrome.runtime.sendMessage({
+    sendRuntimeMessage({
       type: 'LOG_MESSAGE',
       log: {
         scriptId: script.id,
         scriptName: script.name,
         level: 'info',
-        message: `Script executed (${script.runAt})`,
+        message: manualRun
+          ? 'Excel Batch Runner HUD launched manually'
+          : 'Excel Batch Runner HUD auto-mounted on configured URL',
         timestamp: Date.now(),
         url: window.location.href,
       },
-    }).catch(() => {});
-  } catch (err: any) {
-    if (
-      err instanceof EvalError ||
-      err?.name === 'EvalError' ||
-      String(err).includes('Content Security Policy') ||
-      String(err).includes('unsafe-eval')
-    ) {
-      console.debug(
-        `[Autobrow] Script "${script.name}" skipped on ${window.location.hostname}: host CSP forbids dynamic code evaluation.`
-      );
-      return;
-    }
-
-    console.error(`[Autobrow] Failed to execute script "${script.name}":`, err);
-    chrome.runtime.sendMessage({
-      type: 'LOG_MESSAGE',
-      log: {
-        scriptId: script.id,
-        scriptName: script.name,
-        level: 'error',
-        message: err?.message || String(err),
-        timestamp: Date.now(),
-        url: window.location.href,
-      },
-    }).catch(() => {});
+    });
+    return;
   }
+
+  ensureAutomationRuntime().then((rt) => rt?.executeUserScript?.(script));
 }

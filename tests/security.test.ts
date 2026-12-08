@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateUrl, sanitizeFilename, sanitizeStorageKey, validateSender } from '../src/utils/security';
+import { validateUrl, sanitizeFilename, sanitizeStorageKey, validateSender, sanitizeScriptCode } from '../src/utils/security';
 
 describe('Security Validation & Sanitization', () => {
   describe('validateUrl', () => {
@@ -63,6 +63,34 @@ describe('Security Validation & Sanitization', () => {
     it('validates sender object correctly', () => {
       expect(validateSender(null as any)).toBe(false);
       expect(validateSender({ id: 'dummy' } as any)).toBe(true);
+    });
+  });
+
+  describe('sanitizeScriptCode', () => {
+    it('purges invalid ChatGPT ComposerLayout and Tailwind variant selectors from code', () => {
+      const dirtyCode = `
+        (async function() {
+          'use strict';
+          const el = document.querySelector('div.ComposerLayoutInput-KwIAr_.LegacyExpandableInput-pJdOJ_ > div.text-size-chat.*:text-size-chat > div.ProseMirror.ProseMirror-focused');
+          if (el) el.focus();
+        })();
+      `;
+
+      const cleaned = sanitizeScriptCode(dirtyCode);
+      expect(cleaned).not.toContain('*:text-size-chat');
+      expect(cleaned).not.toContain('ComposerLayoutInput');
+      expect(cleaned).toContain('#prompt-textarea, [contenteditable="true"], .ProseMirror');
+    });
+
+    it('injects safe GM_log fallback when GM_log is invoked without declaration', () => {
+      const code = `
+        (async function() {
+          'use strict';
+          GM_log('Testing log message');
+        })();
+      `;
+      const cleaned = sanitizeScriptCode(code);
+      expect(cleaned).toContain('const GM_log = typeof globalThis.GM_log');
     });
   });
 });

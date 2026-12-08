@@ -109,8 +109,91 @@ export function parseIncludeExcludeRule(rule: string): RegExp {
  * Clears match caches (useful for testing or when scripts are reloaded).
  */
 export function clearMatchPatternCache(): void {
-  patternRegexCache.clear;
+  patternRegexCache.clear();
   includeExcludeCache.clear();
+}
+
+export const EXCEL_BATCH_TARGET_URL = 'https://chatgpt.com/g/g-p-6a9c121b54988191b27415dc250b5444/project';
+export const EXCEL_BATCH_TARGET_PROJECT_PREFIX = '/g/g-p-6a9c121b54988191b27415dc250b5444';
+export const EXCEL_BATCH_MATCH_PATTERNS = [
+  'https://chatgpt.com/g/g-p-6a9c121b54988191b27415dc250b5444*',
+];
+
+export function normalizeExcelUrlPatterns(patterns?: string[]): string[] {
+  if (!Array.isArray(patterns)) return [...EXCEL_BATCH_MATCH_PATTERNS];
+  const cleaned = patterns
+    .map((p) => (typeof p === 'string' ? p.trim() : ''))
+    .filter((p) => p.length > 0)
+    .map((p) => {
+      if (p === '<all_urls>' || p.includes('://')) {
+        // Ensure bare origin like "https://chatgpt.com*" or "https://claude.ai" with wildcard works cleanly
+        if (/^(\*|https?):\/\/[^/]+\*$/i.test(p)) {
+          return p.replace(/\*$/, '/*');
+        }
+        return p;
+      }
+      // Bare domain or host/path entered by user (e.g. "chatgpt.com" or "claude.ai/new*")
+      const withoutLeadingSlash = p.replace(/^\/+/, '');
+      if (withoutLeadingSlash.includes('/')) {
+        return `*://${withoutLeadingSlash}`;
+      }
+      return `*://${withoutLeadingSlash}/*`;
+    });
+  return Array.from(new Set(cleaned));
+}
+
+/**
+ * Checks whether a URL matches the configured Excel Batch target rules (or the default
+ * ChatGPT KnowSights project + its slugged/conversation sub-URLs).
+ */
+export function isExcelBatchTargetUrl(
+  url: string,
+  _allowProjectConversation = false,
+  customPatterns?: string[]
+): boolean {
+  if (!url || typeof url !== 'string') return false;
+
+  if (Array.isArray(customPatterns)) {
+    const activePatterns = normalizeExcelUrlPatterns(customPatterns);
+    if (activePatterns.length === 0) {
+      return false;
+    }
+
+    let parsedUrl: URL | null = null;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      return false;
+    }
+
+    for (const pattern of activePatterns) {
+      if (pattern.includes('*') || pattern === '<all_urls>') {
+        if (doesScriptMatchUrl({ matches: [pattern] }, url)) {
+          return true;
+        }
+        continue;
+      }
+
+      const normalizedPattern = pattern.replace(/\/+$/, '');
+      const urlNoSlash = url.replace(/\/+$/, '');
+      const originPathNoSlash = `${parsedUrl.origin}${parsedUrl.pathname}`.replace(/\/+$/, '');
+      if (urlNoSlash === normalizedPattern || originPathNoSlash === normalizedPattern) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'chatgpt.com') {
+      return false;
+    }
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    return normalizedPath.startsWith(EXCEL_BATCH_TARGET_PROJECT_PREFIX);
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -11,12 +11,12 @@ export const TEMPLATES = [
     title: 'Excel / CSV Batch Generator & Image Downloader',
     category: 'Excel & Batch Automation',
     icon: FileSpreadsheet,
-    description: 'Loads a 200+ row Excel (.xlsx / .csv) file, loops through rows, pastes text into inputs, triggers generation, waits for completion, auto-downloads generated images, and repeats.',
+    description: 'Loads up to 500 rows from an Excel (.xlsx / .csv) file, loops through rows, pastes text into inputs, triggers generation, waits for completion, auto-downloads generated images, and repeats.',
     code: `// ==UserScript==
 // @name         Excel Batch Input & Image Auto-Downloader
 // @namespace    autobrow
-// @version      1.0.0
-// @description  Loads an Excel (.xlsx / .csv) file, loops through ~200 rows, pastes into input, triggers generation, waits, downloads image, and proceeds to next row.
+// @version      1.3.0
+// @description  Loads an Excel (.xlsx / .csv) file, loops through up to 500 rows, pastes into input, triggers generation, waits, downloads image, and proceeds to next row.
 // @match        *://*/*
 // @run-at       document-idle
 // @require      https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js
@@ -46,58 +46,58 @@ export const TEMPLATES = [
       position: fixed;
       bottom: 24px;
       right: 24px;
-      width: 340px;
+      width: 360px;
       background: #0f172a;
       color: #f8fafc;
       border: 1px solid #334155;
-      border-radius: 12px;
-      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+      border-radius: 14px;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       font-size: 13px;
       z-index: 9999999;
       overflow: hidden;
     ">
-      <div style="background: #1e293b; padding: 10px 14px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center;">
-        <strong style="color: #818cf8; display: flex; align-items: center; gap: 6px;">
+      <div style="background: linear-gradient(135deg, #4f46e5 0%, #3730a3 100%); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; color: #ffffff;">
+        <strong style="color: #ffffff; display: flex; align-items: center; gap: 6px; font-size: 13px;">
           📊 Excel Batch Automator
         </strong>
       </div>
       <div style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
         <div>
-          <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 4px;">1. Select Excel or CSV File</label>
-          <input type="file" id="autobrow-file-input" accept=".xlsx, .xls, .csv" style="width: 100%; font-size: 12px; color: #94a3b8; background: #1e293b; padding: 6px; border-radius: 6px; border: 1px solid #334155;" />
+          <label style="font-size: 11.5px; font-weight: 600; color: #e2e8f0; display: block; margin-bottom: 4px;">1. Select Excel or CSV File</label>
+          <input type="file" id="autobrow-file-input" accept=".xlsx, .xls, .csv" style="width: 100%; font-size: 12px; color: #f1f5f9; background: #1e293b; padding: 6px; border-radius: 6px; border: 1px solid #475569;" />
         </div>
 
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
           <div>
-            <label style="font-size: 10px; color: #94a3b8;">Input / Prompt Box</label>
-            <input type="text" id="autobrow-input-selector" value="textarea, input[type='text']" style="width: 100%; background: #1e293b; color: white; border: 1px solid #334155; padding: 5px; border-radius: 4px; font-size: 11px;" />
+            <label style="font-size: 11px; font-weight: 600; color: #cbd5e1;">Wait per image (s)</label>
+            <input type="number" id="autobrow-wait-seconds" value="60" min="1" max="300" style="width: 100%; background: #1e293b; color: #ffffff; border: 1px solid #475569; padding: 5px; border-radius: 6px; font-size: 12px;" />
           </div>
           <div>
-            <label style="font-size: 10px; color: #94a3b8;">Submit / Gen Button</label>
-            <input type="text" id="autobrow-submit-selector" value="button[type='submit'], button.generate" style="width: 100%; background: #1e293b; color: white; border: 1px solid #334155; padding: 5px; border-radius: 4px; font-size: 11px;" />
+            <label style="font-size: 11px; font-weight: 600; color: #cbd5e1;">Send Delay (s)</label>
+            <input type="number" id="autobrow-send-delay" value="3" min="1" max="30" style="width: 100%; background: #1e293b; color: #ffffff; border: 1px solid #475569; padding: 5px; border-radius: 6px; font-size: 12px;" />
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-          <div>
-            <label style="font-size: 10px; color: #94a3b8;">Wait Time (Seconds)</label>
-            <input type="number" id="autobrow-wait-seconds" value="8" min="1" max="120" style="width: 100%; background: #1e293b; color: white; border: 1px solid #334155; padding: 5px; border-radius: 4px; font-size: 11px;" />
-          </div>
-          <div>
-            <label style="font-size: 10px; color: #94a3b8;">Image / Download Btn</label>
-            <input type="text" id="autobrow-image-selector" value="img.generated, button.download" style="width: 100%; background: #1e293b; color: white; border: 1px solid #334155; padding: 5px; border-radius: 4px; font-size: 11px;" />
-          </div>
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+          <label style="font-size: 11.5px; color: #cbd5e1; display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;">
+            <input type="checkbox" id="autobrow-wait-for-stop" checked style="cursor: pointer;" />
+            Wait for Stop button to finish
+          </label>
+          <label style="font-size: 11.5px; color: #cbd5e1; display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;">
+            <input type="checkbox" id="autobrow-download-toggle" style="cursor: pointer;" />
+            Auto-download
+          </label>
         </div>
 
-        <div id="autobrow-status-bar" style="background: #1e293b; padding: 8px 10px; border-radius: 6px; font-size: 11px; color: #94a3b8;">
+        <div id="autobrow-status-bar" style="background: #1e293b; border: 1px solid #334155; padding: 8px 10px; border-radius: 6px; font-size: 12px; color: #f8fafc;">
           Ready. Please load your Excel file.
         </div>
 
-        <div style="display: flex; gap: 6px;">
-          <button id="autobrow-btn-start" disabled style="flex: 1; padding: 8px; background: #6366f1; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; opacity: 0.5;">▶ Start Loop</button>
-          <button id="autobrow-btn-pause" disabled style="padding: 8px 12px; background: #eab308; color: black; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; opacity: 0.5;">⏸ Pause</button>
-          <button id="autobrow-btn-stop" disabled style="padding: 8px 12px; background: #ef4444; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; opacity: 0.5;">⏹ Stop</button>
+        <div style="display: flex; gap: 8px;">
+          <button id="autobrow-btn-start" disabled style="flex: 2; padding: 9px; background: #4f46e5; color: #ffffff !important; border: none; border-radius: 6px; font-weight: 700; cursor: pointer; opacity: 0.5;">▶ Start Loop</button>
+          <button id="autobrow-btn-pause" disabled style="flex: 1; padding: 9px; background: #d97706; color: #ffffff !important; border: none; border-radius: 6px; font-weight: 700; cursor: pointer; opacity: 0.5;">⏸ Pause</button>
+          <button id="autobrow-btn-stop" disabled style="flex: 1; padding: 9px; background: #dc2626; color: #ffffff !important; border: none; border-radius: 6px; font-weight: 700; cursor: pointer; opacity: 0.5;">⏹ Stop</button>
         </div>
       </div>
     </div>
@@ -105,18 +105,31 @@ export const TEMPLATES = [
 
   document.body.appendChild(hud);
 
-  // Helper for setting inputs in modern web apps (React, Vue, Angular compatible)
+  // Helper for setting inputs in modern web apps (React, ProseMirror, Slate, Angular, Vue compatible)
   function simulateInput(element, text) {
     element.focus();
-    const proto = Object.getPrototypeOf(element);
-    const nativeSet = Object.getOwnPropertyDescriptor(proto, 'value')?.set || Object.getOwnPropertyDescriptor(element, 'value')?.set;
-    if (nativeSet) {
-      nativeSet.call(element, text);
+    if (element.isContentEditable || element.classList?.contains('ProseMirror') || element.getAttribute('contenteditable') === 'true') {
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const ok = document.execCommand('insertText', false, text);
+      if (!ok || !element.innerText.includes(text.slice(0, 5))) {
+        element.innerHTML = '<p>' + text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>';
+        element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+      }
     } else {
-      element.value = text;
+      const proto = Object.getPrototypeOf(element);
+      const nativeSet = Object.getOwnPropertyDescriptor(proto, 'value')?.set || Object.getOwnPropertyDescriptor(element, 'value')?.set;
+      if (nativeSet) {
+        nativeSet.call(element, text);
+      } else {
+        element.value = text;
+      }
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
     }
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-    element.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   // File Upload Parser
@@ -143,8 +156,16 @@ export const TEMPLATES = [
         data = text.split(/\\r?\\n/).filter(line => line.trim()).map(line => line.split(','));
       }
 
-      // Extract rows (take first column or non-empty string)
-      rows = data.map((r) => (Array.isArray(r) ? r[0] : Object.values(r)[0])).filter((v) => v !== undefined && String(v).trim().length > 0);
+      // Extract rows (combines all non-empty cell columns into a single complete prompt)
+      rows = data.map((r) => {
+        if (Array.isArray(r)) {
+          return r
+            .filter((c) => c !== null && c !== undefined && String(c).trim().length > 0)
+            .map((c) => String(c).trim())
+            .join(' ');
+        }
+        return String(Object.values(r)[0] || '').trim();
+      }).filter((v) => v.length > 0);
 
       statusBar.innerHTML = \`Loaded <b>\${rows.length}</b> rows from Excel.<br/>Ready to automate!\`;
       btnStart.disabled = false;
@@ -175,10 +196,12 @@ export const TEMPLATES = [
     btnStop.disabled = false;
     btnStop.style.opacity = '1';
 
-    const inputSelector = document.getElementById('autobrow-input-selector').value;
-    const submitSelector = document.getElementById('autobrow-submit-selector').value;
-    const imageSelector = document.getElementById('autobrow-image-selector').value;
-    const waitSeconds = Math.max(1, parseInt(document.getElementById('autobrow-wait-seconds').value, 10) || 8);
+    const inputSelector = document.getElementById('autobrow-input-selector')?.value || '#pending-conversation-input, #prompt-textarea, [contenteditable="true"], .ProseMirror';
+    const submitSelector = document.getElementById('autobrow-submit-selector')?.value || 'button[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label="Send"]';
+    const waitSeconds = Math.max(1, parseInt(document.getElementById('autobrow-wait-seconds')?.value, 10) || 10);
+    const sendDelay = Math.max(1, parseInt(document.getElementById('autobrow-send-delay')?.value, 10) || 3);
+    const autoDownload = document.getElementById('autobrow-download-toggle')?.checked || false;
+    const waitForStop = document.getElementById('autobrow-wait-for-stop')?.checked ?? true;
 
     for (let i = 0; i < rows.length; i++) {
       if (shouldStop) break;
@@ -202,25 +225,62 @@ export const TEMPLATES = [
         statusBar.innerHTML = \`<span style="color:#f59e0b;">Warning: Input not found at [\${inputSelector}]</span>\`;
       }
 
-      await new Promise((r) => setTimeout(r, 600));
-
-      // 2. Click Submit / Generate button
-      const submitEl = document.querySelector(submitSelector);
-      if (submitEl) {
-        submitEl.click();
-      }
-
-      // 3. Countdown wait for image generation
-      for (let s = waitSeconds; s > 0; s--) {
+      // Wait 3 seconds after pasting for React state and input to settle
+      for (let s = sendDelay; s > 0; s--) {
         if (shouldStop) break;
-        statusBar.innerHTML = \`[\${rowNum}/\${rows.length}] Generating... Waiting \${s}s\`;
+        statusBar.innerHTML = \`[\${rowNum}/\${rows.length}] Pasted. Pressing Enter in \${s}s...\`;
         await new Promise((r) => setTimeout(r, 1000));
       }
+      if (shouldStop) break;
 
-      // 4. Download generated image
-      const targetEl = document.querySelector(imageSelector);
-      if (targetEl) {
-        if (targetEl.tagName && targetEl.tagName.toLowerCase() === 'img' && targetEl.src) {
+      // 2. Dispatch Enter keystroke (Pure keyboard, zero mouse clicking)
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        inputEl.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        inputEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+      const sendBtn = document.querySelector('button[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label="Send"]') as HTMLElement;
+      if (sendBtn && !sendBtn.hasAttribute('disabled')) {
+        try { sendBtn.click(); } catch {}
+      }
+
+      // 3. Dynamic 10-second inspection & retry loop (checks every 10s, never waits rigid 60s)
+      let totalWaited = 0;
+      await new Promise((r) => setTimeout(r, 2000));
+      totalWaited += 2;
+
+      while (totalWaited < 120) {
+        if (shouldStop) break;
+        const isStopActive = () => !!document.querySelector('button[data-testid="stop-button"], button[aria-label="Stop generating"], button[data-testid="fruitjuice-stop-button"], .result-streaming');
+        const generating = isStopActive();
+        const unsubmitted = inputEl && (inputEl.innerText || (inputEl as HTMLTextAreaElement).value || '').trim().length > 3;
+
+        if (!generating && !unsubmitted && totalWaited >= 4) {
+          statusBar.innerHTML = \`[\${rowNum}/\${rows.length}] Generation complete (\${totalWaited}s)! Proceeding...\`;
+          break;
+        }
+
+        if (unsubmitted && totalWaited > 0 && totalWaited % 10 === 0) {
+          statusBar.innerHTML = \`[\${rowNum}/\${rows.length}] Retrying send...\`;
+          if (sendBtn) { try { sendBtn.click(); } catch {} }
+        }
+
+        const remaining = 10 - (totalWaited % 10);
+        statusBar.innerHTML = generating
+          ? \`[\${rowNum}/\${rows.length}] Generating (Stop button active)... Checking in \${remaining}s (\${totalWaited}s elapsed)\`
+          : \`[\${rowNum}/\${rows.length}] Waiting for response... Checking in \${remaining}s (\${totalWaited}s elapsed)\`;
+
+        await new Promise((r) => setTimeout(r, 1000));
+        totalWaited++;
+      }
+      if (shouldStop) break;
+
+      // 4. Download generated image ONLY if auto-download is checked
+      if (autoDownload) {
+        const imageSelector = "img[alt*='Generated'], img[alt*='KnowSights'], div[data-message-author-role='assistant'] img, main img";
+        const targetEl = document.querySelector(imageSelector);
+        if (targetEl && targetEl.tagName && targetEl.tagName.toLowerCase() === 'img' && targetEl.src) {
           const filename = \`image_\${String(rowNum).padStart(3, '0')}.png\`;
           if (typeof GM_download !== 'undefined') {
             GM_download(targetEl.src, filename);
@@ -231,14 +291,13 @@ export const TEMPLATES = [
             a.click();
           }
           statusBar.innerHTML = \`[\${rowNum}/\${rows.length}] Downloaded <b>\${filename}</b>\`;
-        } else {
-          targetEl.click();
-          statusBar.innerHTML = \`[\${rowNum}/\${rows.length}] Clicked download button!\`;
         }
+      } else {
+        statusBar.innerHTML = \`[\${rowNum}/\${rows.length}] Prompt submitted! Moving to next row...\`;
       }
 
       // Brief breather before next row
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 1000));
     }
 
     isRunning = false;
@@ -562,50 +621,62 @@ export const TEMPLATES = [
 
 export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({ onSelectTemplate }) => {
   return (
-    <div className="flex flex-col h-full bg-slate-900 text-slate-100">
-      <div className="pb-4 border-b border-slate-800">
-        <h2 className="text-xl font-bold text-white flex items-center gap-2">
-          <Sparkles className="w-5 h-5 text-indigo-400" />
-          Automation Templates Library
-        </h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Production-tested templates for heavy, repetitive browser tasks, CV auto-filling, queue processing, and data scraping.
-        </p>
+    <div className="flex flex-col h-full bg-transparent text-slate-900 dark:text-slate-100 min-w-0 max-w-6xl mx-auto">
+      <div className="ui-view-header">
+        <div>
+          <h1 className="ui-view-title">
+            <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+            <span>Automation Templates</span>
+          </h1>
+          <p className="ui-view-subtitle">
+            Passive blueprints — all templates remain inactive unless remixed for your custom use and explicitly enabled.
+          </p>
+        </div>
+        <span className="ui-badge-neutral font-mono">Disabled until remixed</span>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 py-4 overflow-y-auto">
-        {TEMPLATES.map((tmpl) => {
-          const IconComponent = tmpl.icon;
-          return (
-            <div
-              key={tmpl.id}
-              className="p-4 bg-slate-850/70 border border-slate-700/60 hover:border-indigo-500/50 rounded-xl flex flex-col justify-between transition-all"
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-950/80 border border-indigo-700/40 flex items-center justify-center text-indigo-400">
-                    <IconComponent className="w-4 h-4" />
+      <div className="flex-1 overflow-y-auto min-h-0 py-4 min-w-0 pr-1">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {TEMPLATES.map((tmpl) => {
+            const IconComponent = tmpl.icon;
+            return (
+              <div
+                key={tmpl.id}
+                className="ui-card p-4 hover:border-indigo-400 dark:hover:border-indigo-500/50 flex flex-col justify-between transition-colors"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+                      <IconComponent className="w-4 h-4" />
+                    </div>
+                    <span className="ui-badge-neutral font-mono">
+                      {tmpl.category}
+                    </span>
                   </div>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
-                    {tmpl.category}
-                  </span>
+
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
+                    {tmpl.title}
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {tmpl.description}
+                  </p>
                 </div>
 
-                <h3 className="text-sm font-semibold text-white mb-1.5">{tmpl.title}</h3>
-                <p className="text-xs text-slate-400 leading-relaxed">{tmpl.description}</p>
+                <div className="pt-3 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">Opens disabled</span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTemplate(tmpl.code)}
+                    className="ui-btn-primary"
+                  >
+                    <Repeat className="w-3 h-3" />
+                    <span>Remix Template</span>
+                  </button>
+                </div>
               </div>
-
-              <div className="pt-4 mt-3 border-t border-slate-800/80 flex justify-end">
-                <button
-                  onClick={() => onSelectTemplate(tmpl.code)}
-                  className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors shadow-indigo-600/20"
-                >
-                  <Play className="w-3.5 h-3.5" /> Use Template
-                </button>
-              </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );

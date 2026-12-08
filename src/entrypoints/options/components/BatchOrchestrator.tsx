@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { UserScript } from '../../../types/script';
 import { storage } from '../../../utils/storage';
+import { createTab, removeTab, runSafeScriptInTab } from '../../../utils/webext';
 import {
   ListOrdered,
   Play,
@@ -46,6 +47,7 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
   const [isPaused, setIsPaused] = useState<boolean>(false);
 
   const abortControllerRef = useRef<boolean>(false);
+  const isPausedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (scripts.length > 0 && !selectedScriptId) {
@@ -54,7 +56,7 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
   }, [scripts]);
 
   // Load URLs into queue
-  function handleInitializeQueue() {
+  function handleInitializeQueue(): BatchItem[] {
     const urls = urlInput
       .split('\n')
       .map((u) => u.trim())
@@ -62,7 +64,7 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
 
     if (urls.length === 0) {
       alert('Please enter at least one valid HTTP/HTTPS URL.');
-      return;
+      return [];
     }
 
     const items: BatchItem[] = urls.map((url, idx) => ({
@@ -74,6 +76,8 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
     setQueue(items);
     setIsRunning(false);
     setIsPaused(false);
+    isPausedRef.current = false;
+    return items;
   }
 
   // Handle CSV file upload
@@ -107,14 +111,15 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
 
   // Start / Resume batch pipeline
   async function handleStartBatch() {
-    if (queue.length === 0) {
-      handleInitializeQueue();
-    }
+    const activeQueue = queue.length > 0 ? queue : handleInitializeQueue();
+    if (activeQueue.length === 0) return;
+
     setIsRunning(true);
     setIsPaused(false);
+    isPausedRef.current = false;
     abortControllerRef.current = false;
 
-    const pendingItems = queue.filter((i) => i.status === 'pending' || i.status === 'failed');
+    const pendingItems = activeQueue.filter((i) => i.status === 'pending' || i.status === 'failed');
     if (pendingItems.length === 0) {
       setIsRunning(false);
       return;
@@ -123,14 +128,14 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
     // Process with pool concurrency
     let cursor = 0;
     const executeWorker = async () => {
-      while (cursor < queue.length && !abortControllerRef.current) {
-        if (isPaused) {
+      while (cursor < activeQueue.length && !abortControllerRef.current) {
+        if (isPausedRef.current) {
           await new Promise((r) => setTimeout(r, 500));
           continue;
         }
 
         const currentIndex = cursor++;
-        const item = queue[currentIndex];
+        const item = activeQueue[currentIndex];
         if (!item || item.status === 'success') continue;
 
         // Mark running
@@ -144,9 +149,9 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
           // Open tab and trigger script execution
           let openedTabId: number | null = null;
 
-          if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-            const tab = await chrome.tabs.create({ url: item.url, active: false });
-            openedTabId = tab.id || null;
+          if (typeof chrome !== 'undefined' && typeof chrome.tabs?.create === 'function') {
+            const tab = await createTab({ url: item.url, active: false });
+            openedTabId = tab?.id || null;
 
             // Wait for page load and delay
             await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -154,25 +159,18 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
             // Execute script if tab is still alive
             if (openedTabId) {
               const scriptToRun = scripts.find((s) => s.id === selectedScriptId);
-              if (scriptToRun && chrome.scripting?.executeScript) {
-                await chrome.scripting.executeScript({
-                  target: { tabId: openedTabId },
-                  func: (code: string) => {
-                    try {
-                      new Function(code)();
-                    } catch (e) {
-                      console.error('[Autobrow Batch Worker Error]', e);
-                    }
-                  },
-                  args: [scriptToRun.code],
-                });
+              if (scriptToRun) {
+                const execRes = await runSafeScriptInTab(openedTabId, scriptToRun);
+                if (!execRes.success) {
+                  throw new Error(execRes.error || 'Safe script execution unsupported in this browser context');
+                }
               }
 
               // Optional auto close
               if (autoCloseTabs) {
                 await new Promise((r) => setTimeout(r, 1000));
                 try {
-                  await chrome.tabs.remove(openedTabId);
+                  await removeTab(openedTabId);
                 } catch {}
               }
             }
@@ -189,7 +187,6 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
                     ...q,
                     status: 'success',
                     durationMs,
-                    recordsHarvested: Math.floor(Math.random() * 8) + 1,
                   }
                 : q
             )
@@ -226,6 +223,7 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
     abortControllerRef.current = true;
     setIsRunning(false);
     setIsPaused(false);
+    isPausedRef.current = false;
   }
 
   function handleResetQueue() {
@@ -239,44 +237,51 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
   const progressPct = totalCount > 0 ? Math.round(((completedCount + failedCount) / totalCount) * 100) : 0;
 
   return (
-    <div className="p-6 h-full overflow-y-auto space-y-6 bg-slate-900 text-slate-200">
+    <div className="p-5 md:p-6 h-full overflow-y-auto space-y-5 bg-transparent text-slate-900 dark:text-slate-100 min-w-0 pb-16 max-w-6xl mx-auto">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
+      <div className="ui-view-header">
         <div>
-          <h1 className="text-xl font-bold text-white flex items-center gap-2">
-            <Layers className="w-6 h-6 text-indigo-400" />
-            <span>Batch URL Orchestrator & Multi-Tab Pipeline</span>
+          <h1 className="ui-view-title">
+            <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+            <span>Batch URL Pipeline</span>
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Execute userscripts, CV form automation, or scrapers across large lists of target URLs with concurrency controls and retry resilience.
+          <p className="ui-view-subtitle">
+            Execute userscripts across lists of target URLs with concurrency controls and automatic tab cleanup.
           </p>
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-shrink-0">
           {!isRunning ? (
             <button
+              type="button"
               onClick={handleStartBatch}
               disabled={queue.length === 0 && !urlInput.trim()}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors shadow-sm shadow-indigo-600/30"
+              className="ui-btn-primary"
             >
-              <Play className="w-4 h-4 fill-current" />
+              <Play className="w-3.5 h-3.5 fill-current" />
               <span>{queue.length > 0 ? 'Resume / Start Batch' : 'Load & Run Batch'}</span>
             </button>
           ) : (
             <>
               <button
-                onClick={() => setIsPaused(!isPaused)}
-                className="px-3 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                type="button"
+                onClick={() => {
+                  const next = !isPausedRef.current;
+                  isPausedRef.current = next;
+                  setIsPaused(next);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-medium transition-colors shadow-xs cursor-pointer"
               >
-                <Pause className="w-4 h-4" />
+                <Pause className="w-3.5 h-3.5" />
                 <span>{isPaused ? 'Resume' : 'Pause'}</span>
               </button>
               <button
+                type="button"
                 onClick={handleStop}
-                className="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-medium transition-colors shadow-xs cursor-pointer"
               >
-                <Square className="w-4 h-4" />
+                <Square className="w-3.5 h-3.5" />
                 <span>Stop</span>
               </button>
             </>
@@ -284,11 +289,12 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
 
           {queue.length > 0 && (
             <button
+              type="button"
               onClick={handleResetQueue}
-              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+              className="ui-btn-secondary !px-2"
               title="Reset Queue"
             >
-              <RotateCcw className="w-4 h-4" />
+              <RotateCcw className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
@@ -296,21 +302,21 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
 
       {/* Progress Bar (if queue initialized) */}
       {queue.length > 0 && (
-        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
-          <div className="flex items-center justify-between text-xs font-semibold">
-            <span className="text-white flex items-center gap-2">
-              <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-indigo-500 animate-ping' : 'bg-slate-600'}`} />
+        <div className="ui-card p-4 space-y-2">
+          <div className="flex items-center justify-between text-xs font-medium">
+            <span className="text-slate-900 dark:text-slate-100 flex items-center gap-2 tabular-nums">
+              <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-indigo-500 animate-ping' : 'bg-slate-400 dark:bg-slate-500'}`} />
               Pipeline Progress: {completedCount} / {totalCount} completed ({progressPct}%)
             </span>
-            <div className="flex items-center gap-3 text-[11px] font-mono">
-              <span className="text-emerald-400 font-bold">{completedCount} success</span>
-              <span className="text-rose-400 font-bold">{failedCount} failed</span>
-              <span className="text-slate-400">{totalCount - completedCount - failedCount} remaining</span>
+            <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+              <span className="text-emerald-600 dark:text-emerald-400 font-medium">{completedCount} success</span>
+              <span className="text-rose-600 dark:text-rose-400 font-medium">{failedCount} failed</span>
+              <span className="text-slate-500 dark:text-slate-400">{totalCount - completedCount - failedCount} remaining</span>
             </div>
           </div>
-          <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+          <div className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden border border-slate-200 dark:border-slate-700">
             <div
-              className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full transition-all duration-300"
+              className="h-full bg-gradient-to-r from-indigo-500 to-emerald-500 rounded-full transition-all duration-300"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -318,16 +324,16 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
       )}
 
       {/* Configuration & Input Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Left Column: Target URLs Input */}
-        <div className="lg:col-span-2 bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+        <div className="lg:col-span-2 ui-card p-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
-              <label className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                <ListOrdered className="w-4 h-4 text-indigo-400" />
-                Target URLs (One per line)
+              <label className="ui-section-label flex items-center gap-1.5">
+                <ListOrdered className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Target URLs (One per line)</span>
               </label>
-              <label className="cursor-pointer text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1">
+              <label className="cursor-pointer text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1">
                 <Upload className="w-3.5 h-3.5" />
                 <span>Import CSV / TXT</span>
                 <input type="file" accept=".csv,.txt" onChange={handleFileUpload} className="hidden" />
@@ -339,41 +345,40 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
               onChange={(e) => setUrlInput(e.target.value)}
               disabled={isRunning}
               placeholder="https://example.com/item/1&#10;https://example.com/item/2"
-              className="w-full bg-slate-900 border border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 disabled:opacity-60"
+              className="ui-input font-mono"
             />
           </div>
 
-          <div className="mt-3 flex items-center justify-between pt-3 border-t border-slate-850">
-            <span className="text-[11px] text-slate-400">
+          <div className="mt-3 flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">
               {urlInput.split('\n').filter((l) => l.trim().length > 0).length} target URLs configured
             </span>
             <button
+              type="button"
               onClick={handleInitializeQueue}
               disabled={isRunning}
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-lg text-xs font-medium transition-colors"
+              className="ui-btn-secondary"
             >
-              Parse into Execution Queue
+              Parse into Queue
             </button>
           </div>
         </div>
 
         {/* Right Column: Execution Settings */}
-        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-4">
-          <div className="flex items-center gap-2 pb-2 border-b border-slate-850">
-            <Settings2 className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">Pipeline Settings</h2>
+        <div className="ui-card p-4 space-y-4">
+          <div className="flex items-center gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+            <Settings2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <h2 className="ui-section-label">Pipeline Settings</h2>
           </div>
 
           {/* Script Selection */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-              Script / Automation to Run
-            </label>
+            <label className="ui-label">Script to Run</label>
             <select
               value={selectedScriptId}
               onChange={(e) => setSelectedScriptId(e.target.value)}
               disabled={isRunning}
-              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+              className="ui-select w-full"
             >
               {scripts.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -385,9 +390,9 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
 
           {/* Concurrency Slider */}
           <div>
-            <div className="flex justify-between text-[11px] font-semibold text-slate-400 mb-1">
-              <span>Parallel Tabs Concurrency</span>
-              <span className="font-mono text-indigo-400">{concurrency} tabs</span>
+            <div className="flex justify-between text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <span>Parallel Tabs</span>
+              <span className="font-mono text-indigo-600 dark:text-indigo-400 tabular-nums">{concurrency} tabs</span>
             </div>
             <input
               type="range"
@@ -396,16 +401,16 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
               value={concurrency}
               onChange={(e) => setConcurrency(Number(e.target.value))}
               disabled={isRunning}
-              className="w-full accent-indigo-500 bg-slate-800 h-1.5 rounded-lg appearance-none cursor-pointer"
+              className="w-full accent-indigo-600 bg-slate-200 dark:bg-slate-800 h-1.5 rounded-lg appearance-none cursor-pointer"
             />
-            <span className="text-[10px] text-slate-400">Keep low (1-2) to avoid browser throttling.</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Keep low (1–2) to avoid browser throttling.</span>
           </div>
 
           {/* Delay Settings */}
           <div>
-            <div className="flex justify-between text-[11px] font-semibold text-slate-400 mb-1">
+            <div className="flex justify-between text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               <span>Inter-Tab Delay</span>
-              <span className="font-mono text-emerald-400">{delayMs} ms</span>
+              <span className="font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">{delayMs} ms</span>
             </div>
             <input
               type="range"
@@ -415,20 +420,20 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
               value={delayMs}
               onChange={(e) => setDelayMs(Number(e.target.value))}
               disabled={isRunning}
-              className="w-full accent-emerald-500 bg-slate-800 h-1.5 rounded-lg appearance-none cursor-pointer"
+              className="w-full accent-emerald-600 bg-slate-200 dark:bg-slate-800 h-1.5 rounded-lg appearance-none cursor-pointer"
             />
-            <span className="text-[10px] text-slate-400">Adds natural randomized jitter (0-500ms).</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Adds natural randomized jitter (0–500ms).</span>
           </div>
 
           {/* Auto Close Tabs Toggle */}
-          <div className="pt-2 border-t border-slate-850 flex items-center justify-between">
-            <span className="text-xs text-slate-300 font-medium">Auto-close tabs when done</span>
+          <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <span className="text-xs text-slate-700 dark:text-slate-300 font-medium">Auto-close tabs when done</span>
             <input
               type="checkbox"
               checked={autoCloseTabs}
               onChange={(e) => setAutoCloseTabs(e.target.checked)}
               disabled={isRunning}
-              className="w-4 h-4 accent-indigo-500 rounded bg-slate-900 border-slate-700 cursor-pointer"
+              className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
             />
           </div>
         </div>
@@ -436,72 +441,68 @@ export function BatchOrchestrator({ scripts }: BatchOrchestratorProps) {
 
       {/* Queue Execution Status Table */}
       {queue.length > 0 && (
-        <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
-          <div className="p-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900/50">
-            <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
-              <Database className="w-4 h-4 text-cyan-400" />
-              Execution Queue ({queue.length} items)
+        <div className="ui-card overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/50">
+            <h3 className="ui-section-label flex items-center gap-2">
+              <Database className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+              <span>Execution Queue ({queue.length} items)</span>
             </h3>
-            <span className="text-[11px] text-slate-400">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">
               {completedCount} Success · {failedCount} Failed
             </span>
           </div>
 
           <div className="max-h-96 overflow-y-auto">
-            <table className="w-full text-left text-xs text-slate-300">
-              <thead className="bg-slate-900/80 sticky top-0 border-b border-slate-800 font-semibold text-[11px] text-slate-400">
+            <table className="w-full text-left text-xs text-slate-800 dark:text-slate-200">
+              <thead className="bg-slate-50 dark:bg-slate-950 sticky top-0 border-b border-slate-200 dark:border-slate-800 font-semibold text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 <tr>
                   <th className="py-2.5 px-3 w-12 text-center">#</th>
                   <th className="py-2.5 px-3">Target URL</th>
                   <th className="py-2.5 px-3 w-28 text-center">Status</th>
                   <th className="py-2.5 px-3 w-24 text-center">Duration</th>
-                  <th className="py-2.5 px-3 w-32 text-center">Harvested</th>
+                  <th className="py-2.5 px-3 w-32 text-center">Result</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-850 font-mono text-[11px]">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                 {queue.map((item, idx) => (
-                  <tr key={item.id} className="hover:bg-slate-900/40 transition-colors">
-                    <td className="py-2 px-3 text-center text-slate-400">{idx + 1}</td>
-                    <td className="py-2 px-3 text-slate-200 truncate max-w-md font-sans">
+                  <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors">
+                    <td className="py-2 px-3 text-center text-slate-500 dark:text-slate-400 font-mono tabular-nums">{idx + 1}</td>
+                    <td className="py-2 px-3 text-slate-900 dark:text-slate-100 truncate max-w-md font-medium">
                       <a
                         href={item.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="hover:text-indigo-400 hover:underline flex items-center gap-1.5"
+                        className="hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline flex items-center gap-1.5"
                       >
                         <span className="truncate">{item.url}</span>
-                        <ExternalLink className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                        <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
                       </a>
                     </td>
                     <td className="py-2 px-3 text-center">
                       {item.status === 'pending' && (
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-sans text-[10px]">
-                          Pending
-                        </span>
+                        <span className="ui-badge-neutral">Pending</span>
                       )}
                       {item.status === 'running' && (
-                        <span className="px-2 py-0.5 rounded bg-indigo-950 text-indigo-400 border border-indigo-800 font-sans text-[10px] animate-pulse">
-                          Running
-                        </span>
+                        <span className="ui-badge-indigo animate-pulse">Running</span>
                       )}
                       {item.status === 'success' && (
-                        <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-sans text-[10px] flex items-center justify-center gap-1">
+                        <span className="ui-badge-emerald">
                           <CheckCircle2 className="w-3 h-3" />
-                          Done
+                          <span>Done</span>
                         </span>
                       )}
                       {item.status === 'failed' && (
-                        <span className="px-2 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-800 font-sans text-[10px] flex items-center justify-center gap-1" title={item.error}>
+                        <span className="ui-badge-rose" title={item.error}>
                           <XCircle className="w-3 h-3" />
-                          Failed
+                          <span>Failed</span>
                         </span>
                       )}
                     </td>
-                    <td className="py-2 px-3 text-center text-slate-400">
+                    <td className="py-2 px-3 text-center text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                       {item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : '—'}
                     </td>
-                    <td className="py-2 px-3 text-center text-indigo-300">
-                      {item.recordsHarvested ? `${item.recordsHarvested} items` : '—'}
+                    <td className="py-2 px-3 text-center text-indigo-600 dark:text-indigo-300 font-medium">
+                      {item.recordsHarvested !== undefined ? `${item.recordsHarvested} items` : item.status === 'success' ? 'Executed' : '—'}
                     </td>
                   </tr>
                 ))}

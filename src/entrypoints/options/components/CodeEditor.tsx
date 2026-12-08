@@ -1,6 +1,14 @@
 import React, { useEffect, useRef } from 'react';
-import { EditorState } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor } from '@codemirror/view';
+import { EditorState, Compartment } from '@codemirror/state';
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  drawSelection,
+  dropCursor,
+} from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -17,7 +25,6 @@ function autobrowCompletions(context: CompletionContext) {
   if (!word || (word.from === word.to && !context.explicit)) return null;
 
   const suggestions = [
-    // autobrow.* primitives
     { label: 'autobrow.waitFor', type: 'function', info: 'Wait for DOM selector to exist (selector, timeoutMs)' },
     { label: 'autobrow.click', type: 'function', info: 'Safely click element or selector with full event dispatch' },
     { label: 'autobrow.type', type: 'function', info: 'Type text into input with framework-safe event triggers' },
@@ -27,7 +34,6 @@ function autobrowCompletions(context: CompletionContext) {
     { label: 'autobrow.getCVProfile', type: 'function', info: 'Retrieve structured CV profile data' },
     { label: 'autobrow.toast', type: 'function', info: 'Display a floating notification pill on current page' },
 
-    // GM_* primitives
     { label: 'GM_setValue', type: 'function', info: 'Store persistent per-script value (name, value)' },
     { label: 'GM_getValue', type: 'function', info: 'Retrieve persistent value (name, defaultValue)' },
     { label: 'GM_deleteValue', type: 'function', info: 'Remove stored value' },
@@ -47,12 +53,76 @@ function autobrowCompletions(context: CompletionContext) {
   };
 }
 
+const lightEditorTheme = EditorView.theme(
+  {
+    '&': {
+      height: '100%',
+      fontSize: '13px',
+      backgroundColor: '#ffffff',
+      color: '#0f172a',
+    },
+    '.cm-content': {
+      caretColor: '#4f46e5',
+      padding: '10px 0',
+    },
+    '.cm-scroller': { overflow: 'auto' },
+    '.cm-gutters': {
+      backgroundColor: '#f8fafc',
+      borderRight: '1px solid #e2e8f0',
+      color: '#64748b',
+    },
+    '.cm-activeLine': { backgroundColor: '#f1f5f9' },
+    '.cm-activeLineGutter': { backgroundColor: '#e2e8f0', color: '#0f172a' },
+  },
+  { dark: false }
+);
+
+const darkEditorTheme = [
+  oneDark,
+  EditorView.theme(
+    {
+      '&': {
+        height: '100%',
+        fontSize: '13px',
+        backgroundColor: '#0f172a',
+        color: '#e2e8f0',
+      },
+      '.cm-content': {
+        caretColor: '#818cf8',
+        padding: '10px 0',
+      },
+      '.cm-scroller': { overflow: 'auto' },
+      '.cm-gutters': {
+        backgroundColor: '#0b0f19',
+        borderRight: '1px solid #1e293b',
+        color: '#94a3b8',
+      },
+      '.cm-activeLine': { backgroundColor: 'rgba(30, 41, 59, 0.55)' },
+      '.cm-activeLineGutter': { backgroundColor: '#1e293b', color: '#f8fafc' },
+    },
+    { dark: true }
+  ),
+];
+
+function isDocumentDark(): boolean {
+  if (typeof document === 'undefined') return true;
+  return (
+    document.documentElement.classList.contains('dark') ||
+    document.documentElement.getAttribute('data-theme') === 'dark'
+  );
+}
+
 export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const themeCompartmentRef = useRef(new Compartment());
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   useEffect(() => {
     if (!containerRef.current) return;
+
+    const themeCompartment = themeCompartmentRef.current;
 
     const startState = EditorState.create({
       doc: code,
@@ -64,20 +134,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
         drawSelection(),
         dropCursor(),
         javascript(),
-        oneDark,
+        themeCompartment.of(isDocumentDark() ? darkEditorTheme : lightEditorTheme),
         autocompletion({ override: [autobrowCompletions] }),
         keymap.of([...defaultKeymap, ...historyKeymap, ...completionKeymap]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            onChange(update.state.doc.toString());
+            onChangeRef.current(update.state.doc.toString());
           }
-        }),
-        EditorView.theme({
-          '&': { height: '100%', fontSize: '13.5px' },
-          '.cm-scroller': { overflow: 'auto' },
-          '.cm-gutters': { backgroundColor: '#0f172a', borderRight: '1px solid #1e293b', color: '#64748b' },
-          '.cm-activeLine': { backgroundColor: '#1e293b40' },
-          '.cm-activeLineGutter': { backgroundColor: '#1e293b' },
         }),
       ],
     });
@@ -89,7 +152,22 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
 
     viewRef.current = view;
 
+    const observer = new MutationObserver(() => {
+      if (viewRef.current) {
+        viewRef.current.dispatch({
+          effects: themeCompartment.reconfigure(
+            isDocumentDark() ? darkEditorTheme : lightEditorTheme
+          ),
+        });
+      }
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme'],
+    });
+
     return () => {
+      observer.disconnect();
       view.destroy();
     };
   }, []);
@@ -106,5 +184,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
     }
   }, [code]);
 
-  return <div ref={containerRef} className="w-full h-full overflow-hidden rounded-b-lg border border-slate-800 bg-[#1e1e1e]" />;
+  return (
+    <div
+      ref={containerRef}
+      className="w-full h-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs"
+    />
+  );
 };

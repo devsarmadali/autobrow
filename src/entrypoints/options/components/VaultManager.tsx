@@ -65,30 +65,31 @@ export const VaultManager: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-full bg-slate-900 text-slate-100">
+    <div className="flex flex-col h-full bg-transparent text-slate-900 dark:text-slate-100 min-w-0 max-w-5xl mx-auto">
       {/* Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+      <div className="ui-view-header">
         <div>
-          <h2 className="text-xl font-bold text-white flex items-center gap-2">
-            <KeyRound className="w-5 h-5 text-indigo-400" />
-            Encrypted Credential Vault
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Store sensitive passwords, Bearer tokens, and API keys encrypted with AES-GCM 256-bit encryption. Access them safely in scripts without hardcoding secrets.
+          <h1 className="ui-view-title">
+            <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+            <span>Encrypted Credential Vault</span>
+          </h1>
+          <p className="ui-view-subtitle">
+            Store passwords, Bearer tokens, and API keys encrypted with AES-GCM 256-bit encryption.
           </p>
         </div>
 
         {alertMsg && (
-          <span className="text-xs text-emerald-400 flex items-center gap-1 font-medium bg-emerald-950/60 border border-emerald-800/40 px-3 py-1.5 rounded-lg animate-fadeIn">
+          <span className="ui-badge-emerald py-1 px-2.5">
             <Check className="w-3.5 h-3.5" /> {alertMsg}
           </span>
         )}
       </div>
 
       {/* Add Secret Form */}
-      <div className="p-4 my-4 bg-slate-850 rounded-xl border border-slate-800 space-y-3">
-        <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-          <Plus className="w-3.5 h-3.5 text-indigo-400" /> Store New Secret
+      <div className="p-4 my-4 ui-card space-y-3 flex-shrink-0">
+        <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+          <Plus className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+          <span>Store New Secret</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -97,7 +98,7 @@ export const VaultManager: React.FC = () => {
             placeholder="Secret Key ID (e.g. workday_password)"
             value={newKey}
             onChange={(e) => setNewKey(e.target.value)}
-            className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono"
+            className="ui-input font-mono"
           />
 
           <input
@@ -105,7 +106,7 @@ export const VaultManager: React.FC = () => {
             placeholder="Friendly Label (optional)"
             value={newLabel}
             onChange={(e) => setNewLabel(e.target.value)}
-            className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+            className="ui-input"
           />
 
           <input
@@ -113,93 +114,101 @@ export const VaultManager: React.FC = () => {
             placeholder="Secret Value (API key, password)"
             value={newVal}
             onChange={(e) => setNewVal(e.target.value)}
-            className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono"
+            className="ui-input font-mono"
           />
         </div>
 
         <div className="flex justify-end">
           <button
+            type="button"
             onClick={handleAddSecret}
-            className="flex items-center gap-1.5 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors shadow-indigo-600/20"
+            className="ui-btn-primary"
           >
-            <ShieldCheck className="w-4 h-4" /> Encrypt & Save Secret
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Encrypt &amp; Save Secret</span>
           </button>
         </div>
       </div>
 
       {/* Stored Secrets List */}
-      <div className="flex-1 overflow-y-auto space-y-3 pb-4">
-        <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-          Encrypted Vault Entries ({records.length})
+      <div className="flex-1 overflow-y-auto min-h-0 space-y-3 pb-4">
+        <div className="ui-section-label">
+          Vault Entries ({records.length})
         </div>
 
         {records.length === 0 ? (
-          <div className="py-12 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-xl p-6 bg-slate-950/20">
+          <div className="py-12 text-center text-slate-500 dark:text-slate-400 text-xs border border-dashed border-slate-300 dark:border-slate-800 rounded-xl p-6 bg-white dark:bg-slate-900/40">
             No secrets stored in the vault yet. Add credentials above to protect them.
           </div>
         ) : (
-          records.map((rec) => (
-            <div
-              key={rec.key}
-              className="p-3 bg-slate-850/80 rounded-xl border border-slate-800 flex items-center justify-between gap-4 transition-colors hover:border-slate-700"
-            >
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-mono font-bold text-indigo-300">{rec.key}</span>
-                  {rec.label && rec.label !== rec.key && (
-                    <span className="text-[11px] text-slate-400 font-medium">({rec.label})</span>
-                  )}
-                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-950/80 border border-emerald-800/40 text-emerald-300">
-                    AES-GCM-256
-                  </span>
-                </div>
-
-                <div className="text-xs font-mono text-slate-400 mt-1 truncate">
-                  {revealedKeys[rec.key] ? (
-                    <span className="text-emerald-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                      {revealedKeys[rec.key]}
+          <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+            {records.map((rec) => (
+              <div
+                key={rec.key}
+                className="px-4 py-3 flex items-center justify-between gap-4 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850"
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-mono font-semibold text-indigo-600 dark:text-indigo-300">{rec.key}</span>
+                    {rec.label && rec.label !== rec.key && (
+                      <span className="text-xs text-slate-500 dark:text-slate-400">({rec.label})</span>
+                    )}
+                    <span className="ui-badge-emerald font-mono">
+                      AES-GCM-256
                     </span>
-                  ) : (
-                    <span>••••••••••••••••••••••••••••••••</span>
-                  )}
+                  </div>
+
+                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-1 truncate">
+                    {revealedKeys[rec.key] ? (
+                      <span className="text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/30 font-medium">
+                        {revealedKeys[rec.key]}
+                      </span>
+                    ) : (
+                      <span>••••••••••••••••••••••••••••••••</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleReveal(rec.key)}
+                    title={revealedKeys[rec.key] ? 'Hide Secret' : 'Reveal Secret'}
+                    className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                  >
+                    {revealedKeys[rec.key] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(rec.key)}
+                    title="Copy Decrypted Secret to Clipboard"
+                    className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(rec.key)}
+                    title="Delete Secret"
+                    className="p-1.5 text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 rounded-md transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
-
-              <div className="flex items-center gap-1.5 flex-shrink-0">
-                <button
-                  onClick={() => handleToggleReveal(rec.key)}
-                  title={revealedKeys[rec.key] ? 'Hide Secret' : 'Reveal Secret'}
-                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
-                >
-                  {revealedKeys[rec.key] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-
-                <button
-                  onClick={() => handleCopy(rec.key)}
-                  title="Copy Decrypted Secret to Clipboard"
-                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
-                >
-                  <Copy className="w-4 h-4" />
-                </button>
-
-                <button
-                  onClick={() => handleDelete(rec.key)}
-                  title="Delete Secret"
-                  className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg transition-colors"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))
+            ))}
+          </div>
         )}
 
         {/* Script Usage Guide Callout */}
-        <div className="p-4 bg-slate-950 rounded-xl border border-slate-800 space-y-2 mt-4">
-          <div className="text-xs font-bold text-indigo-400 flex items-center gap-1.5 uppercase tracking-wider">
-            <Code className="w-4 h-4" /> How to Access Vault in Userscripts:
+        <div className="p-4 ui-card space-y-2 mt-4">
+          <div className="ui-section-label !text-indigo-600 dark:!text-indigo-400 flex items-center gap-1.5">
+            <Code className="w-3.5 h-3.5" />
+            <span>How to Access Vault in Userscripts</span>
           </div>
-          <pre className="p-3 bg-slate-900 rounded font-mono text-xs text-emerald-300 overflow-x-auto border border-slate-800">
+          <pre className="p-3.5 bg-slate-950 rounded-lg font-mono text-xs text-emerald-300 overflow-x-auto border border-slate-800">
 {`// Retrieve decrypted secret safely without exposing it in code:
 const secretToken = await autobrow.vault.get('my_api_key');
 

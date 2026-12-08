@@ -5,6 +5,7 @@
  */
 
 import { storage } from '../storage';
+import { createTab, removeTab, runSafeScriptInTab, storageLocalSet } from '../webext';
 
 export interface ScriptSchedule {
   id: string;
@@ -74,9 +75,7 @@ export class ScheduleEngine {
 
     this.memorySchedules = [...list];
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ [this.STORAGE_KEY]: list });
-    }
+    await storageLocalSet({ [this.STORAGE_KEY]: list });
 
     // Configure alarm in chrome.alarms API
     if (typeof chrome !== 'undefined' && chrome.alarms) {
@@ -112,9 +111,7 @@ export class ScheduleEngine {
 
     this.memorySchedules = [...filtered];
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ [this.STORAGE_KEY]: filtered });
-    }
+    await storageLocalSet({ [this.STORAGE_KEY]: filtered });
 
     if (typeof chrome !== 'undefined' && chrome.alarms) {
       chrome.alarms.clear(`autobrow_alarm_${id}`);
@@ -140,29 +137,19 @@ export class ScheduleEngine {
     let executionError: string | undefined;
 
     try {
-      if (typeof chrome !== 'undefined' && chrome.tabs?.create && schedule.targetUrl) {
+      if (typeof chrome !== 'undefined' && typeof chrome.tabs?.create === 'function' && schedule.targetUrl) {
         // 1. Open background tab
-        const tab = await chrome.tabs.create({ url: schedule.targetUrl, active: false });
-        const tabId = tab.id;
+        const tab = await createTab({ url: schedule.targetUrl, active: false });
+        const tabId = tab?.id;
 
         if (tabId) {
           // 2. Wait for page load
           await new Promise((resolve) => setTimeout(resolve, 2500));
 
-          // 3. Inject script
-          if (chrome.scripting?.executeScript) {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              func: (code: string, scriptTitle: string) => {
-                try {
-                  console.log(`[Autobrow Scheduled Runner] Running "${scriptTitle}" on ${window.location.href}`);
-                  new Function(code)();
-                } catch (e: any) {
-                  console.error('[Autobrow Scheduled Runner Error]', e);
-                }
-              },
-              args: [script.code, script.name],
-            });
+          // 3. Dispatch script cleanly via safe native execution (zero eval/new Function)
+          const execRes = await runSafeScriptInTab(tabId, script);
+          if (!execRes.success) {
+            executionError = execRes.error;
           }
 
           // 4. Execution grace period
@@ -171,11 +158,11 @@ export class ScheduleEngine {
           // 5. Auto close tab if requested
           if (schedule.autoClose) {
             try {
-              await chrome.tabs.remove(tabId);
+              await removeTab(tabId);
             } catch {}
           }
 
-          executionSuccess = true;
+          executionSuccess = execRes.success;
         }
       } else {
         // Fallback simulation for test environment

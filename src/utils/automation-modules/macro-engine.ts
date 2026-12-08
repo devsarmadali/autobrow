@@ -1,16 +1,55 @@
+/**
+ * Autobrow Enterprise Macro & Workflow Automation Engine
+ * Supports native browser actions: Left/Right/Double click, Hover/Mousemove,
+ * Scrolling, Form Field Snapshots, Resilient Multi-Strategy Element Fingerprinting
+ * (by ID, class, text, aria-label, computed color, and relative coordinates).
+ */
+
 export type MacroActionType =
   | 'click'
+  | 'hover'
   | 'type'
+  | 'keypress'
   | 'wait'
   | 'sleep'
-  | 'autofillCV'
   | 'scroll'
+  | 'snapshotFields'
   | 'extract'
   | 'download'
   | 'select'
+  | 'autofillCV'
   | 'dismissOverlays'
   | 'infiniteScroll'
   | 'toast';
+
+export interface ElementFingerprint {
+  tagName: string;
+  id?: string;
+  name?: string;
+  className?: string;
+  classList?: string[];
+  textContent?: string;
+  ariaLabel?: string;
+  placeholder?: string;
+  role?: string;
+  type?: string;
+  value?: string;
+  color?: string; // e.g. "rgb(79, 70, 229)"
+  backgroundColor?: string;
+  bounding?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    relX: number; // percentage of viewport (0.0 to 1.0)
+    relY: number; // percentage of viewport (0.0 to 1.0)
+  };
+  xpath?: string;
+  href?: string;
+  alt?: string;
+  title?: string;
+  testId?: string;
+}
 
 export interface MacroStep {
   id: string;
@@ -20,7 +59,28 @@ export interface MacroStep {
   value?: string;
   timeoutMs?: number;
   delayMs?: number;
-  options?: Record<string, any>;
+  fingerprint?: ElementFingerprint;
+  options?: {
+    clickType?: 'left' | 'right' | 'double';
+    clearFirst?: boolean;
+    coords?: { x: number; y: number; relX?: number; relY?: number };
+    scrollType?: 'element' | 'window' | 'bottom' | 'top' | 'delta';
+    scrollY?: number;
+    scrollX?: number;
+    attribute?: string;
+    variableName?: string;
+    code?: string;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+    filename?: string;
+    maxScrolls?: number;
+    fields?: Record<string, string>;
+    exactText?: boolean;
+    waitForVisible?: boolean;
+    humanize?: boolean;
+  };
 }
 
 export interface MacroWorkflow {
@@ -36,7 +96,9 @@ export interface MacroWorkflow {
 
 export class MacroEngine {
   /**
-   * Converts a visual MacroWorkflow into a standalone, clean JavaScript userscript.
+   * Converts a visual MacroWorkflow into a standalone, enterprise-grade JavaScript userscript.
+   * Embeds resilient smart-fingerprint resolution, native click/hover dispatchers,
+   * form snapshots, and clean logging.
    */
   static convertToUserScript(macro: MacroWorkflow): string {
     const lines: string[] = [
@@ -56,8 +118,75 @@ export class MacroEngine {
       '',
       '(async function() {',
       "  'use strict';",
-      `  GM_log('[Autobrow Macro] Starting workflow "${macro.name.replace(/['"\\]/g, '')}"...');`,
+      "  const log = typeof GM_log === 'function' ? GM_log : console.log.bind(console, '[Autobrow Macro]');",
+      `  log('[Autobrow Macro] Starting workflow "${macro.name.replace(/['"\\]/g, '')}"...');`,
       '  const extractedData = {};',
+      '',
+      '  // Smart Multi-Strategy Element Resolver (ID -> TestID -> Selector -> Text -> Aria -> Color -> Coords -> XPath)',
+      '  const resolveElement = function(selector, fp) {',
+      '    if (selector) {',
+      '      try {',
+      '        const el = document.querySelector(selector);',
+      '        if (el) return el;',
+      '      } catch (e) {',
+      '        try {',
+      '          const cleaned = selector.replace(/\\.[*:][^ >+~]+/g, \'\').replace(/:focused/g, \'\').trim();',
+      '          if (cleaned) {',
+      '            const el = document.querySelector(cleaned);',
+      '            if (el) return el;',
+      '          }',
+      '        } catch {}',
+      '      }',
+      '    }',
+      '    if (!fp) return null;',
+      '    if (fp.testId) {',
+      '      const el = document.querySelector(`[data-testid="${fp.testId}"], [data-qa="${fp.testId}"], [data-cy="${fp.testId}"]`);',
+      '      if (el) return el;',
+      '    }',
+      '    if (fp.id) {',
+      '      const el = document.getElementById(fp.id);',
+      '      if (el) return el;',
+      '    }',
+      '    if (fp.name && fp.tagName) {',
+      '      const el = document.querySelector(`${fp.tagName}[name="${fp.name}"]`);',
+      '      if (el) return el;',
+      '    }',
+      '    if (fp.textContent && fp.textContent.trim()) {',
+      '      const text = fp.textContent.trim().toLowerCase();',
+      '      const candidates = Array.from(document.querySelectorAll(fp.tagName || "button, a, span, div, label"));',
+      '      const match = candidates.find(c => (c.textContent || "").trim().toLowerCase().includes(text));',
+      '      if (match) return match;',
+      '    }',
+      '    if (fp.ariaLabel) {',
+      '      const el = document.querySelector(`[aria-label="${fp.ariaLabel}"], [title="${fp.ariaLabel}"]`);',
+      '      if (el) return el;',
+      '    }',
+      '    if (fp.placeholder) {',
+      '      const el = document.querySelector(`[placeholder="${fp.placeholder}"]`);',
+      '      if (el) return el;',
+      '    }',
+      '    if (fp.color || fp.backgroundColor) {',
+      '      const candidates = Array.from(document.querySelectorAll(fp.tagName || "*"));',
+      '      const styleMatch = candidates.find(c => {',
+      '        const cs = window.getComputedStyle(c);',
+      '        return (fp.color && cs.color === fp.color) || (fp.backgroundColor && cs.backgroundColor === fp.backgroundColor);',
+      '      });',
+      '      if (styleMatch) return styleMatch;',
+      '    }',
+      '    if (fp.bounding && fp.bounding.relX != null && fp.bounding.relY != null) {',
+      '      const targetX = fp.bounding.relX * window.innerWidth;',
+      '      const targetY = fp.bounding.relY * window.innerHeight;',
+      '      const atPoint = document.elementFromPoint(targetX, targetY);',
+      '      if (atPoint) return atPoint;',
+      '    }',
+      '    if (fp.xpath) {',
+      '      try {',
+      '        const xRes = document.evaluate(fp.xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);',
+      '        if (xRes.singleNodeValue instanceof Element) return xRes.singleNodeValue;',
+      '      } catch {}',
+      '    }',
+      '    return null;',
+      '  };',
       '',
     ];
 
@@ -65,26 +194,90 @@ export class MacroEngine {
       const step = macro.steps[i];
       const stepNum = i + 1;
       const cleanLabel = (step.label || step.type).replace(/['"\\]/g, '');
+      const fpJson = step.fingerprint ? JSON.stringify(step.fingerprint) : 'null';
 
       lines.push(`  // Step ${stepNum}: ${cleanLabel}`);
 
       switch (step.type) {
         case 'wait':
-          lines.push(`  await autobrow.waitFor(${JSON.stringify(step.selector || 'body')}, ${step.timeoutMs || 10000});`);
+          if (step.fingerprint) {
+            lines.push(`  await autobrow.waitForElement(() => resolveElement(${JSON.stringify(step.selector || '')}, ${fpJson}), ${step.timeoutMs || 10000});`);
+          } else {
+            lines.push(`  await autobrow.waitFor(${JSON.stringify(step.selector || 'body')}, ${step.timeoutMs || 10000});`);
+          }
           break;
 
-        case 'click':
-          lines.push(`  await autobrow.waitFor(${JSON.stringify(step.selector || '')});`);
-          lines.push(`  await autobrow.click(${JSON.stringify(step.selector || '')});`);
+        case 'click': {
+          const clickType = step.options?.clickType || 'left';
+          if (step.fingerprint || clickType !== 'left') {
+            lines.push(`  const el_${stepNum} = resolveElement(${JSON.stringify(step.selector || '')}, ${fpJson}) || await autobrow.waitFor(${JSON.stringify(step.selector || '')});`);
+            lines.push(`  if (el_${stepNum}) {`);
+            if (clickType === 'right') {
+              lines.push(`    await autobrow.rightClick(el_${stepNum});`);
+            } else if (clickType === 'double') {
+              lines.push(`    await autobrow.doubleClick(el_${stepNum});`);
+            } else {
+              lines.push(`    await autobrow.click(el_${stepNum});`);
+            }
+            lines.push('  }');
+          } else {
+            lines.push(`  await autobrow.waitFor(${JSON.stringify(step.selector || '')});`);
+            lines.push(`  await autobrow.click(${JSON.stringify(step.selector || '')});`);
+          }
           break;
+        }
 
-        case 'type':
-          lines.push(`  await autobrow.waitFor(${JSON.stringify(step.selector || '')});`);
-          lines.push(`  await autobrow.type(${JSON.stringify(step.selector || '')}, ${JSON.stringify(step.value || '')});`);
+        case 'hover': {
+          lines.push(`  const hoverEl_${stepNum} = resolveElement(${JSON.stringify(step.selector || '')}, ${fpJson}) || await autobrow.waitFor(${JSON.stringify(step.selector || '')});`);
+          lines.push(`  if (hoverEl_${stepNum}) {`);
+          lines.push(`    await autobrow.hover(hoverEl_${stepNum}, ${JSON.stringify(step.options?.coords || {})});`);
+          lines.push('  }');
           break;
+        }
+
+        case 'type': {
+          const clearFirst = step.options?.clearFirst !== false;
+          if (step.fingerprint) {
+            lines.push(`  const inputEl_${stepNum} = resolveElement(${JSON.stringify(step.selector || '')}, ${fpJson}) || await autobrow.waitFor(${JSON.stringify(step.selector || '')});`);
+            lines.push(`  if (inputEl_${stepNum}) {`);
+            lines.push(`    await autobrow.type(inputEl_${stepNum}, ${JSON.stringify(step.value || '')}, { clear: ${clearFirst} });`);
+            lines.push('  }');
+          } else {
+            lines.push(`  await autobrow.waitFor(${JSON.stringify(step.selector || '')});`);
+            lines.push(`  await autobrow.type(${JSON.stringify(step.selector || '')}, ${JSON.stringify(step.value || '')});`);
+          }
+          break;
+        }
+
+        case 'snapshotFields': {
+          const fieldsJson = JSON.stringify(step.options?.fields || {});
+          lines.push(`  // Fill captured form snapshot fields`);
+          lines.push(`  await autobrow.fillFormFields(${fieldsJson});`);
+          break;
+        }
+
+        case 'keypress': {
+          const key = step.value || 'Enter';
+          const ctrlKey = !!step.options?.ctrlKey;
+          const shiftKey = !!step.options?.shiftKey;
+          const altKey = !!step.options?.altKey;
+          const metaKey = !!step.options?.metaKey;
+          const sel = step.selector || 'body';
+          lines.push(`  const el_${stepNum} = resolveElement(${JSON.stringify(sel)}, ${fpJson}) || document.querySelector(${JSON.stringify(sel)}) || document.body;`);
+          lines.push(`  if (el_${stepNum}) {`);
+          lines.push(`    el_${stepNum}.focus();`);
+          lines.push(`    const ev_${stepNum} = { key: ${JSON.stringify(key)}, code: ${JSON.stringify(step.options?.code || key)}, bubbles: true, cancelable: true, ctrlKey: ${ctrlKey}, shiftKey: ${shiftKey}, altKey: ${altKey}, metaKey: ${metaKey} };`);
+          lines.push(`    el_${stepNum}.dispatchEvent(new KeyboardEvent('keydown', ev_${stepNum}));`);
+          lines.push(`    el_${stepNum}.dispatchEvent(new KeyboardEvent('keyup', ev_${stepNum}));`);
+          lines.push(`  }`);
+          break;
+        }
 
         case 'select':
-          lines.push(`  autobrow.select(${JSON.stringify(step.selector || '')}, ${JSON.stringify(step.value || '')});`);
+          lines.push(`  const selEl_${stepNum} = resolveElement(${JSON.stringify(step.selector || '')}, ${fpJson}) || document.querySelector(${JSON.stringify(step.selector || '')});`);
+          lines.push(`  if (selEl_${stepNum}) {`);
+          lines.push(`    autobrow.select(selEl_${stepNum}, ${JSON.stringify(step.value || '')});`);
+          lines.push('  }');
           break;
 
         case 'autofillCV':
@@ -95,17 +288,39 @@ export class MacroEngine {
           lines.push(`  await autobrow.sleep(${step.delayMs || 1000});`);
           break;
 
-        case 'scroll':
-          if (step.selector) {
-            lines.push(`  document.querySelector(${JSON.stringify(step.selector)})?.scrollIntoView({ behavior: 'smooth' });`);
+        case 'scroll': {
+          const scrollType = step.options?.scrollType || (step.selector ? 'element' : 'window');
+          if (scrollType === 'element' && step.selector) {
+            lines.push(`  const scrollTarget_${stepNum} = resolveElement(${JSON.stringify(step.selector)}, ${fpJson}) || document.querySelector(${JSON.stringify(step.selector)});`);
+            lines.push(`  scrollTarget_${stepNum}?.scrollIntoView({ behavior: 'smooth', block: 'center' });`);
+          } else if (scrollType === 'bottom') {
+            lines.push("  window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });");
+          } else if (scrollType === 'top') {
+            lines.push("  window.scrollTo({ top: 0, behavior: 'smooth' });");
+          } else if (step.options?.scrollY != null) {
+            lines.push(`  window.scrollTo({ top: ${step.options.scrollY}, behavior: 'smooth' });`);
           } else {
             lines.push("  window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });");
           }
           break;
+        }
 
-        case 'extract':
-          lines.push(`  extractedData[${JSON.stringify(step.value || 'item_' + stepNum)}] = document.querySelector(${JSON.stringify(step.selector || '')})?.textContent?.trim() || '';`);
+        case 'extract': {
+          const varName = step.options?.variableName || step.value || `extracted_${stepNum}`;
+          const attr = step.options?.attribute || 'text';
+          lines.push(`  const extEl_${stepNum} = resolveElement(${JSON.stringify(step.selector || '')}, ${fpJson}) || document.querySelector(${JSON.stringify(step.selector || '')});`);
+          lines.push(`  if (extEl_${stepNum}) {`);
+          if (attr === 'text') {
+            lines.push(`    extractedData[${JSON.stringify(varName)}] = extEl_${stepNum}.textContent?.trim() || '';`);
+          } else if (attr === 'value') {
+            lines.push(`    extractedData[${JSON.stringify(varName)}] = extEl_${stepNum}.value || '';`);
+          } else {
+            lines.push(`    extractedData[${JSON.stringify(varName)}] = extEl_${stepNum}.getAttribute(${JSON.stringify(attr)}) || '';`);
+          }
+          lines.push(`    log('[Autobrow Macro] Extracted "${varName}":', extractedData[${JSON.stringify(varName)}]);`);
+          lines.push('  }');
           break;
+        }
 
         case 'download':
           lines.push(`  await autobrow.download(${JSON.stringify(step.value || '')}, ${JSON.stringify(step.options?.filename || '')});`);
@@ -132,9 +347,427 @@ export class MacroEngine {
     }
 
     lines.push(`  autobrow.toast('Workflow "${macro.name.replace(/['"\\]/g, '')}" completed! 🚀');`);
-    lines.push("  GM_log('[Autobrow Macro] Workflow completed successfully.');");
+    lines.push("  log('[Autobrow Macro] Workflow completed successfully.');");
     lines.push('})();');
 
     return lines.join('\n');
+  }
+
+  /**
+   * Resolves a DOM Element using our multi-strategy fingerprint matching algorithm.
+   */
+  static findElementByFingerprint(selector?: string, fp?: ElementFingerprint): Element | null {
+    if (typeof document === 'undefined') return null;
+
+    // 1. Direct CSS selector
+    if (selector) {
+      try {
+        const el = document.querySelector(selector);
+        if (el) return el;
+      } catch {
+        try {
+          const cleaned = selector.replace(/\.[*:][^ >+~]+/g, '').replace(/:focused/g, '').trim();
+          if (cleaned) {
+            const el = document.querySelector(cleaned);
+            if (el) return el;
+          }
+        } catch {}
+      }
+    }
+
+    if (!fp) return null;
+
+    // 2. data-testid / data-qa / data-cy
+    if (fp.testId) {
+      const el = document.querySelector(`[data-testid="${fp.testId}"], [data-qa="${fp.testId}"], [data-cy="${fp.testId}"]`);
+      if (el) return el;
+    }
+
+    // 3. ID
+    if (fp.id) {
+      const el = document.getElementById(fp.id);
+      if (el) return el;
+    }
+
+    // 4. Name + Tag
+    if (fp.name && fp.tagName) {
+      const el = document.querySelector(`${fp.tagName}[name="${fp.name}"]`);
+      if (el) return el;
+    }
+
+    // 5. Text content substring
+    if (fp.textContent && fp.textContent.trim()) {
+      const text = fp.textContent.trim().toLowerCase();
+      const candidates = Array.from(document.querySelectorAll(fp.tagName || 'button, a, span, div, label, p, h1, h2, h3'));
+      const match = candidates.find((c) => (c.textContent || '').trim().toLowerCase().includes(text));
+      if (match) return match;
+    }
+
+    // 6. Aria Label or Title
+    if (fp.ariaLabel) {
+      const el = document.querySelector(`[aria-label="${fp.ariaLabel}"], [title="${fp.ariaLabel}"]`);
+      if (el) return el;
+    }
+
+    // 7. Placeholder
+    if (fp.placeholder) {
+      const el = document.querySelector(`[placeholder="${fp.placeholder}"]`);
+      if (el) return el;
+    }
+
+    // 8. Visual Computed Colors
+    if (fp.color || fp.backgroundColor) {
+      const candidates = Array.from(document.querySelectorAll(fp.tagName || '*'));
+      const styleMatch = candidates.find((c) => {
+        const cs = window.getComputedStyle(c);
+        return (fp.color && cs.color === fp.color) || (fp.backgroundColor && cs.backgroundColor === fp.backgroundColor);
+      });
+      if (styleMatch) return styleMatch;
+    }
+
+    // 9. Relative screen coordinates
+    if (fp.bounding && fp.bounding.relX != null && fp.bounding.relY != null && typeof window !== 'undefined') {
+      const targetX = fp.bounding.relX * window.innerWidth;
+      const targetY = fp.bounding.relY * window.innerHeight;
+      const atPoint = document.elementFromPoint(targetX, targetY);
+      if (atPoint) return atPoint;
+    }
+
+    // 10. XPath
+    if (fp.xpath) {
+      try {
+        const xRes = document.evaluate(fp.xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+        if (xRes.singleNodeValue instanceof Element) return xRes.singleNodeValue;
+      } catch {}
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolves an element for a MacroStep using direct selector or multi-strategy
+   * ElementFingerprint, optionally polling up to timeoutMs for dynamic DOM renders.
+   */
+  static async resolveStepElement(
+    step: MacroStep,
+    autobrow?: any,
+    defaultTimeoutMs: number = 2500
+  ): Promise<Element | null> {
+    const tryFind = (): Element | null => {
+      if (step.selector || step.fingerprint) {
+        const byFp = this.findElementByFingerprint(step.selector, step.fingerprint);
+        if (byFp) return byFp;
+      }
+      if (step.selector && autobrow?.safeQuery) {
+        return autobrow.safeQuery(step.selector);
+      }
+      return null;
+    };
+
+    const immediate = tryFind();
+    if (immediate) return immediate;
+
+    const timeout = step.timeoutMs !== undefined ? step.timeoutMs : defaultTimeoutMs;
+    if (timeout <= 0) return null;
+
+    if (autobrow?.waitForElement) {
+      return autobrow.waitForElement(tryFind, timeout);
+    }
+
+    return new Promise((resolve) => {
+      const startTime = Date.now();
+      const interval = setInterval(() => {
+        const el = tryFind();
+        if (el) {
+          clearInterval(interval);
+          resolve(el);
+        } else if (Date.now() - startTime >= timeout) {
+          clearInterval(interval);
+          resolve(null);
+        }
+      }, 100);
+    });
+  }
+
+  /**
+   * Executes a single MacroStep on the live DOM using the provided autobrow runtime helper.
+   */
+  static async executeStep(
+    step: MacroStep,
+    autobrow: any
+  ): Promise<{ success: boolean; message: string; data?: any; extractedValue?: string }> {
+    try {
+      if (!step) return { success: false, message: 'Invalid step definition' };
+
+      switch (step.type) {
+        case 'click': {
+          const el = await this.resolveStepElement(step, autobrow, 2500);
+          if (!el) return { success: false, message: `Element "${step.selector || 'target'}" not found.` };
+          const clickType = step.options?.clickType || 'left';
+          if (clickType === 'right') {
+            await autobrow.rightClick(el);
+          } else if (clickType === 'double') {
+            await autobrow.doubleClick(el);
+          } else if (step.options?.humanize && autobrow.humanClick) {
+            await autobrow.humanClick(el);
+          } else {
+            await autobrow.click(el);
+          }
+          return { success: true, message: `Successfully ${clickType}-clicked "${step.selector || el.tagName.toLowerCase()}".` };
+        }
+
+        case 'hover': {
+          const el = await this.resolveStepElement(step, autobrow, 2500);
+          if (!el) return { success: false, message: `Element "${step.selector || 'target'}" not found.` };
+          await autobrow.hover(el, { coords: step.options?.coords, delay: 150 });
+          return { success: true, message: `Hovered over "${step.selector || el.tagName.toLowerCase()}".` };
+        }
+
+        case 'type': {
+          const el = await this.resolveStepElement(step, autobrow, 2500);
+          if (!el) return { success: false, message: `Element "${step.selector || 'target'}" not found.` };
+          const text = step.value || '';
+          const clear = step.options?.clearFirst !== false;
+          if (step.options?.humanize && autobrow.humanType) {
+            await autobrow.humanType(el, text);
+          } else {
+            await autobrow.type(el, text, { clear });
+          }
+          return { success: true, message: `Typed "${text.slice(0, 20)}" into "${step.selector || el.tagName.toLowerCase()}".` };
+        }
+
+        case 'snapshotFields': {
+          const fields = step.options?.fields || (step.options as any)?.fieldSnapshot || {};
+          const filled = autobrow.fillFormFields(fields);
+          return { success: true, message: `Filled ${filled} form fields from snapshot.` };
+        }
+
+        case 'keypress': {
+          const el = (step.selector || step.fingerprint)
+            ? await this.resolveStepElement(step, autobrow, 1500)
+            : null;
+          const target = (el as HTMLElement) || (typeof document !== 'undefined' ? (document.activeElement as HTMLElement) || document.body : null);
+          if (!target) return { success: false, message: 'No target element available for keypress.' };
+          if (typeof target.focus === 'function') target.focus();
+          const key = step.value || 'Enter';
+          const evInit: KeyboardEventInit = {
+            key,
+            code: step.options?.code || key,
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: !!step.options?.ctrlKey,
+            shiftKey: !!step.options?.shiftKey,
+            altKey: !!step.options?.altKey,
+            metaKey: !!step.options?.metaKey,
+          };
+          target.dispatchEvent(new KeyboardEvent('keydown', evInit));
+          target.dispatchEvent(new KeyboardEvent('keyup', evInit));
+          return { success: true, message: `Pressed ${key}.` };
+        }
+
+        case 'wait': {
+          if ((step.selector && step.selector !== 'window') || step.fingerprint) {
+            const el = await this.resolveStepElement(step, autobrow, step.timeoutMs || 10000);
+            if (!el) {
+              return { success: false, message: `Timed out waiting for "${step.selector || 'element'}".` };
+            }
+            return { success: true, message: `Element "${step.selector || 'element'}" appeared.` };
+          }
+          const ms = step.timeoutMs || Number(step.value) || 2000;
+          await autobrow.sleep(ms);
+          return { success: true, message: `Waited ${ms}ms.` };
+        }
+
+        case 'sleep': {
+          const ms = step.delayMs || Number(step.value) || 1000;
+          await autobrow.sleep(ms);
+          return { success: true, message: `Paused ${ms}ms.` };
+        }
+
+        case 'scroll': {
+          const scrollType = step.options?.scrollType;
+          if (scrollType === 'bottom') {
+            if (typeof window !== 'undefined') {
+              window.scrollTo?.({ top: document.body?.scrollHeight || 0, behavior: 'smooth' });
+            }
+          } else if (scrollType === 'top') {
+            if (typeof window !== 'undefined') {
+              window.scrollTo?.({ top: 0, behavior: 'smooth' });
+            }
+          } else if (step.selector && step.selector !== 'window') {
+            const el = await this.resolveStepElement(step, autobrow, 2000);
+            if (!el) return { success: false, message: `Scroll target "${step.selector}" not found.` };
+            if (step.options?.scrollY != null && el instanceof HTMLElement && el.scrollHeight > el.clientHeight) {
+              el.scrollTop = step.options.scrollY;
+              if (step.options.scrollX != null) el.scrollLeft = step.options.scrollX;
+            } else {
+              (el as any).scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+            }
+          } else if (step.options?.scrollY != null) {
+            if (typeof window !== 'undefined') {
+              window.scrollTo?.({ left: step.options.scrollX || 0, top: step.options.scrollY, behavior: 'smooth' });
+            }
+          } else if (typeof window !== 'undefined') {
+            window.scrollBy?.({ top: Number(step.value) || 500, behavior: 'smooth' });
+          }
+          return { success: true, message: 'Scrolled.' };
+        }
+
+        case 'select': {
+          const el = await this.resolveStepElement(step, autobrow, 2500);
+          if (!el) return { success: false, message: `Dropdown "${step.selector || 'select'}" not found.` };
+          const ok = autobrow.select(el, step.value || '');
+          return ok
+            ? { success: true, message: `Selected option "${step.value}".` }
+            : { success: false, message: `Option "${step.value}" not found in "${step.selector}".` };
+        }
+
+        case 'extract': {
+          const el = await this.resolveStepElement(step, autobrow, 2500);
+          if (!el) return { success: false, message: `Element "${step.selector || 'target'}" not found.` };
+          const attr = step.options?.attribute || 'text';
+          let extracted = '';
+          if (attr === 'text') {
+            extracted = el.textContent?.trim() || '';
+          } else if (attr === 'value') {
+            extracted = (el as HTMLInputElement).value ?? '';
+          } else {
+            extracted = el.getAttribute(attr) ?? ((el as any)[attr] != null ? String((el as any)[attr]) : '');
+          }
+          return {
+            success: true,
+            message: `Extracted "${attr}": "${extracted}"`,
+            data: extracted,
+            extractedValue: extracted,
+          };
+        }
+
+        case 'autofillCV': {
+          if (typeof autobrow.smartFillCV === 'function') {
+            const report = await autobrow.smartFillCV();
+            return report?.filledCount > 0
+              ? { success: true, message: `Autofilled ${report.filledCount} CV fields.`, data: report }
+              : { success: false, message: 'No matching CV fields or profile configured.' };
+          }
+          return { success: false, message: 'smartFillCV helper unavailable.' };
+        }
+
+        case 'dismissOverlays': {
+          const res = autobrow.dismissOverlays?.();
+          return { success: true, message: 'Dismissed overlays and cookie banners.', data: res };
+        }
+
+        case 'toast': {
+          if (typeof document !== 'undefined' && document.body) {
+            autobrow.toast?.(step.value || step.label || 'Step completed', 3000);
+          }
+          return { success: true, message: `Toast: ${step.value || step.label || 'Step completed'}` };
+        }
+
+        case 'download': {
+          const url = step.value?.startsWith('http') || step.value?.startsWith('blob:') || step.value?.startsWith('data:')
+            ? step.value
+            : '';
+          if (url && typeof autobrow.download === 'function') {
+            const res = await autobrow.download(url, step.options?.filename);
+            return { success: res?.success !== false, message: res?.error || 'Download triggered.', data: res };
+          }
+          if (step.selector || step.fingerprint) {
+            const el = await this.resolveStepElement(step, autobrow, 2500);
+            if (!el) return { success: false, message: `Download element "${step.selector}" not found.` };
+            const href = (el as HTMLAnchorElement).href || (el as HTMLImageElement).src;
+            if (href && typeof autobrow.download === 'function') {
+              const res = await autobrow.download(href, step.options?.filename);
+              return { success: res?.success !== false, message: res?.error || 'Download triggered.', data: res };
+            }
+            await autobrow.click(el);
+            return { success: true, message: `Clicked download target "${step.selector}".` };
+          }
+          return { success: false, message: 'No download URL or element selector provided.' };
+        }
+
+        case 'infiniteScroll': {
+          if (typeof autobrow.infiniteScroll === 'function') {
+            const res = await autobrow.infiniteScroll({
+              maxScrolls: step.options?.maxScrolls || Number(step.value) || 5,
+              scrollDelayMs: step.delayMs || 800,
+            });
+            return { success: true, message: `Infinite scrolled (${res?.totalScrolls ?? 0} passes).`, data: res };
+          }
+          return { success: false, message: 'infiniteScroll helper unavailable.' };
+        }
+
+        default:
+          return { success: false, message: `Unsupported macro step type: ${(step as any).type}` };
+      }
+    } catch (err: any) {
+      return { success: false, message: err?.message || String(err) };
+    }
+  }
+
+  /**
+   * Executes a complete MacroWorkflow sequentially against the live DOM.
+   */
+  static async executeWorkflow(
+    workflow: MacroWorkflow,
+    autobrow: any,
+    onProgress?: (index: number, step: MacroStep) => void
+  ): Promise<{
+    success: boolean;
+    executedSteps: number;
+    totalSteps: number;
+    message: string;
+    extractedData: Record<string, string>;
+  }> {
+    if (!workflow?.steps || !Array.isArray(workflow.steps) || workflow.steps.length === 0) {
+      return {
+        success: false,
+        executedSteps: 0,
+        totalSteps: 0,
+        message: 'Workflow contains no steps',
+        extractedData: {},
+      };
+    }
+
+    const extractedData: Record<string, string> = {};
+    let executed = 0;
+
+    for (let i = 0; i < workflow.steps.length; i++) {
+      const step = workflow.steps[i];
+      onProgress?.(i, step);
+
+      const res = await this.executeStep(step, autobrow);
+      if (!res.success) {
+        return {
+          success: false,
+          executedSteps: executed,
+          totalSteps: workflow.steps.length,
+          message: `Step ${i + 1} ("${step.label || step.type}") failed: ${res.message}`,
+          extractedData,
+        };
+      }
+
+      if (res.extractedValue !== undefined) {
+        const key = step.options?.variableName || step.value || `extracted_${i + 1}`;
+        extractedData[key] = res.extractedValue;
+      }
+
+      executed++;
+      if (step.delayMs && step.delayMs > 0 && step.type !== 'sleep') {
+        await autobrow.sleep(step.delayMs);
+      }
+    }
+
+    if (typeof document !== 'undefined' && document.body) {
+      autobrow.toast?.(`Workflow "${workflow.name}" completed! 🚀`, 3500);
+    }
+
+    return {
+      success: true,
+      executedSteps: executed,
+      totalSteps: workflow.steps.length,
+      message: `All ${executed} steps completed successfully.`,
+      extractedData,
+    };
   }
 }

@@ -113,6 +113,23 @@ export type ExtensionMessage =
   | { type: 'TAB_ORCHESTRATE_BROADCAST'; channel: string; payload: any }
   | { type: 'DISPATCH_WEBHOOK'; config: any; payload: any; options?: any }
   | { type: 'GET_WEBHOOK_LOGS' }
-  | { type: 'FINISH_RECORDING_SESSION'; scriptCode: string; actions: any[] }
+  | { type: 'FINISH_RECORDING_SESSION'; scriptCode: string; actions: any[]; macroWorkflow?: any }
   | { type: 'SAVE_RECORDED_SCRIPT'; script: Partial<UserScript> }
+  | { type: 'SYNC_USER_SCRIPTS' }
+  | { type: 'EXECUTE_SCRIPT_NOW'; script: UserScript }
+  | { type: 'MOUNT_EXCEL_RUNNER' }
+  | { type: 'TOGGLE_EXCEL_HUD' }
+  | { type: 'INJECT_EXCEL_HUD'; action?: 'mount' | 'mount_manual' | 'toggle' }
+  | { type: 'INJECT_RECORDER_RUNTIME' }
+  | { type: 'INJECT_AUTOMATION_RUNTIME' }
+  | { type: 'EXECUTE_MACRO_STEP'; step: any }
+  | { type: 'EXECUTE_MACRO_WORKFLOW'; workflow: any }
+  | { type: 'SNAPSHOT_FILLED_FIELDS' }
+  | { type: 'GIST_TRIGGER_AUTO_SYNC' }
+  | { type: 'CLOUD_TRIGGER_AUTO_SYNC' }
+  | { type: 'GOOGLE_SYNC_SIGN_IN'; clientId?: string }
+  | { type: 'GOOGLE_SYNC_PUSH' }
+  | { type: 'GOOGLE_SYNC_PULL' }
+  | { type: 'GOOGLE_SYNC_SIGN_OUT' }
+  | { type: 'BACKGROUND_KEEP_ALIVE' }
   | { type: 'PING' };

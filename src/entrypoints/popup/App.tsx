@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { storage } from '../../utils/storage';
+import React, { useEffect, useMemo, useState } from 'react';
+import { storage, isStarterTemplateScript } from '../../utils/storage';
 import { doesScriptMatchUrl } from '../../utils/matcher';
 import { UserScript } from '../../types/script';
+import { queryTabs, sendRuntimeMessage, sendTabMessage, storageLocalSet } from '../../utils/webext';
+import { getExtensionVersion } from '../../utils/version';
+import { GoogleDriveSyncEngine, GoogleUserProfile } from '../../utils/automation-modules/google-drive-sync';
 import {
   Settings,
   Plus,
@@ -9,7 +12,6 @@ import {
   ExternalLink,
   Check,
   Crosshair,
-  Layers,
   Globe,
   EyeOff,
   ShieldCheck,
@@ -18,7 +20,32 @@ import {
   Square,
   Sun,
   Moon,
+  Play,
+  FileSpreadsheet,
+  Code,
+  ChevronRight,
+  ChevronDown,
+  Cloud,
 } from 'lucide-react';
+
+function isExcelScript(script: UserScript): boolean {
+  const lowerName = (script.name || '').toLowerCase();
+  return (
+    script.id === 'script-chatgpt-excel-batch' ||
+    lowerName.includes('excel') ||
+    lowerName.includes('knowsights') ||
+    Boolean(script.code?.includes('autobrow-excel-hud'))
+  );
+}
+
+function getScriptBadge(script: UserScript): 'HUD' | 'CV' | null {
+  if (isExcelScript(script)) return 'HUD';
+  const lowerName = (script.name || '').toLowerCase();
+  if (script.id === 'script-cv-autofill' || lowerName.includes('cv') || lowerName.includes('autofill')) {
+    return 'CV';
+  }
+  return null;
+}
 
 export default function PopupApp() {
   const [theme, setTheme] = useState<'light' | 'dark' | 'system'>('light');
@@ -26,26 +53,27 @@ export default function PopupApp() {
   const [currentHost, setCurrentHost] = useState<string>('');
   const [currentTabId, setCurrentTabId] = useState<number | null>(null);
   const [scripts, setScripts] = useState<UserScript[]>([]);
-  const [matchingScripts, setMatchingScripts] = useState<UserScript[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [stealthActive, setStealthActive] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordedActionsCount, setRecordedActionsCount] = useState(0);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [enableStarterScripts, setEnableStarterScripts] = useState(false);
+  const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  const extensionVersion = useMemo(() => getExtensionVersion(), []);
 
   useEffect(() => {
     loadData();
-    storage.getSettings().then((s) => {
-      const activeTheme = s?.theme || 'light';
-      setTheme(activeTheme);
-      applyTheme(activeTheme);
-    });
   }, []);
 
   function applyTheme(newTheme: 'light' | 'dark' | 'system') {
     const isDark =
       newTheme === 'dark' ||
-      (newTheme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      (newTheme === 'system' &&
+        typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches);
     if (isDark) {
       document.documentElement.classList.add('dark');
       document.documentElement.classList.remove('light');
@@ -65,45 +93,63 @@ export default function PopupApp() {
   }
 
   async function loadData() {
-    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const tab = tabs[0];
-        if (tab?.id && tab.url) {
-          setCurrentTabId(tab.id);
-          setCurrentUrl(tab.url);
-          try {
-            const parsed = new URL(tab.url);
-            setCurrentHost(parsed.hostname);
-          } catch {
-            setCurrentHost(tab.url);
-          }
+    const [tabs, allScripts, settings, googleCfg] = await Promise.all([
+      queryTabs({ active: true, currentWindow: true }),
+      storage.getScripts(),
+      storage.getSettings(),
+      GoogleDriveSyncEngine.getConfig(),
+    ]);
 
-          // Check if action recorder is running on active tab
-          try {
-            chrome.tabs.sendMessage(tab.id, { type: 'GET_RECORDER_STATUS' }, (res) => {
-              if (chrome.runtime.lastError) return;
-              if (res) {
-                setIsRecording(!!res.isRecording);
-                setRecordedActionsCount(res.actionsCount || 0);
-              }
-            });
-          } catch {
-            // Protected tab
-          }
-        }
-      });
-    }
-
-    const allScripts = await storage.getScripts();
+    const activeTheme = settings?.theme || 'light';
+    setTheme(activeTheme);
+    applyTheme(activeTheme);
+    setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+    setGoogleUser(googleCfg?.signedIn && googleCfg.user ? googleCfg.user : null);
     setScripts(allScripts);
+
+    const tab = tabs[0];
+    if (tab?.id && tab.url) {
+      setCurrentTabId(tab.id);
+      setCurrentUrl(tab.url);
+      try {
+        setCurrentHost(new URL(tab.url).hostname || tab.url);
+      } catch {
+        setCurrentHost(tab.url);
+      }
+
+      const recRes = await sendTabMessage(tab.id, { type: 'GET_RECORDER_STATUS' });
+      if (recRes) {
+        setIsRecording(!!recRes.isRecording);
+        setRecordedActionsCount(recRes.actionsCount || 0);
+      }
+    }
   }
 
-  useEffect(() => {
-    if (currentUrl && scripts.length > 0) {
-      const matched = scripts.filter((s) => doesScriptMatchUrl(s, currentUrl));
-      setMatchingScripts(matched);
-    }
-  }, [currentUrl, scripts]);
+  const matchingScripts = useMemo(() => {
+    if (!currentUrl || scripts.length === 0) return [];
+    const matched = scripts.filter(
+      (s) =>
+        (enableStarterScripts || !isStarterTemplateScript(s)) &&
+        doesScriptMatchUrl(s, currentUrl)
+    );
+    return matched.sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      const aExcel = isExcelScript(a);
+      const bExcel = isExcelScript(b);
+      if (aExcel !== bExcel) return aExcel ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [currentUrl, scripts, enableStarterScripts]);
+
+  const activeCount = useMemo(
+    () => matchingScripts.filter((s) => s.enabled).length,
+    [matchingScripts]
+  );
+
+  const hasExcelScript = useMemo(
+    () => matchingScripts.some(isExcelScript),
+    [matchingScripts]
+  );
 
   async function handleToggleScript(script: UserScript) {
     const updated = !script.enabled;
@@ -111,132 +157,132 @@ export default function PopupApp() {
     setScripts((prev) =>
       prev.map((s) => (s.id === script.id ? { ...s, enabled: updated } : s))
     );
+
+    sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
+
+    if (updated && currentTabId) {
+      sendTabMessage(currentTabId, { type: 'EXECUTE_SCRIPT_NOW', script: { ...script, enabled: true } });
+    }
+
     flashMessage(`"${script.name}" ${updated ? 'enabled' : 'disabled'}`);
+  }
+
+  async function handleRunScriptNow(script: UserScript) {
+    if (!currentTabId) return;
+
+    if (isExcelScript(script)) {
+      handleLaunchExcelRunner();
+      return;
+    }
+
+    const res = await sendTabMessage(currentTabId, { type: 'EXECUTE_SCRIPT_NOW', script });
+    if (!res) {
+      flashMessage('Cannot run on protected browser page');
+    } else {
+      flashMessage(`Ran "${script.name}"`);
+    }
+  }
+
+  async function handleLaunchExcelRunner() {
+    if (!currentTabId) return;
+    const res = await sendTabMessage(currentTabId, { type: 'MOUNT_EXCEL_RUNNER' });
+    if (!res) {
+      flashMessage('Cannot access page: try reloading tab first');
+    } else {
+      flashMessage('Excel Batch HUD launched');
+    }
   }
 
   async function handleTriggerAutofill() {
     if (!currentTabId) return;
     setIsProcessing(true);
 
-    try {
-      chrome.tabs.sendMessage(currentTabId, { type: 'EXECUTE_AUTOFILL_NOW' }, (response) => {
-        setIsProcessing(false);
-        if (chrome.runtime.lastError) {
-          flashMessage('Cannot autofill on this page: protected browser page');
-        } else if (response?.report) {
-          const count = response.report.filledCount;
-          flashMessage(count > 0 ? `Autofilled ${count} fields! 🎉` : 'No matching empty inputs found on page');
-        } else {
-          flashMessage('Autofill finished.');
-        }
-      });
-    } catch {
-      setIsProcessing(false);
-      flashMessage('Failed to trigger autofill');
+    const response = await sendTabMessage(currentTabId, { type: 'EXECUTE_AUTOFILL_NOW' });
+    setIsProcessing(false);
+    if (!response) {
+      flashMessage('Cannot autofill on this protected page');
+    } else if (response?.report) {
+      const count = response.report.filledCount;
+      flashMessage(count > 0 ? `Autofilled ${count} fields` : 'No matching empty inputs found');
+    } else {
+      flashMessage('Autofill finished');
     }
   }
 
   async function handlePickElement() {
     if (!currentTabId) return;
 
-    try {
-      chrome.tabs.sendMessage(currentTabId, { type: 'START_ELEMENT_PICKER' }, (response) => {
-        if (chrome.runtime.lastError) {
-          flashMessage('Cannot inspect on this page');
-        } else if (response?.selector) {
-          flashMessage(`Copied: ${response.selector}`);
-        }
-      });
-      // Close popup so user can click on page
-      window.close();
-    } catch {
-      flashMessage('Failed to start element inspector');
-    }
+    sendTabMessage(currentTabId, { type: 'START_ELEMENT_PICKER' }).then((response) => {
+      if (response?.selector) {
+        flashMessage(`Copied: ${response.selector}`);
+      }
+    });
+    window.close();
   }
 
   async function handleDismissOverlays() {
     if (!currentTabId) return;
 
-    try {
-      chrome.tabs.sendMessage(currentTabId, { type: 'DISMISS_OVERLAYS_NOW' }, (response) => {
-        if (chrome.runtime.lastError) {
-          flashMessage('Cannot access this protected tab');
-        } else if (response?.dismissedCount > 0) {
-          flashMessage(`Dismissed ${response.dismissedCount} cookie / overlay banners! 🛡️`);
-        } else {
-          flashMessage('No blocking overlays or banners detected');
-        }
-      });
-    } catch {
-      flashMessage('Failed to scan for overlays');
+    const response = await sendTabMessage(currentTabId, { type: 'DISMISS_OVERLAYS_NOW' });
+    if (!response) {
+      flashMessage('Cannot access this protected tab');
+    } else if (response?.dismissedCount > 0) {
+      flashMessage(`Dismissed ${response.dismissedCount} banners`);
+    } else {
+      flashMessage('No blocking banners detected');
     }
   }
 
   async function handleApplyStealth() {
     if (!currentTabId) return;
 
-    try {
-      chrome.tabs.sendMessage(currentTabId, { type: 'APPLY_STEALTH' }, (response) => {
-        if (chrome.runtime.lastError) {
-          flashMessage('Cannot apply stealth on this tab');
-        } else if (response?.applied) {
-          setStealthActive(true);
-          flashMessage('Stealth ON: navigator.webdriver masked & Canvas noise applied! 🥷');
-        } else {
-          setStealthActive(true);
-          flashMessage('Stealth mode already active on this tab.');
-        }
-      });
-    } catch {
-      flashMessage('Failed to activate stealth mode');
+    const response = await sendTabMessage(currentTabId, { type: 'APPLY_STEALTH' });
+    if (!response) {
+      flashMessage('Cannot apply stealth on this tab');
+    } else if (response?.applied) {
+      setStealthActive(true);
+      flashMessage('Stealth enabled on this tab');
+    } else {
+      setStealthActive(true);
+      flashMessage('Stealth already active on this tab');
     }
   }
 
   async function handleStartRecording() {
     if (!currentTabId) return;
-    try {
-      chrome.tabs.sendMessage(currentTabId, { type: 'START_RECORDING_FLOW' }, (res) => {
-        if (chrome.runtime.lastError) {
-          flashMessage('Cannot record on this protected page');
-        } else if (res?.started) {
-          setIsRecording(true);
-          flashMessage('Recording started! 🔴 Interact with the page');
-          setTimeout(() => window.close(), 500);
-        }
-      });
-    } catch {
-      flashMessage('Failed to start recorder');
+    const res = await sendTabMessage(currentTabId, { type: 'START_RECORDING_FLOW' });
+    if (!res) {
+      flashMessage('Cannot record on this protected page');
+    } else if (res?.started) {
+      setIsRecording(true);
+      flashMessage('Recording started');
+      setTimeout(() => window.close(), 450);
     }
   }
 
   async function handleStopRecording() {
     if (!currentTabId) return;
     setIsProcessing(true);
-    try {
-      chrome.tabs.sendMessage(currentTabId, { type: 'STOP_RECORDING_FLOW' }, async (res) => {
-        setIsProcessing(false);
-        if (chrome.runtime.lastError) {
-          flashMessage('Error communicating with page');
-        } else if (res?.code) {
-          setIsRecording(false);
-          await chrome.runtime.sendMessage({
-            type: 'FINISH_RECORDING_SESSION',
-            scriptCode: res.code,
-            actions: res.actions,
-          });
-          flashMessage('Flow synthesized! Opening in Code Editor... ⚡');
-          setTimeout(() => window.close(), 500);
-        } else {
-          flashMessage('No actions captured.');
-        }
+    const res = await sendTabMessage(currentTabId, { type: 'STOP_RECORDING_FLOW' });
+    setIsProcessing(false);
+    if (!res) {
+      flashMessage('Error communicating with page');
+    } else if (res?.code) {
+      setIsRecording(false);
+      await sendRuntimeMessage({
+        type: 'FINISH_RECORDING_SESSION',
+        scriptCode: res.code,
+        actions: res.actions,
+        macroWorkflow: res.macroWorkflow,
       });
-    } catch {
-      setIsProcessing(false);
-      flashMessage('Failed to stop recording');
+      flashMessage('Flow saved — opening editor');
+      setTimeout(() => window.close(), 450);
+    } else {
+      flashMessage('No actions captured');
     }
   }
 
-  function openDashboard(view?: string, matchDomain?: string) {
+  function openDashboard(view?: string, matchDomain?: string, settingsSection?: string) {
     if (typeof chrome !== 'undefined') {
       const open = () => {
         if (chrome.tabs?.create) {
@@ -246,8 +292,13 @@ export default function PopupApp() {
         }
       };
 
-      if (matchDomain) {
-        chrome.storage.local.set({ 'autobrow_new_script_match': `*://${matchDomain}/*` }, open);
+      const payload: Record<string, any> = {};
+      if (view) payload.autobrow_open_tab = view;
+      if (matchDomain) payload.autobrow_new_script_match = `*://${matchDomain}/*`;
+      if (settingsSection) payload.autobrow_settings_section = settingsSection;
+
+      if (Object.keys(payload).length > 0) {
+        storageLocalSet(payload).then(open);
       } else {
         open();
       }
@@ -256,211 +307,467 @@ export default function PopupApp() {
 
   function flashMessage(msg: string) {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 3500);
+    setTimeout(() => setStatusMessage(null), 3200);
   }
 
+  const rowActionBtn =
+    'px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 dark:text-slate-200 dark:border-slate-700 transition-colors flex-shrink-0 cursor-pointer';
+
   return (
-    <div className="flex flex-col h-full bg-slate-900 text-slate-100 select-none">
-      {/* Top Header */}
-      <div className="flex items-center justify-between px-4 py-3 bg-slate-950 border-b border-slate-800">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-indigo-600 to-indigo-500 flex items-center justify-center font-bold text-white shadow-md shadow-indigo-600/30 text-sm">
+    <div className="flex flex-col max-h-[580px] bg-slate-50 dark:bg-slate-925 text-slate-900 dark:text-slate-100 select-none font-sans min-w-0">
+      {/* Compact Header (46px) */}
+      <header className="h-[46px] px-3.5 bg-white dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="w-6 h-6 rounded-md bg-indigo-600 flex items-center justify-center text-white text-xs font-semibold shadow-xs flex-shrink-0">
             ⚡
           </div>
-          <div>
-            <div className="font-bold text-sm tracking-tight text-white flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <span className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex-shrink-0">
               Autobrow
-              <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-1.5 py-0.5 rounded font-mono font-medium">v1.0</span>
-            </div>
+            </span>
+            <button
+              type="button"
+              onClick={() => openDashboard('settings', undefined, 'version-history')}
+              title="View Version History"
+              className="text-[10px] font-mono text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 transition-colors cursor-pointer flex-shrink-0"
+            >
+              v{extensionVersion}
+            </button>
+            <span className="text-slate-300 dark:text-slate-700 text-xs">/</span>
+            <span
+              className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate"
+              title={currentUrl}
+            >
+              <Globe className="w-3 h-3 text-slate-400 dark:text-slate-400 flex-shrink-0" />
+              <span className="truncate">{currentHost || 'Browser Page'}</span>
+            </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 flex-shrink-0">
+          <span
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+            title={`${activeCount} active script${activeCount === 1 ? '' : 's'} on this page`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                activeCount > 0 ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+              }`}
+            />
+            <span>{activeCount} active</span>
+          </span>
+
           <button
+            type="button"
             onClick={handleToggleTheme}
             title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
-            className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
           >
-            {theme === 'light' ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-400" />}
+            {theme === 'light' ? (
+              <Sun className="w-3.5 h-3.5 text-amber-500" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-indigo-400" />
+            )}
           </button>
+
           <button
+            type="button"
             onClick={() => openDashboard()}
-            title="Open Full Dashboard & Editor"
-            className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
+            title="Open Full Dashboard"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-3.5 h-3.5" />
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Target Site Bar */}
-      <div className="px-4 py-2 bg-slate-850 border-b border-slate-800 flex items-center justify-between text-xs">
-        <div className="flex items-center gap-1.5 truncate max-w-[230px] text-slate-300 font-mono text-[11px]" title={currentUrl}>
-          <Globe className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
-          <span className="truncate">{currentHost || 'Browser Page'}</span>
-        </div>
-        <span className="text-[10px] font-semibold text-indigo-300 bg-indigo-950/80 border border-indigo-700/40 px-2 py-0.5 rounded-full">
-          {matchingScripts.filter((s) => s.enabled).length} Active
-        </span>
-      </div>
-
-      {/* Alert Banner */}
+      {/* Transient Status Toast */}
       {statusMessage && (
-        <div className="mx-3 mt-2 px-3 py-1.5 bg-indigo-950/90 border border-indigo-500/40 text-indigo-200 text-xs rounded-lg flex items-center gap-2">
-          <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+        <div className="mx-3 mt-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-200 text-xs rounded-lg flex items-center gap-1.5 font-medium flex-shrink-0">
+          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
           <span className="truncate">{statusMessage}</span>
         </div>
       )}
 
-      {/* Matched Scripts List */}
-      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2">
-        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 pt-1 flex items-center justify-between">
-          <span>Scripts on this Page</span>
-          <span>{matchingScripts.length}</span>
-        </div>
-
-        {matchingScripts.length === 0 ? (
-          <div className="py-6 text-center text-slate-400 text-xs space-y-2 bg-slate-950/40 rounded-lg border border-dashed border-slate-800 p-4">
-            <Layers className="w-6 h-6 text-slate-600 mx-auto" />
-            <p className="text-slate-400">No scripts active on this domain.</p>
-            {currentHost && (
-              <button
-                onClick={() => openDashboard('editor', currentHost)}
-                className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300 font-medium hover:underline pt-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Create script for this site
-              </button>
-            )}
+      {/* Main Scrollable Area */}
+      <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-3 min-h-0">
+        {/* Section 1: Matched Site Scripts */}
+        <section className="space-y-1.5">
+          <div className="px-1 flex items-center justify-between">
+            <span className="ui-section-label">On this page</span>
+            <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+              {matchingScripts.length}
+            </span>
           </div>
-        ) : (
-          matchingScripts.map((script) => (
-            <div
-              key={script.id}
-              className="p-2.5 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-lg flex items-center justify-between transition-colors"
-            >
-              <div className="min-w-0 flex-1 pr-2">
-                <div className="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
-                  {script.name}
-                  <span className="text-[10px] text-slate-400 font-mono">v{script.version}</span>
-                </div>
-                {script.description && (
-                  <div className="text-[11px] text-slate-400 truncate mt-0.5">{script.description}</div>
+
+          <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+            {matchingScripts.length === 0 ? (
+              <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 dark:text-slate-400 truncate">
+                  No scripts for{' '}
+                  <span className="font-mono text-slate-700 dark:text-slate-300">
+                    {currentHost || 'this site'}
+                  </span>
+                </span>
+                {currentHost && (
+                  <button
+                    type="button"
+                    onClick={() => openDashboard('editor', currentHost)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex-shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Create</span>
+                  </button>
                 )}
               </div>
+            ) : (
+              matchingScripts.map((script) => {
+                const badge = getScriptBadge(script);
+                const RowIcon =
+                  badge === 'HUD' ? FileSpreadsheet : badge === 'CV' ? Sparkles : Code;
+                return (
+                  <div
+                    key={script.id}
+                    className={`px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850 ${
+                      !script.enabled ? 'opacity-75 hover:opacity-100' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                          script.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                      />
+                      <RowIcon className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 flex-shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate"
+                            title={script.name}
+                          >
+                            {script.name}
+                          </span>
+                          {badge && (
+                            <span className="ui-badge-indigo !px-1.5 !py-0 font-mono flex-shrink-0">
+                              {badge}
+                            </span>
+                          )}
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex-shrink-0">
+                            v{script.version}
+                          </span>
+                        </div>
+                        {script.description && (
+                          <div
+                            className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4 mt-0.5"
+                            title={script.description}
+                          >
+                            {script.description}
+                          </div>
+                        )}
+                      </div>
+                    </div>
 
-              {/* Toggle Switch */}
-              <button
-                onClick={() => handleToggleScript(script)}
-                className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  script.enabled ? 'bg-indigo-600' : 'bg-slate-700'
-                }`}
-              >
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleRunScriptNow(script)}
+                        title={
+                          badge === 'HUD'
+                            ? 'Launch Excel Batch HUD on this page'
+                            : `Run "${script.name}" now`
+                        }
+                        className={rowActionBtn}
+                      >
+                        <Play className="w-2.5 h-2.5 fill-current text-indigo-600 dark:text-indigo-400" />
+                        <span>{badge === 'HUD' ? 'Launch' : 'Run'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleScript(script)}
+                        aria-label={`Toggle ${script.name}`}
+                        title={script.enabled ? 'Disable script' : 'Enable script'}
+                        className={`relative inline-flex h-4 w-7 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
+                          script.enabled
+                            ? 'bg-indigo-600 dark:bg-indigo-500'
+                            : 'bg-slate-300 dark:bg-slate-700 ring-1 ring-inset ring-slate-400/30 dark:ring-slate-600/60'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition duration-150 ${
+                            script.enabled ? 'translate-x-3' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Section 2: Built-in Automations (Unified Script-Row Style) */}
+        <section className="space-y-1.5">
+          <div className="px-1 flex items-center justify-between">
+            <span className="ui-section-label">Automations</span>
+          </div>
+
+          <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+            {/* Excel Batch HUD Launcher Row (only shown when not already listed in matched scripts) */}
+            {!hasExcelScript && (
+              <div className="px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 flex-shrink-0" />
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        Excel Batch HUD
+                      </span>
+                      <span className="ui-badge-indigo !px-1.5 !py-0 font-mono">
+                        HUD
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4 mt-0.5">
+                      Run up to 500 spreadsheet rows on demand
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openDashboard('settings', undefined, 'excel-hud-settings')}
+                    title="Configure target websites & auto-load behavior"
+                    className="p-1 text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors cursor-pointer"
+                  >
+                    <Settings className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLaunchExcelRunner}
+                    title="Mount the Excel Batch Automation HUD on this page"
+                    className={rowActionBtn}
+                  >
+                    <Play className="w-2.5 h-2.5 fill-current text-indigo-600 dark:text-indigo-400" />
+                    <span>Launch</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Record Web Flow Row */}
+            <div
+              className={`px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+                isRecording
+                  ? 'bg-rose-50/80 dark:bg-rose-500/10'
+                  : 'hover:bg-slate-50 dark:hover:bg-slate-850'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <span
-                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                    script.enabled ? 'translate-x-4' : 'translate-x-0'
+                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                    isRecording ? 'bg-rose-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'
                   }`}
                 />
+                {isRecording ? (
+                  <Square className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 fill-current animate-pulse flex-shrink-0" />
+                ) : (
+                  <CircleDot className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 flex-shrink-0" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                    Record Web Flow
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4 mt-0.5">
+                    {isRecording
+                      ? `Recording · ${recordedActionsCount} step${recordedActionsCount === 1 ? '' : 's'}`
+                      : 'Capture clicks & inputs'}
+                  </div>
+                </div>
+              </div>
+              {isRecording ? (
+                <button
+                  type="button"
+                  onClick={handleStopRecording}
+                  disabled={isProcessing}
+                  className="px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 bg-rose-600 hover:bg-rose-500 text-white transition-colors flex-shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>{isProcessing ? 'Saving…' : 'Stop'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStartRecording}
+                  className={rowActionBtn}
+                >
+                  <CircleDot className="w-2.5 h-2.5 text-rose-500 dark:text-rose-400" />
+                  <span>Record</span>
+                </button>
+              )}
+            </div>
+
+            {/* Smart Autofill Row */}
+            <div className="px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 flex-shrink-0" />
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                    Smart Autofill
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4 mt-0.5">
+                    Fill forms from CV profile
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleTriggerAutofill}
+                disabled={isProcessing}
+                className={`${rowActionBtn} disabled:opacity-50`}
+              >
+                <Sparkles className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400" />
+                <span>{isProcessing ? 'Filling…' : 'Fill'}</span>
               </button>
             </div>
-          ))
-        )}
+          </div>
+        </section>
+
+        {/* Section 3: Collapsible Infrequent Utilities (On Demand) */}
+        <section className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setMoreToolsOpen((prev) => !prev)}
+            className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              <span>More tools</span>
+              {stealthActive && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Stealth mode active" />
+              )}
+            </span>
+            {moreToolsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          {moreToolsOpen && (
+            <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={handleDismissOverlays}
+                className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <EyeOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Dismiss Banners</span>
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Clean DOM</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleApplyStealth}
+                className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <ShieldAlert
+                    className={`w-3.5 h-3.5 ${
+                      stealthActive
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-indigo-600 dark:text-indigo-400'
+                    }`}
+                  />
+                  <span>Stealth Mode</span>
+                </span>
+                {stealthActive ? (
+                  <span className="ui-badge-emerald !py-0 rounded-full">Active</span>
+                ) : (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Enable</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePickElement}
+                className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <Crosshair className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>Element Picker</span>
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Copy selector</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openDashboard('firewall')}
+                className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Firewall &amp; Defense</span>
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Inspect</span>
+              </button>
+            </div>
+          )}
+        </section>
       </div>
 
-      {/* Quick Action Tools */}
-      <div className="p-3 bg-slate-950 border-t border-slate-800 space-y-2">
-        {/* Visual Action Recorder Button */}
-        {isRecording ? (
+      {/* Minimal Footer Bar (38px) */}
+      <footer className="h-[38px] px-3 bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-shrink-0">
+        {currentHost ? (
           <button
-            onClick={handleStopRecording}
-            disabled={isProcessing}
-            className="w-full py-2 px-3 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all shadow-rose-900/30 active:scale-[0.99]"
+            type="button"
+            onClick={() => openDashboard('editor', currentHost)}
+            className="px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer"
           >
-            <Square className="w-3.5 h-3.5 fill-current" />
-            <span>{isProcessing ? 'Synthesizing Flow...' : `Stop & Save Recorded Flow (${recordedActionsCount})`}</span>
+            <Plus className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <span>New Script</span>
           </button>
         ) : (
-          <button
-            onClick={handleStartRecording}
-            className="w-full py-2 px-3 bg-gradient-to-r from-rose-600 via-indigo-600 to-indigo-700 hover:from-rose-500 hover:to-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all shadow-indigo-900/30 active:scale-[0.99]"
-          >
-            <CircleDot className="w-3.5 h-3.5 text-rose-300 animate-pulse" />
-            <span>Record Web Flow (Point & Click)</span>
-          </button>
+          <span />
         )}
 
-        <button
-          onClick={handleTriggerAutofill}
-          disabled={isProcessing}
-          className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all shadow-indigo-900/30 active:scale-[0.99] disabled:opacity-50"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
-          <span>{isProcessing ? 'Processing Form...' : 'Smart Autofill Form / CV'}</span>
-        </button>
-
-        <div className="flex gap-2">
+        <div className="flex items-center gap-1">
           <button
-            onClick={handleDismissOverlays}
-            title="Auto-detect & dismiss blocking cookie/GDPR banners"
-            className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
+            type="button"
+            onClick={() => openDashboard('settings', undefined, 'google-cloud-sync')}
+            title={
+              googleUser
+                ? `Signed in as ${googleUser.email} — Click to manage Google Sync`
+                : 'Sign in with Google to sync scripts & settings across PCs'
+            }
+            className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-[140px]"
           >
-            <EyeOff className="w-3.5 h-3.5 text-amber-400" />
-            <span>Dismiss Banners</span>
+            {googleUser ? (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
+                <span className="truncate">{googleUser.email.split('@')[0]}</span>
+              </>
+            ) : (
+              <>
+                <Cloud className="w-3 h-3 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
+                <span>Sign in</span>
+              </>
+            )}
           </button>
 
           <button
-            onClick={handleApplyStealth}
-            title="Mask navigator.webdriver and inject canvas noise on this tab"
-            className={`flex-1 py-1.5 px-2 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border ${
-              stealthActive
-                ? 'bg-emerald-950 border-emerald-700 text-emerald-300'
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-            }`}
-          >
-            <ShieldAlert className={`w-3.5 h-3.5 ${stealthActive ? 'text-emerald-400' : 'text-indigo-400'}`} />
-            <span>{stealthActive ? 'Stealth: Active' : 'Stealth Mode'}</span>
-          </button>
-
-          <button
-            onClick={handlePickElement}
-            title="Inspect & click elements to capture optimal CSS selector"
-            className="p-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center transition-colors border border-slate-700"
-          >
-            <Crosshair className="w-3.5 h-3.5 text-indigo-400" />
-          </button>
-        </div>
-
-        <div className="flex gap-2">
-          {currentHost && (
-            <button
-              onClick={() => openDashboard('editor', currentHost)}
-              className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
-            >
-              <Plus className="w-3.5 h-3.5 text-indigo-400" />
-              <span>New Script</span>
-            </button>
-          )}
-
-          <button
+            type="button"
             onClick={() => openDashboard()}
-            className="flex-1 py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
-            title="Open Full Dashboard"
+            className="px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer"
           >
-            <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Full Dashboard</span>
+            <span>Dashboard</span>
+            <ExternalLink className="w-3 h-3 text-slate-400 dark:text-slate-400" />
           </button>
         </div>
-
-        {/* Security & Sandbox Status Pill */}
-        <div
-          onClick={() => openDashboard()}
-          className="pt-1 flex items-center justify-center gap-1.5 text-[10px] text-emerald-400/90 font-medium cursor-pointer hover:underline"
-          title="Click to view Cyber Defense & Firewall Dashboard"
-        >
-          <ShieldCheck className="w-3 h-3 text-emerald-400" />
-          <span>Egress Firewall & Token Rate Limiter Active</span>
-        </div>
-      </div>
+      </footer>
     </div>
   );
 }

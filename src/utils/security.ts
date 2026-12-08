@@ -430,3 +430,41 @@ export function sanitizeHtml(rawHtml: string): string {
     .replace(/\bon\w+\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]+)/gi, '')
     .replace(/javascript\s*:/gi, 'blocked:');
 }
+
+/**
+ * Sanitizes userscript code by purging invalid Tailwind variant colons,
+ * invalid CSS selectors containing *:, and replacing volatile ProseMirror/ChatGPT
+ * selectors with reliable, standards-compliant selectors.
+ */
+export function sanitizeScriptCode(code: string): string {
+  if (!code || typeof code !== 'string') return '';
+
+  let cleaned = code;
+
+  // 1. Target ChatGPT ComposerLayout / ProseMirror multi-class selectors
+  // e.g. 'div.ComposerLayoutInput-KwIAr_.LegacyExpandableInput-pJdOJ_ > div.text-size-chat.*:text-size-chat > div.ProseMirror.ProseMirror-focused'
+  cleaned = cleaned.replace(
+    /['"](?:div\.)?ComposerLayoutInput[^'"]*?div\.ProseMirror[^'"]*?['"]/g,
+    "'#prompt-textarea, [contenteditable=\"true\"], .ProseMirror'"
+  );
+
+  // 2. Any selector containing Tailwind pseudo/variant colons like *: or unescaped class colons
+  // e.g. 'div.text-size-chat.*:text-size-chat' or 'div.*:anything'
+  cleaned = cleaned.replace(
+    /['"][^'"]*?\.\*:[^'"]*?['"]/g,
+    "'#prompt-textarea, [contenteditable=\"true\"], .ProseMirror'"
+  );
+
+  // 3. Any selector with transient state .ProseMirror-focused
+  cleaned = cleaned.replace(/\.ProseMirror-focused/g, '.ProseMirror');
+
+  // 4. Ensure GM_log and safeQuery fallbacks exist if referenced
+  if (cleaned.includes('GM_log(') && !cleaned.includes('typeof GM_log') && !cleaned.includes('typeof globalThis.GM_log')) {
+    cleaned = cleaned.replace(
+      /('use strict'|"use strict");?/,
+      `$1\n  const GM_log = typeof globalThis.GM_log === 'function' ? globalThis.GM_log : console.log.bind(console, '[Autobrow]');\n  const autobrow = globalThis.autobrow || {};`
+    );
+  }
+
+  return cleaned;
+}

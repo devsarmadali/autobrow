@@ -1,4 +1,5 @@
 import { FormAutomationEngine } from './form-engine';
+import { clearElement } from '../dom-safe';
 
 export interface HumanTypeOptions {
   minDelayMs?: number;
@@ -25,6 +26,7 @@ export class HumanMimicEngine {
 
   /**
    * Types text into an element character by character with realistic variance in typing speed.
+   * Supports standard HTMLInputElement, HTMLTextAreaElement, and contenteditable / ProseMirror elements.
    */
   static async type(
     target: string | Element,
@@ -32,7 +34,14 @@ export class HumanMimicEngine {
     options: HumanTypeOptions = {}
   ): Promise<boolean> {
     const el = typeof target === 'string' ? document.querySelector(target) : target;
-    if (!el || !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
+    if (!el || !(el instanceof HTMLElement)) {
+      return false;
+    }
+
+    const isInput = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    const isContentEditable = el.isContentEditable || el.getAttribute('contenteditable') === 'true' || el.classList.contains('ProseMirror');
+
+    if (!isInput && !isContentEditable) {
       return false;
     }
 
@@ -42,43 +51,96 @@ export class HumanMimicEngine {
     el.focus();
     el.dispatchEvent(new Event('focus', { bubbles: true }));
 
-    if (options.clearFirst !== false) {
-      FormAutomationEngine.setInputValue(el, '');
-    }
-
-    for (let i = 0; i < text.length; i++) {
-      const char = text[i];
-      const keyCode = char.charCodeAt(0);
-
-      // Keystroke event cycle
-      const keyEventInit: KeyboardEventInit = {
-        key: char,
-        code: `Key${char.toUpperCase()}`,
-        charCode: keyCode,
-        keyCode: keyCode,
-        bubbles: true,
-        cancelable: true,
-      };
-
-      el.dispatchEvent(new KeyboardEvent('keydown', keyEventInit));
-      el.dispatchEvent(new KeyboardEvent('keypress', keyEventInit));
-
-      // Append character using native value setter
-      FormAutomationEngine.setInputValue(el, el.value + char);
-
-      el.dispatchEvent(new KeyboardEvent('keyup', keyEventInit));
-
-      // Natural pause: longer pause after spaces, punctuation, or paragraph breaks
-      let delay = this.randomBetween(minDelay, maxDelay);
-      if (char === ' ' || char === '.' || char === ',') {
-        delay += this.randomBetween(60, 140);
+    if (isInput) {
+      const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
+      if (options.clearFirst !== false) {
+        FormAutomationEngine.setInputValue(inputEl, '');
       }
 
-      await new Promise((r) => setTimeout(r, delay));
+      for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        const keyCode = char.charCodeAt(0);
+
+        const keyEventInit: KeyboardEventInit = {
+          key: char,
+          code: `Key${char.toUpperCase()}`,
+          charCode: keyCode,
+          keyCode: keyCode,
+          bubbles: true,
+          cancelable: true,
+        };
+
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', keyEventInit));
+        inputEl.dispatchEvent(new KeyboardEvent('keypress', keyEventInit));
+
+        FormAutomationEngine.setInputValue(inputEl, inputEl.value + char);
+
+        inputEl.dispatchEvent(new KeyboardEvent('keyup', keyEventInit));
+
+        let delay = this.randomBetween(minDelay, maxDelay);
+        if (char === ' ' || char === '.' || char === ',') {
+          delay += this.randomBetween(60, 140);
+        }
+
+        await new Promise((r) => setTimeout(r, delay));
+      }
+
+      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+      inputEl.dispatchEvent(new Event('blur', { bubbles: true }));
+    } else {
+      // ContentEditable / ProseMirror handling
+      if (options.clearFirst !== false) {
+        if (typeof window !== 'undefined' && window.getSelection) {
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        }
+        if (typeof document !== 'undefined' && document.execCommand) {
+          document.execCommand('delete', false);
+        } else {
+          clearElement(el);
+        }
+      }
+
+      for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        const keyCode = char.charCodeAt(0);
+
+        const keyEventInit: KeyboardEventInit = {
+          key: char,
+          code: `Key${char.toUpperCase()}`,
+          charCode: keyCode,
+          keyCode: keyCode,
+          bubbles: true,
+          cancelable: true,
+        };
+
+        el.dispatchEvent(new KeyboardEvent('keydown', keyEventInit));
+        el.dispatchEvent(new KeyboardEvent('keypress', keyEventInit));
+
+        if (typeof document !== 'undefined' && document.execCommand) {
+          document.execCommand('insertText', false, char);
+        } else {
+          el.innerText = (el.innerText || '') + char;
+        }
+
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: char }));
+        el.dispatchEvent(new KeyboardEvent('keyup', keyEventInit));
+
+        let delay = this.randomBetween(minDelay, maxDelay);
+        if (char === ' ' || char === '.' || char === ',') {
+          delay += this.randomBetween(60, 140);
+        }
+
+        await new Promise((r) => setTimeout(r, delay));
+      }
+
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
     }
 
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('blur', { bubbles: true }));
     return true;
   }
 

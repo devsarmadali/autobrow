@@ -6,7 +6,43 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      fontFamily: {
+        sans: [
+          'Inter',
+          'ui-sans-serif',
+          'system-ui',
+          '-apple-system',
+          'BlinkMacSystemFont',
+          '"Segoe UI"',
+          'Roboto',
+          '"Helvetica Neue"',
+          'Arial',
+          'sans-serif',
+        ],
+        mono: [
+          '"JetBrains Mono"',
+          'ui-monospace',
+          'SFMono-Regular',
+          'Menlo',
+          'Monaco',
+          'Consolas',
+          '"Liberation Mono"',
+          '"Courier New"',
+          'monospace',
+        ],
+      },
+      boxShadow: {
+        xs: '0 1px 2px 0 rgba(15, 23, 42, 0.04)',
+      },
+      backdropBlur: {
+        xs: '2px',
+      },
       colors: {
+        slate: {
+          750: '#263246',
+          850: '#131b2b',
+          925: '#0b0f19',
+        },
         brand: {
           50: '#eef2ff',
           100: '#e0e7ff',
@@ -20,15 +56,8 @@ export default {
           900: '#312e81',
           950: '#1e1b4b',
         },
-        darkbg: {
-          900: '#0f172a',
-          850: '#131d35',
-          800: '#1e293b',
-          700: '#334155',
-          600: '#475569',
-        }
-      }
+      },
     },
   },
   plugins: [],
-}
+};

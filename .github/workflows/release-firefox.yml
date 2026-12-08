@@ -1,0 +1,113 @@
+name: Build, Sign & Release Firefox/Chrome Extension
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check & test suite
+        run: |
+          npm run compile
+          npm test
+
+      - name: Check version & release tag
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${TAG} already exists — skipping AMO signing and release upload."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate Mozilla AMO secrets
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          FIREFOX_EXTENSION_ID: ${{ secrets.FIREFOX_EXTENSION_ID }}
+        run: |
+          missing=0
+          for var in AMO_JWT_ISSUER AMO_JWT_SECRET FIREFOX_EXTENSION_ID; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub Repository Secret: $var"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Add AMO_JWT_ISSUER, AMO_JWT_SECRET, and FIREFOX_EXTENSION_ID in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Build Chrome MV3 package
+        if: steps.meta.outputs.exists == 'false'
+        run: npm run zip
+
+      - name: Build & sign Firefox .xpi via Mozilla AMO
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          FIREFOX_EXTENSION_ID: ${{ secrets.FIREFOX_EXTENSION_ID }}
+          FIREFOX_UPDATE_URL: ${{ vars.FIREFOX_UPDATE_URL || format('https://github.com/{0}/releases/latest/download/updates.json', github.repository) }}
+        run: npm run sign:firefox
+
+      - name: Fetch previous updates.json & generate updated updates.json
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIREFOX_EXTENSION_ID: ${{ secrets.FIREFOX_EXTENSION_ID }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release download --pattern "updates.json" --dir /tmp/prev-updates >/dev/null 2>&1 || true
+          if [ -f /tmp/prev-updates/updates.json ]; then
+            node scripts/generate-firefox-updates.mjs --existing /tmp/prev-updates/updates.json
+          else
+            node scripts/generate-firefox-updates.mjs
+          fi
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          XPI_FILE=$(ls .output/firefox-signed/*.xpi | head -n 1)
+          CHROME_ZIP=$(ls .output/*-chrome.zip | head -n 1)
+          gh release create "$TAG" \
+            "$XPI_FILE" \
+            ".output/firefox-signed/updates.json" \
+            "$CHROME_ZIP" \
+            --title "Autobrow ${TAG}" \
+            --notes "Automated release ${TAG} (Firefox Mozilla-signed .xpi with self-hosted auto-update manifest updates.json + Chrome MV3 package)."

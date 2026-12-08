@@ -127,102 +127,103 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
   }
 
   return (
-    <div className="p-6 h-full overflow-y-auto space-y-6 bg-slate-900 text-slate-200">
+    <div className="p-5 md:p-6 h-full overflow-y-auto space-y-5 bg-transparent text-slate-900 dark:text-slate-100 min-w-0 pb-16 max-w-6xl mx-auto">
       {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
+      <div className="ui-view-header">
         <div>
-          <h1 className="text-xl font-bold text-white flex items-center gap-2">
-            <ShieldCheck className="w-6 h-6 text-emerald-400" />
-            <span>Cyber Defense & Egress Firewall</span>
+          <h1 className="ui-view-title">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span>Cyber Defense &amp; Egress Firewall</span>
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="ui-view-subtitle">
             Real-time script permission isolation, outbound network firewall, and SSRF threat mitigation.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="flex items-center gap-1.5 px-3 py-1 bg-emerald-950/60 border border-emerald-800/60 rounded-full text-xs text-emerald-300 font-semibold">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            Active Protection
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <span className="ui-badge-emerald py-1 px-2.5 rounded-full">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span>Active Protection</span>
           </span>
         </div>
       </div>
 
       {/* Security Health Scorecard */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="ui-card p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
             <span>Overall Posture</span>
-            <Shield className="w-4 h-4 text-indigo-400" />
+            <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <div className="text-2xl font-bold text-white mt-1">
+          <div className="text-xl font-semibold text-slate-900 dark:text-white mt-1">
             {highRiskCount === 0 ? 'Secure' : 'Review Needed'}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
             {highRiskCount === 0 ? '0 high-risk scripts detected' : `${highRiskCount} script(s) need attention`}
           </div>
         </div>
 
-        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="ui-card p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
             <span>Strict Egress Firewall</span>
-            <Lock className="w-4 h-4 text-emerald-400" />
+            <Lock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-2xl font-bold text-emerald-400 mt-1">
-            {strictEgress ? 'ENFORCED' : 'OFF'}
+          <div className="text-xl font-semibold text-emerald-600 dark:text-emerald-400 mt-1">
+            {strictEgress ? 'Enforced' : 'Off'}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
             Blocks undeclared @connect egress
           </div>
         </div>
 
-        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="ui-card p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
             <span>Request Rate Limiter</span>
-            <ShieldCheck className="w-4 h-4 text-cyan-400" />
+            <ShieldCheck className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
           </div>
-          <div className="text-2xl font-bold text-cyan-400 mt-1">
-            {rateLimitActive ? '60 / min' : 'UNLIMITED'}
+          <div className="text-xl font-semibold tabular-nums text-cyan-600 dark:text-cyan-400 mt-1">
+            {rateLimitActive ? '60 / min' : 'Unlimited'}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Protects against DoS / runaway loops
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            Protects against runaway loops
           </div>
         </div>
 
-        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>SSRF & Private Host Filter</span>
-            <ShieldAlert className="w-4 h-4 text-amber-400" />
+        <div className="ui-card p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
+            <span>SSRF &amp; Private Host Filter</span>
+            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <div className="text-2xl font-bold text-amber-400 mt-1">
-            ACTIVE
+          <div className="text-xl font-semibold text-amber-600 dark:text-amber-400 mt-1">
+            Active
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Blocks 127.0.0.1, localhost, 169.254.x.x
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono">
+            Blocks 127.0.0.1 &amp; 169.254.x.x
           </div>
         </div>
       </div>
 
       {/* Global Egress Whitelist Controls */}
-      <div className="bg-slate-950 border border-slate-800 rounded-xl p-5">
-        <h2 className="text-sm font-bold text-white mb-2 flex items-center gap-2">
-          <Globe className="w-4 h-4 text-indigo-400" />
-          Global Egress Whitelist & Trusted Domains
+      <div className="ui-card p-5">
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-white mb-1.5 flex items-center gap-2">
+          <Globe className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+          <span>Global Egress Whitelist &amp; Trusted Domains</span>
         </h2>
-        <p className="text-xs text-slate-400 mb-4">
-          Scripts making outbound requests via <code className="text-indigo-300">GM_xmlhttpRequest</code> or <code className="text-indigo-300">autobrow.request</code> are restricted to their declared <code className="text-indigo-300">@connect</code> domains plus this global trustlist.
+        <p className="text-xs text-slate-600 dark:text-slate-300 mb-4 leading-relaxed">
+          Scripts making outbound requests via <code className="text-indigo-600 dark:text-indigo-300">GM_xmlhttpRequest</code> or <code className="text-indigo-600 dark:text-indigo-300">autobrow.request</code> are restricted to their declared <code className="text-indigo-600 dark:text-indigo-300">@connect</code> domains plus this trustlist.
         </p>
 
         <div className="flex flex-wrap gap-2 mb-3">
           {customAllowedHosts.map((host) => (
             <span
               key={host}
-              className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-slate-200"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-mono font-medium text-slate-800 dark:text-slate-200"
             >
               <span>{host}</span>
               <button
+                type="button"
                 onClick={() => handleRemoveHost(host)}
-                className="text-slate-400 hover:text-rose-400 transition-colors ml-1"
+                className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors ml-0.5 cursor-pointer"
                 title="Remove domain"
               >
                 <Trash2 className="w-3 h-3" />
@@ -238,12 +239,9 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
             value={newHostInput}
             onChange={(e) => setNewHostInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleAddHost()}
-            className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            className="ui-input flex-1 font-mono"
           />
-          <button
-            onClick={handleAddHost}
-            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
-          >
+          <button type="button" onClick={handleAddHost} className="ui-btn-primary">
             <Plus className="w-3.5 h-3.5" />
             <span>Add Host</span>
           </button>
@@ -251,29 +249,30 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
       </div>
 
       {/* Script Security & Permission Audit List */}
-      <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/40">
+      <div className="ui-card overflow-hidden">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950/50">
           <div>
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Shield className="w-4 h-4 text-emerald-400" />
-              Installed Script Security Audits ({scripts.length})
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Installed Script Security Audits ({scripts.length})</span>
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Evaluated against injection scope, network egress privileges, and prototype pollution risks.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-shrink-0">
             {/* Risk filter selector */}
-            <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5">
+            <div className="flex items-center bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-0.5">
               {(['all', 'high', 'medium', 'low'] as const).map((lvl) => (
                 <button
                   key={lvl}
+                  type="button"
                   onClick={() => setRiskFilter(lvl)}
-                  className={`px-2.5 py-1 text-xs capitalize rounded-md transition-colors ${
+                  className={`px-2.5 py-1 text-xs capitalize rounded-md font-medium transition-colors cursor-pointer ${
                     riskFilter === lvl
-                      ? 'bg-indigo-600 text-white font-semibold'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {lvl}
@@ -281,51 +280,51 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
               ))}
             </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <div className="relative w-48">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search scripts..."
+                placeholder="Search scripts…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-3 py-1 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                className="ui-input !pl-8 !py-1"
               />
             </div>
           </div>
         </div>
 
-        <div className="divide-y divide-slate-850">
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {filteredAudits.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
               No scripts match the selected filter.
             </div>
           ) : (
-            filteredAudits.map(({ script, riskLevel, riskReasons, hasBroadMatch, hasWildcardConnect }) => {
-              const badgeColor =
+            filteredAudits.map(({ script, riskLevel, riskReasons }) => {
+              const badgeClass =
                 riskLevel === 'high'
-                  ? 'bg-rose-950/60 border-rose-800/80 text-rose-300'
+                  ? 'ui-badge-rose uppercase'
                   : riskLevel === 'medium'
-                  ? 'bg-amber-950/60 border-amber-800/80 text-amber-300'
-                  : 'bg-emerald-950/60 border-emerald-800/80 text-emerald-300';
+                  ? 'ui-badge-amber uppercase'
+                  : 'ui-badge-emerald uppercase';
 
               return (
-                <div key={script.id} className="p-4 hover:bg-slate-900/40 transition-colors">
+                <div key={script.id} className="p-4 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors">
                   <div className="flex items-start justify-between gap-4">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-white">{script.name}</span>
-                        <span className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded border ${badgeColor}`}>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-sm text-slate-900 dark:text-slate-100">{script.name}</span>
+                        <span className={badgeClass}>
                           {riskLevel} risk
                         </span>
-                        <span className="text-xs text-slate-400 font-mono">v{script.version || '1.0.0'}</span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">v{script.version || '1.0.0'}</span>
                       </div>
 
                       {/* Reasons if any */}
                       {riskReasons.length > 0 && (
                         <div className="mt-2 space-y-1">
                           {riskReasons.map((r, i) => (
-                            <div key={i} className="text-xs text-amber-400/90 flex items-center gap-1.5">
-                              <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                            <div key={i} className="text-xs text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                               <span>{r}</span>
                             </div>
                           ))}
@@ -333,20 +332,20 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
                       )}
 
                       {/* Match and Connect details */}
-                      <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-                        <div className="bg-slate-900/60 p-2 rounded border border-slate-800">
-                          <span className="text-slate-400 font-semibold block mb-1">
+                      <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                        <div className="ui-subcard p-2.5">
+                          <span className="text-slate-500 dark:text-slate-400 font-medium block mb-1.5 text-[11px]">
                             Execution Match Targets ({script.matches.length}):
                           </span>
                           <div className="flex flex-wrap gap-1">
                             {script.matches.map((m, idx) => (
                               <span
                                 key={idx}
-                                className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                                className={
                                   m.includes('*://*/*') || m === '<all_urls>'
-                                    ? 'bg-rose-900/30 text-rose-300 border border-rose-800/40'
-                                    : 'bg-slate-800 text-slate-300'
-                                }`}
+                                    ? 'ui-badge-rose font-mono'
+                                    : 'ui-badge-neutral font-mono'
+                                }
                               >
                                 {m}
                               </span>
@@ -354,22 +353,18 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
                           </div>
                         </div>
 
-                        <div className="bg-slate-900/60 p-2 rounded border border-slate-800">
-                          <span className="text-slate-400 font-semibold block mb-1">
+                        <div className="ui-subcard p-2.5">
+                          <span className="text-slate-500 dark:text-slate-400 font-medium block mb-1.5 text-[11px]">
                             Outbound @connect Targets ({script.connects?.length || 0}):
                           </span>
                           {(!script.connects || script.connects.length === 0) ? (
-                            <span className="text-slate-400 text-[11px] italic">No outbound network connections declared</span>
+                            <span className="text-slate-500 dark:text-slate-400 text-[11px] italic">No outbound network connections declared</span>
                           ) : (
                             <div className="flex flex-wrap gap-1">
                               {script.connects.map((c, idx) => (
                                 <span
                                   key={idx}
-                                  className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
-                                    c === '*'
-                                      ? 'bg-rose-900/30 text-rose-300 border border-rose-800/40'
-                                      : 'bg-slate-800 text-emerald-300'
-                                  }`}
+                                  className={c === '*' ? 'ui-badge-rose font-mono' : 'ui-badge-emerald font-mono'}
                                 >
                                   {c}
                                 </span>
@@ -388,36 +383,32 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
       </div>
 
       {/* Live Egress Firewall Event Log */}
-      <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="p-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900/40">
+      <div className="ui-card overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/50">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
+            <ShieldAlert className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+            <h2 className="ui-section-label">
               Recent Egress Firewall Decisions
             </h2>
           </div>
-          <span className="text-[11px] text-slate-400">Live Traffic Monitor</span>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">Live Traffic Monitor</span>
         </div>
 
-        <div className="divide-y divide-slate-850 font-mono text-xs">
+        <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
           {auditLogs.map((log) => (
-            <div key={log.id} className="p-3 flex items-center justify-between gap-3 hover:bg-slate-900/30">
-              <div className="flex items-center gap-3">
-                <span className="text-slate-400 text-[11px]">{log.time}</span>
+            <div key={log.id} className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-850">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px] tabular-nums">{log.time}</span>
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                    log.status === 'allowed'
-                      ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                      : 'bg-rose-950 text-rose-400 border border-rose-800'
-                  }`}
+                  className={log.status === 'allowed' ? 'ui-badge-emerald uppercase' : 'ui-badge-rose uppercase'}
                 >
                   {log.status}
                 </span>
-                <span className="text-white font-sans font-medium text-xs">{log.script}</span>
+                <span className="text-slate-900 dark:text-slate-100 font-medium truncate">{log.script}</span>
                 <span className="text-slate-400">→</span>
-                <span className="text-indigo-300">{log.target}</span>
+                <span className="font-mono text-indigo-600 dark:text-indigo-300 truncate">{log.target}</span>
               </div>
-              <span className="text-[11px] text-slate-400 font-sans truncate max-w-sm" title={log.reason}>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-sm" title={log.reason}>
                 {log.reason}
               </span>
             </div>

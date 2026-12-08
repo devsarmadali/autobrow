@@ -1,6 +1,7 @@
 import { defineBackground } from 'wxt/utils/define-background';
-import { storage } from '../utils/storage';
+import { storage, isStarterTemplateScript } from '../utils/storage';
 import { doesScriptMatchUrl } from '../utils/matcher';
+import { EXTENSION_VERSION, getExtensionVersion } from '../utils/version';
 import { ExtensionMessage, UserScript } from '../types/script';
 import { parseUserScript } from '../utils/parser';
 import {
@@ -10,28 +11,65 @@ import {
   sanitizeStorageKey,
   sanitizeRequestHeaders,
   validateScriptConnect,
+  sanitizeScriptCode,
   RequestRateLimiter,
 } from '../utils/security';
 import { ScheduleEngine } from '../utils/automation-modules/scheduler';
 import { WebhookDispatcher } from '../utils/automation-modules/webhook-dispatcher';
+import { GistSyncEngine } from '../utils/automation-modules/gist-sync';
+import { GoogleDriveSyncEngine } from '../utils/automation-modules/google-drive-sync';
+import { buildUserScriptRuntimeHeader } from '../utils/userscript-polyfill';
+import {
+  executeTabScript,
+  getTab,
+  queryTabs,
+  sendTabMessage,
+  setActionBadgeBackgroundColor,
+  setActionBadgeText,
+  storageLocalSet,
+} from '../utils/webext';
+
+let activeRecordingCached: boolean | null = null;
 
 export default defineBackground(() => {
   console.log('[Autobrow] Background Service Worker initialized.');
 
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName === 'local' && changes.autobrow_active_recording_session) {
+        activeRecordingCached = !!changes.autobrow_active_recording_session.newValue?.isRecording;
+      }
+    });
+  }
+
   // Rate limiter instance: 60 burst capacity, refills at 30 requests/second
   const rateLimiter = new RequestRateLimiter(60, 30);
 
-  // Configure Chrome userScripts execution world CSP if available (Chrome 120+)
-  if (typeof chrome !== 'undefined' && (chrome as any).userScripts?.configureWorld) {
-    (chrome as any).userScripts.configureWorld({
-      csp: "script-src 'self' 'unsafe-eval' 'unsafe-inline';",
-    }).catch(() => {});
+  // Register enabled user scripts with Chrome's native userScripts engine
+  syncUserScriptsWithChrome();
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
+    chrome.runtime.onInstalled.addListener(() => {
+      syncUserScriptsWithChrome();
+      if (chrome.alarms?.create) {
+        chrome.alarms.create(GoogleDriveSyncEngine.ALARM_NAME, { periodInMinutes: 15 });
+      }
+      GoogleDriveSyncEngine.checkAndPullIfNewer().catch(() => {});
+    });
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
+    chrome.runtime.onStartup.addListener(() => {
+      syncUserScriptsWithChrome();
+      if (chrome.alarms?.create) {
+        chrome.alarms.create(GoogleDriveSyncEngine.ALARM_NAME, { periodInMinutes: 15 });
+      }
+      GoogleDriveSyncEngine.checkAndPullIfNewer().catch(() => {});
+    });
   }
 
   // Set action badge color to brand indigo
-  if (chrome.action?.setBadgeBackgroundColor) {
-    chrome.action.setBadgeBackgroundColor({ color: '#6366f1' });
-  }
+  setActionBadgeBackgroundColor('#6366f1');
 
   // Handle messages from content scripts and UI pages
   chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
@@ -47,18 +85,35 @@ export default defineBackground(() => {
     return true; // Keep sendResponse channel open for async replies
   });
 
-  // Debounced tab badge updater
+  // Keep-alive port connection for background automation tabs
+  if (chrome.runtime.onConnect) {
+    chrome.runtime.onConnect.addListener((port) => {
+      if (port.name === 'autobrow-keepalive') {
+        port.onMessage.addListener(() => {});
+      }
+    });
+  }
+
+  // Debounced tab badge updater (skip internal browser URLs)
   let badgeUpdateTimeout: any = null;
   const debouncedUpdateBadge = (tabId: number, url: string) => {
+    if (!url || !url.startsWith('http')) {
+      setActionBadgeText({ text: '', tabId });
+      return;
+    }
     clearTimeout(badgeUpdateTimeout);
     badgeUpdateTimeout = setTimeout(() => {
       updateTabBadge(tabId, url);
     }, 100);
   };
 
-  // Handle alarms for recurring scheduled automation tasks
+  // Handle alarms for recurring scheduled automation tasks & multi-PC Google Cloud Sync
   if (chrome.alarms?.onAlarm) {
     chrome.alarms.onAlarm.addListener(async (alarm) => {
+      if (alarm.name === GoogleDriveSyncEngine.ALARM_NAME) {
+        await GoogleDriveSyncEngine.checkAndPullIfNewer();
+        return;
+      }
       if (alarm.name.startsWith('autobrow_alarm_')) {
         const scheduleId = alarm.name.replace('autobrow_alarm_', '');
         console.log(`[Autobrow Scheduler] Triggered alarm: ${alarm.name}`);
@@ -67,9 +122,30 @@ export default defineBackground(() => {
     });
   }
 
-  // Update badge on tab navigation
+  // Handle global keyboard shortcuts (e.g. Alt+Shift+H to toggle Excel HUD)
+  if (chrome.commands?.onCommand) {
+    chrome.commands.onCommand.addListener(async (command) => {
+      if (command === 'toggle-excel-hud') {
+        try {
+          const [tab] = await queryTabs({ active: true, currentWindow: true });
+          if (tab?.id) {
+            const res = await sendTabMessage(tab.id, { type: 'TOGGLE_EXCEL_HUD' });
+            if (!res?.success) {
+              await injectExcelHud(tab.id, 'toggle');
+            }
+          }
+        } catch {}
+      }
+    });
+  }
+
+  // Update badge on active tab navigation and notify SPA route changes with zero DOM observers
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (changeInfo.status === 'complete' && tab.url) {
+    if (changeInfo.url && changeInfo.url.startsWith('http')) {
+      sendTabMessage(tabId, { type: 'CHATGPT_ROUTE_CHANGED', url: changeInfo.url });
+      if (tab.active) debouncedUpdateBadge(tabId, changeInfo.url);
+    }
+    if (changeInfo.status === 'complete' && tab.active && tab.url) {
       debouncedUpdateBadge(tabId, tab.url);
     }
   });
@@ -77,7 +153,7 @@ export default defineBackground(() => {
   // Update badge when switching active tabs
   chrome.tabs.onActivated.addListener(async (activeInfo) => {
     try {
-      const tab = await chrome.tabs.get(activeInfo.tabId);
+      const tab = await getTab(activeInfo.tabId);
       if (tab?.url) {
         debouncedUpdateBadge(activeInfo.tabId, tab.url);
       }
@@ -91,16 +167,19 @@ async function updateTabBadge(tabId: number, url: string) {
   try {
     const settings = await storage.getSettings();
     if (!settings.showBadgeCount) {
-      chrome.action.setBadgeText({ text: '', tabId });
+      await setActionBadgeText({ text: '', tabId });
       return;
     }
 
     const scripts = await storage.getScripts();
     const matchedCount = scripts.filter(
-      (s) => s.enabled && doesScriptMatchUrl(s, url)
+      (s) =>
+        s.enabled &&
+        (settings.enableStarterScripts || !isStarterTemplateScript(s)) &&
+        doesScriptMatchUrl(s, url)
     ).length;
 
-    chrome.action.setBadgeText({
+    await setActionBadgeText({
       text: matchedCount > 0 ? String(matchedCount) : '',
       tabId,
     });
@@ -116,11 +195,26 @@ async function handleMessage(
 ): Promise<any> {
   switch (message.type) {
     case 'GET_SCRIPTS_FOR_URL': {
-      const allScripts = await storage.getScripts();
+      const [allScripts, settings] = await Promise.all([
+        storage.getScripts(),
+        storage.getSettings(),
+      ]);
       const matched = allScripts.filter(
-        (s) => s.enabled && doesScriptMatchUrl(s, message.url)
+        (s) =>
+          s.enabled &&
+          (settings.enableStarterScripts || !isStarterTemplateScript(s)) &&
+          doesScriptMatchUrl(s, message.url)
       );
-      return { scripts: matched };
+      if (activeRecordingCached === null) {
+        const sess = await storage.get<any>('autobrow_active_recording_session', null);
+        activeRecordingCached = !!sess?.isRecording;
+      }
+      return {
+        scripts: matched,
+        hasActiveRecording: activeRecordingCached,
+        excelAutoMount: Boolean(settings.excelBatchAutoMount),
+        excelUrlPatterns: settings.excelBatchUrlPatterns,
+      };
     }
 
     case 'EXECUTE_GM_XHR': {
@@ -338,11 +432,11 @@ async function handleMessage(
         chrome.tabs.query({}, (tabs) => {
           tabs.forEach((tab) => {
             if (tab.id) {
-              chrome.tabs.sendMessage(tab.id, {
+              sendTabMessage(tab.id, {
                 type: 'CROSS_TAB_MESSAGE',
                 channel: message.channel,
                 payload: message.payload,
-              }).catch(() => {});
+              });
             }
           });
         });
@@ -360,8 +454,57 @@ async function handleMessage(
       return { logs };
     }
 
+    case 'GIST_TRIGGER_AUTO_SYNC':
+    case 'CLOUD_TRIGGER_AUTO_SYNC': {
+      GoogleDriveSyncEngine.triggerDebouncedAutoSync();
+      GistSyncEngine.triggerDebouncedAutoSync();
+      return { success: true };
+    }
+
+    case 'GOOGLE_SYNC_SIGN_IN': {
+      const res = await GoogleDriveSyncEngine.signInAndSync({ clientId: message.clientId });
+      if (res.success) {
+        await syncUserScriptsWithChrome();
+      }
+      return res;
+    }
+
+    case 'GOOGLE_SYNC_PUSH': {
+      return await GoogleDriveSyncEngine.pushToDrive();
+    }
+
+    case 'GOOGLE_SYNC_PULL': {
+      const res = await GoogleDriveSyncEngine.pullFromDrive({ mergeMode: 'smart_merge' });
+      if (res.success) {
+        await syncUserScriptsWithChrome();
+      }
+      return res;
+    }
+
+    case 'GOOGLE_SYNC_SIGN_OUT': {
+      await GoogleDriveSyncEngine.signOut();
+      return { success: true };
+    }
+
     case 'FINISH_RECORDING_SESSION': {
       const { scriptCode } = message;
+      let { macroWorkflow } = message;
+      if (!macroWorkflow && Array.isArray(message.actions) && message.actions.length > 0) {
+        macroWorkflow = {
+          id: 'macro_' + Date.now(),
+          name: 'Recorded Flow Macro',
+          description: `Converted ${message.actions.length} recorded actions`,
+          steps: message.actions.map((a: any, idx: number) => ({
+            id: `step_${idx + 1}`,
+            action: a.type,
+            selector: a.selector,
+            value: a.value,
+            delayAfterMs: a.delayFromPreviousMs || 300,
+          })),
+          createdAt: Date.now(),
+        };
+      }
+
       const { metadata } = parseUserScript(scriptCode);
       const newScript: UserScript = {
         id: 'script_' + Math.random().toString(36).slice(2, 10),
@@ -375,16 +518,24 @@ async function handleMessage(
 
       await storage.saveScript(newScript);
 
-      if (chrome.storage?.local) {
-        await chrome.storage.local.set({ autobrow_open_script_id: newScript.id });
+      if (macroWorkflow) {
+        const STORAGE_MACRO_KEY = 'autobrow_workflows';
+        const existingWfs = await storage.get<any[]>(STORAGE_MACRO_KEY, []);
+        const updatedWfs = [macroWorkflow, ...existingWfs.filter((w) => w.id !== macroWorkflow.id)];
+        await storage.set(STORAGE_MACRO_KEY, updatedWfs);
       }
+
+      await storageLocalSet({
+        autobrow_open_script_id: newScript.id,
+        autobrow_open_workflow_id: macroWorkflow?.id,
+      });
 
       if (chrome.notifications?.create) {
         chrome.notifications.create({
           type: 'basic',
           iconUrl: chrome.runtime.getURL('/icon/128.png'),
           title: 'Flow Recorded Successfully! 🎉',
-          message: `Saved "${newScript.name}" with ${message.actions?.length || 0} actions. Opening in Code Editor...`,
+          message: `Saved "${newScript.name}" & Macro Workflow (${message.actions?.length || 0} actions). Opening Dashboard...`,
         });
       }
 
@@ -392,19 +543,129 @@ async function handleMessage(
         chrome.runtime.openOptionsPage();
       }
 
-      return { success: true, scriptId: newScript.id };
+      return { success: true, scriptId: newScript.id, workflowId: macroWorkflow?.id };
+    }
+
+    case 'SYNC_USER_SCRIPTS': {
+      await syncUserScriptsWithChrome();
+      return { success: true };
+    }
+
+    case 'INJECT_EXCEL_HUD': {
+      if (!sender.tab?.id) return { success: false };
+      const ok = await injectExcelHud(sender.tab.id, message.action || 'mount');
+      return { success: ok };
+    }
+
+    case 'INJECT_RECORDER_RUNTIME': {
+      if (!sender.tab?.id) return { success: false };
+      const res = await executeTabScript(sender.tab.id, { files: ['recorder-runtime.js'] });
+      return { success: res !== null };
+    }
+
+    case 'INJECT_AUTOMATION_RUNTIME': {
+      if (!sender.tab?.id) return { success: false };
+      const res = await executeTabScript(sender.tab.id, { files: ['automation-runtime.js'] });
+      return { success: res !== null };
+    }
+
+    case 'BACKGROUND_KEEP_ALIVE': {
+      if (sender.tab?.id) {
+        executeTabScript(sender.tab.id, {
+          world: 'MAIN',
+          files: ['keepalive-main.js'],
+        }).catch(() => {});
+      }
+      return { success: true, timestamp: Date.now() };
     }
 
     case 'PING': {
       return {
         pong: true,
         timestamp: Date.now(),
-        version: chrome.runtime.getManifest?.()?.version || '1.0.0',
+        version: getExtensionVersion() || EXTENSION_VERSION,
         rateLimiterCapacity: rateLimiter.availableTokens,
       };
     }
 
     default:
       return { error: 'Unknown message type' };
+  }
+}
+
+async function injectExcelHud(
+  tabId: number,
+  _action: 'mount' | 'mount_manual' | 'toggle' = 'mount'
+): Promise<boolean> {
+  try {
+    const res = await executeTabScript(tabId, {
+      files: ['excel-hud.js'],
+    });
+    return res !== null;
+  } catch (err) {
+    console.debug('[Autobrow] Failed to inject excel-hud:', err);
+    return false;
+  }
+}
+
+async function syncUserScriptsWithChrome(): Promise<void> {
+  if (import.meta.env.BROWSER === 'firefox') {
+    return;
+  }
+
+  if (typeof chrome === 'undefined' || !(chrome as any).userScripts?.register) {
+    return;
+  }
+
+  try {
+    if ((chrome as any).userScripts.configureWorld) {
+      await (chrome as any).userScripts.configureWorld({
+        messaging: true,
+        csp: "script-src 'self' 'unsafe-eval' 'unsafe-inline';",
+      }).catch(() => {});
+    }
+
+    // Unregister all previously registered user scripts in one IPC call
+    if ((chrome as any).userScripts.unregister) {
+      await (chrome as any).userScripts.unregister().catch(() => {});
+    }
+
+    const [scripts, settings] = await Promise.all([
+      storage.getScripts(),
+      storage.getSettings(),
+    ]);
+    // Skip built-in native Excel runner and disabled starter templates
+    const enabledScripts = scripts.filter(
+      (s) =>
+        s.enabled &&
+        s.id !== 'script-chatgpt-excel-batch' &&
+        (settings.enableStarterScripts || !isStarterTemplateScript(s))
+    );
+
+    if (enabledScripts.length === 0) return;
+
+    const userScriptDefs = enabledScripts.map((script) => {
+      let runAt = 'document_idle';
+      if (script.runAt === 'document-start') runAt = 'document_start';
+      else if (script.runAt === 'document-body' || script.runAt === 'document-end') runAt = 'document_end';
+
+      const polyfillHeader = buildUserScriptRuntimeHeader(script);
+      const cleanCode = sanitizeScriptCode(script.code);
+      const combinedCode = `${polyfillHeader}\n${cleanCode}`;
+
+      return {
+        id: script.id,
+        matches: script.matches && script.matches.length > 0 ? script.matches : ['<all_urls>'],
+        excludeMatches: script.excludes && script.excludes.length > 0 ? script.excludes : undefined,
+        js: [{ code: combinedCode }],
+        runAt,
+        world: 'USER_SCRIPT',
+      };
+    });
+
+    await (chrome as any).userScripts.register(userScriptDefs);
+    console.log(`[Autobrow] Registered ${userScriptDefs.length} user script(s) via chrome.userScripts.`);
+  } catch (err) {
+    console.debug('[Autobrow] chrome.userScripts sync skipped:', err);
   }
 }

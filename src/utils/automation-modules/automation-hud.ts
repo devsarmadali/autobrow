@@ -43,7 +43,8 @@ export class AutomationHUDEngine {
       bottom: 24px;
       left: 24px;
       z-index: 2147483646;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
       user-select: none;
     `;
 
@@ -103,7 +104,7 @@ export class AutomationHUDEngine {
     const title = this.options.title || 'Autobrow Automation';
     const initialMsg = this.options.initialMessage || 'Executing script...';
 
-    const style = `
+    const styleText = `
       * { box-sizing: border-box; margin: 0; padding: 0; }
       .hud-container {
         width: 320px;
@@ -192,28 +193,77 @@ export class AutomationHUDEngine {
       }
     `;
 
-    this.shadowRoot.innerHTML = `
-      <style>${style}</style>
-      <div class="hud-container" id="hud-container">
-        <div class="hud-header">
-          <div class="hud-title-group">
-            <span class="hud-pulse" id="hud-pulse"></span>
-            <span class="hud-title">${title}</span>
+    const mkEl = (tag: string, className?: string, id?: string, text?: string): HTMLElement => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (id) node.id = id;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+
+    if (typeof (this.shadowRoot as any).appendChild === 'function') {
+      if (typeof (this.shadowRoot as any).replaceChildren === 'function') {
+        (this.shadowRoot as any).replaceChildren();
+      }
+      const styleEl = document.createElement('style');
+      styleEl.textContent = styleText;
+
+      const container = mkEl('div', 'hud-container', 'hud-container');
+      const header = mkEl('div', 'hud-header');
+      const titleGroup = mkEl('div', 'hud-title-group');
+      titleGroup.appendChild(mkEl('span', 'hud-pulse', 'hud-pulse'));
+      titleGroup.appendChild(mkEl('span', 'hud-title', 'hud-title', title));
+
+      const btnGroup = mkEl('div', 'hud-btn-group');
+      btnGroup.appendChild(mkEl('button', 'hud-btn', 'hud-pause-btn', 'Pause'));
+      btnGroup.appendChild(mkEl('button', 'hud-btn', 'hud-close-btn', '×'));
+
+      header.appendChild(titleGroup);
+      header.appendChild(btnGroup);
+
+      const track = mkEl('div', 'hud-progress-track');
+      track.appendChild(mkEl('div', 'hud-progress-fill', 'hud-progress-fill'));
+
+      const footer = mkEl('div', 'hud-footer');
+      footer.appendChild(mkEl('span', 'hud-status', 'hud-status', initialMsg));
+      footer.appendChild(mkEl('span', 'hud-counter', 'hud-counter', `0 / ${this.totalSteps}`));
+
+      container.appendChild(header);
+      container.appendChild(track);
+      container.appendChild(footer);
+
+      this.shadowRoot.appendChild(styleEl);
+      this.shadowRoot.appendChild(container);
+    } else {
+      // Static template fallback for test mocks lacking ShadowRoot.appendChild (zero dynamic variables in innerHTML)
+      this.shadowRoot.innerHTML = `
+        <div class="hud-container" id="hud-container">
+          <div class="hud-header">
+            <div class="hud-title-group">
+              <span class="hud-pulse" id="hud-pulse"></span>
+              <span class="hud-title" id="hud-title">Autobrow Automation</span>
+            </div>
+            <div class="hud-btn-group">
+              <button class="hud-btn" id="hud-pause-btn">Pause</button>
+              <button class="hud-btn" id="hud-close-btn">×</button>
+            </div>
           </div>
-          <div class="hud-btn-group">
-            <button class="hud-btn" id="hud-pause-btn">Pause</button>
-            <button class="hud-btn" id="hud-close-btn">×</button>
+          <div class="hud-progress-track">
+            <div class="hud-progress-fill" id="hud-progress-fill"></div>
+          </div>
+          <div class="hud-footer">
+            <span class="hud-status" id="hud-status">Executing script...</span>
+            <span class="hud-counter" id="hud-counter">0 / 100</span>
           </div>
         </div>
-        <div class="hud-progress-track">
-          <div class="hud-progress-fill" id="hud-progress-fill"></div>
-        </div>
-        <div class="hud-footer">
-          <span class="hud-status" id="hud-status">${initialMsg}</span>
-          <span class="hud-counter" id="hud-counter">0 / ${this.totalSteps}</span>
-        </div>
-      </div>
-    `;
+      `;
+      const titleEl = this.shadowRoot.querySelector('.hud-title') || this.shadowRoot.getElementById('hud-title');
+      if (titleEl) titleEl.textContent = title;
+      const statusEl = this.shadowRoot.getElementById('hud-status');
+      if (statusEl) statusEl.textContent = initialMsg;
+      const counterEl = this.shadowRoot.getElementById('hud-counter');
+      if (counterEl) counterEl.textContent = `0 / ${this.totalSteps}`;
+    }
 
     // Bind controls
     const pauseBtn = this.shadowRoot.getElementById('hud-pause-btn');

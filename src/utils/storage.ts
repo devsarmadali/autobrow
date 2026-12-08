@@ -1,19 +1,44 @@
 import { UserScript, CVProfile, ScriptLog, ScrapedDataset } from '../types/script';
+import { sanitizeScriptCode } from './security';
+import { EXCEL_BATCH_MATCH_PATTERNS, EXCEL_BATCH_TARGET_URL, normalizeExcelUrlPatterns } from './matcher';
+import { sendRuntimeMessage } from './webext';
 
 const STORAGE_KEYS = {
   SCRIPTS: 'autobrow_scripts',
+  DELETED_SCRIPTS: 'autobrow_deleted_script_ids',
   CV_PROFILES: 'autobrow_cv_profiles',
   LOGS: 'autobrow_logs',
   SETTINGS: 'autobrow_settings',
   SCRIPT_STORAGE_PREFIX: 'autobrow_gm_',
   DATASETS: 'autobrow_datasets',
+  MIGRATION_V13: 'autobrow_migration_v13_done',
 };
+
+export const EXCEL_DEFAULT_MAX_ROWS = 500;
+
+export const STARTER_SCRIPT_IDS = [
+  'script-cv-autofill',
+  'script-batch-clicker',
+  'script-file-downloader',
+  'script-chatgpt-excel-batch',
+] as const;
+
+export function isStarterTemplateScript(script: Pick<UserScript, 'id'>): boolean {
+  return (STARTER_SCRIPT_IDS as readonly string[]).includes(script.id);
+}
 
 export interface ExtensionSettings {
   showBadgeCount: boolean;
   developerModeNoticeDismissed: boolean;
   theme: 'dark' | 'light' | 'system';
   logRetentionLimit: number;
+  excelBatchUrlPatterns?: string[];
+  /** When false (default), Excel Batch HUD never auto-opens on page load; user launches it manually via Popup or Alt+Shift+H. */
+  excelBatchAutoMount?: boolean;
+  /** Maximum spreadsheet rows loaded per Excel Batch session (default 500). */
+  excelMaxRows?: number;
+  /** When false (default), built-in starter/template scripts stay disabled unless enabled here or remixed into a custom script. */
+  enableStarterScripts?: boolean;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -21,6 +46,10 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   developerModeNoticeDismissed: false,
   theme: 'light',
   logRetentionLimit: 200,
+  excelBatchUrlPatterns: [...EXCEL_BATCH_MATCH_PATTERNS],
+  excelBatchAutoMount: false,
+  excelMaxRows: EXCEL_DEFAULT_MAX_ROWS,
+  enableStarterScripts: false,
 };
 
 export const DEFAULT_CV_PROFILE: CVProfile = {
@@ -222,6 +251,40 @@ export const INITIAL_SCRIPTS: UserScript[] = [
   // autobrow.download('https://example.com/sample.pdf', 'my-document.pdf');
 })();`,
   },
+  {
+    id: 'script-chatgpt-excel-batch',
+    name: 'ChatGPT KnowSights - Excel Batch Image Generator',
+    namespace: 'autobrow',
+    version: '1.3.0',
+    description: 'Loads an Excel (.xlsx / .csv) file, loops through up to 500 rows, pastes into input, triggers generation, waits, and auto-downloads generated images.',
+    author: 'Autobrow',
+    matches: [...EXCEL_BATCH_MATCH_PATTERNS],
+    includes: [],
+    excludes: [],
+    runAt: 'document-idle',
+    grants: ['GM_download', 'GM_notification', 'GM_log'],
+    enabled: false,
+    createdAt: Date.now() - 10000000,
+    updatedAt: Date.now(),
+    tags: ['excel', 'batch', 'chatgpt', 'knowsights', 'downloader'],
+    code: `// ==UserScript==
+// @name         ChatGPT KnowSights - Excel Batch Image Generator
+// @namespace    autobrow
+// @version      1.3.0
+// @description  Automates prompt entry into ProseMirror composer, submits to KnowSights, waits for generated image, and downloads result.
+// @match        ${EXCEL_BATCH_TARGET_URL}*
+// @run-at       document-idle
+// @grant        GM_download
+// @grant        GM_notification
+// @grant        GM_log
+// @tag          excel
+// @tag          batch
+// @tag          chatgpt
+// ==/UserScript==
+
+// Natively executed by Autobrow ExcelBatchRunner
+`,
+  },
 ];
 
 /**
@@ -229,6 +292,18 @@ export const INITIAL_SCRIPTS: UserScript[] = [
  */
 class ExtensionStorage {
   private inMemoryFallback = new Map<string, any>();
+  private scriptsCache: UserScript[] | null = null;
+  private settingsCache: ExtensionSettings | null = null;
+
+  constructor() {
+    if (typeof chrome !== 'undefined' && chrome?.storage?.onChanged?.addListener) {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== 'local') return;
+        if (changes[STORAGE_KEYS.SCRIPTS]) this.scriptsCache = null;
+        if (changes[STORAGE_KEYS.SETTINGS]) this.settingsCache = null;
+      });
+    }
+  }
 
   private hasChromeStorage(): boolean {
     return typeof chrome !== 'undefined' && !!chrome?.storage?.local;
@@ -260,6 +335,9 @@ class ExtensionStorage {
   }
 
   async set<T>(key: string, value: T): Promise<void> {
+    if (key === STORAGE_KEYS.SCRIPTS) this.scriptsCache = null;
+    if (key === STORAGE_KEYS.SETTINGS) this.settingsCache = null;
+
     if (this.hasChromeStorage()) {
       return new Promise((resolve) => {
         chrome.storage.local.set({ [key]: value }, () => resolve());
@@ -296,13 +374,59 @@ class ExtensionStorage {
   // --- High Level Methods ---
 
   async getScripts(): Promise<UserScript[]> {
+    if (this.scriptsCache) {
+      return this.scriptsCache;
+    }
     const scripts = await this.get<UserScript[]>(STORAGE_KEYS.SCRIPTS, []);
     if (!scripts || scripts.length === 0) {
       // Seed with initial sample scripts on first load
       await this.set(STORAGE_KEYS.SCRIPTS, INITIAL_SCRIPTS);
+      this.scriptsCache = INITIAL_SCRIPTS;
       return INITIAL_SCRIPTS;
     }
-    return scripts;
+
+    // One-time v1.3 migration: ensure built-in starter/template scripts (including Excel Batch HUD)
+    // are disabled by default so nothing auto-runs unless explicitly enabled by the user.
+    let modified = false;
+    const migratedV13 = await this.get<boolean>(STORAGE_KEYS.MIGRATION_V13, false);
+    if (!migratedV13) {
+      await this.set(STORAGE_KEYS.MIGRATION_V13, true);
+      for (let i = 0; i < scripts.length; i++) {
+        const s = scripts[i];
+        if (isStarterTemplateScript(s)) {
+          if (s.enabled) {
+            scripts[i] = { ...s, enabled: false };
+            modified = true;
+          }
+          if (s.id === 'script-chatgpt-excel-batch' && s.description?.includes('~200 rows')) {
+            scripts[i] = {
+              ...scripts[i],
+              version: '1.3.0',
+              description: s.description.replace('~200 rows', 'up to 500 rows'),
+            };
+            modified = true;
+          }
+        }
+      }
+    }
+
+    const sanitized = scripts.map((s) => {
+      if (!s.code) return s;
+      const cleanCode = sanitizeScriptCode(s.code);
+      if (cleanCode !== s.code) {
+        modified = true;
+        return { ...s, code: cleanCode };
+      }
+      return s;
+    });
+
+    if (modified) {
+      this.set(STORAGE_KEYS.SCRIPTS, sanitized).catch(() => {});
+      sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
+    }
+
+    this.scriptsCache = sanitized;
+    return sanitized;
   }
 
   async getScript(id: string): Promise<UserScript | null> {
@@ -314,6 +438,9 @@ class ExtensionStorage {
     const scripts = await this.getScripts();
     const index = scripts.findIndex((s) => s.id === script.id);
     script.updatedAt = Date.now();
+    if (script.code) {
+      script.code = sanitizeScriptCode(script.code);
+    }
 
     if (index >= 0) {
       scripts[index] = script;
@@ -322,13 +449,87 @@ class ExtensionStorage {
     }
 
     await this.set(STORAGE_KEYS.SCRIPTS, scripts);
+    this.scriptsCache = scripts;
+    await this.unmarkDeletedScriptIds([script.id]);
+    this.notifyCloudSync();
+  }
+
+  async saveScriptsBulk(
+    incoming: UserScript[],
+    options: { syncCloud?: boolean; replaceAll?: boolean } = {}
+  ): Promise<void> {
+    if (!Array.isArray(incoming)) return;
+    const now = Date.now();
+    if (options.replaceAll) {
+      const sanitizedList = incoming.map((rawScript) => ({
+        ...rawScript,
+        updatedAt: rawScript.updatedAt || now,
+        code: rawScript.code ? sanitizeScriptCode(rawScript.code) : rawScript.code,
+      }));
+      await this.set(STORAGE_KEYS.SCRIPTS, sanitizedList);
+      this.scriptsCache = sanitizedList;
+      if (options.syncCloud !== false) {
+        this.notifyCloudSync();
+      }
+      return;
+    }
+
+    if (incoming.length === 0) return;
+    const scripts = [...(await this.getScripts())];
+    for (const rawScript of incoming) {
+      const script: UserScript = {
+        ...rawScript,
+        updatedAt: rawScript.updatedAt || now,
+        code: rawScript.code ? sanitizeScriptCode(rawScript.code) : rawScript.code,
+      };
+      const index = scripts.findIndex((s) => s.id === script.id);
+      if (index >= 0) {
+        scripts[index] = script;
+      } else {
+        scripts.unshift(script);
+      }
+    }
+    await this.set(STORAGE_KEYS.SCRIPTS, scripts);
+    this.scriptsCache = scripts;
+    await this.unmarkDeletedScriptIds(incoming.map((s) => s.id));
+    if (options.syncCloud !== false) {
+      this.notifyCloudSync();
+    }
+  }
+
+  async getDeletedScriptIds(): Promise<Record<string, number>> {
+    return this.get<Record<string, number>>(STORAGE_KEYS.DELETED_SCRIPTS, {});
+  }
+
+  async setDeletedScriptIds(map: Record<string, number>): Promise<void> {
+    await this.set(STORAGE_KEYS.DELETED_SCRIPTS, map);
+  }
+
+  private async unmarkDeletedScriptIds(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    const map = await this.getDeletedScriptIds();
+    let changed = false;
+    for (const id of ids) {
+      if (id && map[id] !== undefined) {
+        delete map[id];
+        changed = true;
+      }
+    }
+    if (changed) {
+      await this.set(STORAGE_KEYS.DELETED_SCRIPTS, map);
+    }
   }
 
   async deleteScript(id: string): Promise<void> {
     const scripts = await this.getScripts();
     const filtered = scripts.filter((s) => s.id !== id);
     await this.set(STORAGE_KEYS.SCRIPTS, filtered);
+    this.scriptsCache = filtered;
+    const deletedMap = await this.getDeletedScriptIds();
+    deletedMap[id] = Date.now();
+    await this.set(STORAGE_KEYS.DELETED_SCRIPTS, deletedMap);
     await this.remove(`${STORAGE_KEYS.SCRIPT_STORAGE_PREFIX}${id}`);
+    this.notifyCloudSync();
   }
 
   async toggleScript(id: string, enabled: boolean): Promise<void> {
@@ -338,6 +539,8 @@ class ExtensionStorage {
       target.enabled = enabled;
       target.updatedAt = Date.now();
       await this.set(STORAGE_KEYS.SCRIPTS, scripts);
+      this.scriptsCache = scripts;
+      this.notifyCloudSync();
     }
   }
 
@@ -359,6 +562,24 @@ class ExtensionStorage {
       profiles.push(profile);
     }
     await this.set(STORAGE_KEYS.CV_PROFILES, profiles);
+    this.notifyCloudSync();
+  }
+
+  async saveCVProfilesBulk(incoming: CVProfile[], options: { syncCloud?: boolean } = {}): Promise<void> {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    const profiles = [...(await this.getCVProfiles())];
+    for (const profile of incoming) {
+      const index = profiles.findIndex((p) => p.id === profile.id);
+      if (index >= 0) {
+        profiles[index] = profile;
+      } else {
+        profiles.push(profile);
+      }
+    }
+    await this.set(STORAGE_KEYS.CV_PROFILES, profiles);
+    if (options.syncCloud !== false) {
+      this.notifyCloudSync();
+    }
   }
 
   async deleteCVProfile(id: string): Promise<void> {
@@ -398,13 +619,78 @@ class ExtensionStorage {
   // --- Settings ---
 
   async getSettings(): Promise<ExtensionSettings> {
-    return this.get<ExtensionSettings>(STORAGE_KEYS.SETTINGS, DEFAULT_SETTINGS);
+    if (this.settingsCache) {
+      return this.settingsCache;
+    }
+    const stored = await this.get<Partial<ExtensionSettings>>(STORAGE_KEYS.SETTINGS, DEFAULT_SETTINGS);
+    const merged: ExtensionSettings = {
+      ...DEFAULT_SETTINGS,
+      ...(stored || {}),
+      excelBatchUrlPatterns:
+        stored && Array.isArray(stored.excelBatchUrlPatterns)
+          ? stored.excelBatchUrlPatterns
+          : [...EXCEL_BATCH_MATCH_PATTERNS],
+    };
+    this.settingsCache = merged;
+    return merged;
   }
 
-  async saveSettings(settings: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+  async saveSettings(
+    settings: Partial<ExtensionSettings>,
+    options: { syncCloud?: boolean } = {}
+  ): Promise<ExtensionSettings> {
     const current = await this.getSettings();
-    const updated = { ...current, ...settings };
+    const nextSettings: Partial<ExtensionSettings> = { ...settings };
+    if (nextSettings.excelBatchUrlPatterns !== undefined) {
+      nextSettings.excelBatchUrlPatterns = normalizeExcelUrlPatterns(nextSettings.excelBatchUrlPatterns);
+    }
+    const updated = { ...current, ...nextSettings };
     await this.set(STORAGE_KEYS.SETTINGS, updated);
+    this.settingsCache = updated;
+
+    if (nextSettings.excelBatchUrlPatterns !== undefined) {
+      try {
+        const scripts = await this.get<UserScript[]>(STORAGE_KEYS.SCRIPTS, []);
+        let scriptsUpdated = false;
+        const nextScripts = (scripts || []).map((s) => {
+          if (s.id === 'script-chatgpt-excel-batch') {
+            scriptsUpdated = true;
+            return {
+              ...s,
+              matches: [...nextSettings.excelBatchUrlPatterns!],
+              updatedAt: Date.now(),
+            };
+          }
+          return s;
+        });
+        if (scriptsUpdated) {
+          await this.set(STORAGE_KEYS.SCRIPTS, nextScripts);
+          this.scriptsCache = nextScripts;
+        }
+      } catch {}
+    }
+
+    if (nextSettings.enableStarterScripts === false) {
+      try {
+        const scripts = await this.get<UserScript[]>(STORAGE_KEYS.SCRIPTS, []);
+        let disabledAny = false;
+        const nextScripts = (scripts || []).map((s) => {
+          if (isStarterTemplateScript(s) && s.enabled) {
+            disabledAny = true;
+            return { ...s, enabled: false, updatedAt: Date.now() };
+          }
+          return s;
+        });
+        if (disabledAny) {
+          await this.set(STORAGE_KEYS.SCRIPTS, nextScripts);
+          this.scriptsCache = nextScripts;
+        }
+      } catch {}
+    }
+
+    if (options.syncCloud !== false) {
+      this.notifyCloudSync();
+    }
     return updated;
   }
 
@@ -494,6 +780,10 @@ class ExtensionStorage {
 
   async clearDatasets(): Promise<void> {
     await this.set(STORAGE_KEYS.DATASETS, []);
+  }
+
+  private notifyCloudSync(): void {
+    sendRuntimeMessage({ type: 'CLOUD_TRIGGER_AUTO_SYNC' });
   }
 }
 

@@ -1,0 +1,135 @@
+/**
+ * Single source of truth for Autobrow extension version and structured release history.
+ */
+
+export const EXTENSION_VERSION = '1.4.5';
+
+export interface VersionReleaseEntry {
+  version: string;
+  date: string;
+  title: string;
+  tag: 'Latest' | 'Release' | 'Initial';
+  highlights: string[];
+}
+
+export const VERSION_HISTORY: VersionReleaseEntry[] = [
+  {
+    version: '1.4.5',
+    date: '2026-12-08',
+    title: 'GitHub Releases Auto-Update Pipeline for Self-Hosted Firefox .xpi',
+    tag: 'Latest',
+    highlights: [
+      'Added automated GitHub Actions build, Mozilla AMO signing, updates.json SHA-256 manifest generation, and GitHub Release publishing on version bumps.',
+      'Embedded gecko.update_url support for automatic in-place Firefox extension updates across future releases.',
+    ],
+  },
+  {
+    version: '1.4.4',
+    date: '2026-12-07',
+    title: 'Static-File Injection, Clean Manifests & Safe DOM Tests',
+    tag: 'Release',
+    highlights: [
+      'Replaced dynamic MAIN-world keep-alive and HUD pending-action function injections with packaged static entrypoints (keepalive-main.js), removing all tabs.executeScript({ code }) and inline <script> string injection.',
+      'Stripped Firefox-only browser_specific_settings keys from Chrome MV3 manifests while preserving Gecko and Gecko Android metadata on Firefox builds.',
+      'Added dedicated unit tests covering XSS-safe DOM builders (dom-safe.ts) and zero-eval tab script dispatch (runSafeScriptInTab).',
+    ],
+  },
+  {
+    version: '1.4.3',
+    date: '2026-12-07',
+    title: 'AMO & Store Security Hardening Pass',
+    tag: 'Release',
+    highlights: [
+      'Removed all dynamic eval / new Function() execution paths across automation runtime, scheduler, batch orchestrator, and editor test runner in favor of native chrome.userScripts.execute() and direct message dispatch.',
+      'Replaced all dynamic innerHTML updates across Excel Batch HUD, Automation HUD, Toast notifications, and ProseMirror fallbacks with safe createElement/textContent DOM nodes.',
+      'Configured unminified readable Firefox bundles, Firefox Android min-version metadata, and compile-time elimination of Chrome-only APIs from Firefox builds.',
+    ],
+  },
+  {
+    version: '1.4.2',
+    date: '2026-11-29',
+    title: 'Strict Per-Turn Image Completion & Alternate-Row Skip Fix',
+    tag: 'Release',
+    highlights: [
+      'Enforced strict per-turn image ownership and a 3-second quiet stability window so late-finishing images from a previous turn or Stop-button flickers cannot skip the next row in normal or missed-row re-run mode.',
+      'Added pre-paste generation wait so the next prompt is never pasted/submitted while the previous image is still generating, plus enhanced progressbar / "Creating image" detection and composer text checks.',
+    ],
+  },
+  {
+    version: '1.4.1',
+    date: '2026-11-29',
+    title: 'Collapsible Re-run Missed Rows / Scenes Selector in Excel Batch HUD',
+    tag: 'Release',
+    highlights: [
+      'Added a collapsible "Re-run Missed Rows / Scenes" drawer inside the Excel Batch HUD so users can paste missed row/scene numbers (one per line, commas, or ranges) and re-run only those prompts without losing overall batch progress.',
+      'Supports both Scene/Prompt numbering (1 = first prompt after header) and raw Excel Row numbering (Row 1 = Header).',
+    ],
+  },
+  {
+    version: '1.4.0',
+    date: '2026-11-28',
+    title: 'Google Account Sign-In & Cross-PC Cloud Sync (Google Drive AppData)',
+    tag: 'Release',
+    highlights: [
+      'Added Sign in with Google (OAuth 2.0) to store each user’s scripts, settings, CV profiles, macros, schedules, encrypted vault, and Excel batch sessions in their private Google Drive appDataFolder.',
+      'Automatic cross-PC & cross-browser hydration on sign-in with smart timestamp merging, deletion tombstones, silent token refresh, and background multi-PC polling.',
+      'Preserved GitHub Private Gist sync alongside Google Account Sync as an optional developer backup.',
+    ],
+  },
+  {
+    version: '1.3.0',
+    date: '2026-11-28',
+    title: 'On-Demand Excel HUD, Multi-Site URL Rules, 500-Row Engine & Version History',
+    tag: 'Release',
+    highlights: [
+      'Disabled automatic Excel Batch HUD popup on ChatGPT page loads by default — launch cleanly via Popup or Alt+Shift+H, or opt in to auto-open per site in Settings.',
+      'Made Excel Batch HUD target websites & URL patterns configurable for any domain or project URL.',
+      'Expanded Excel Batch Runner batch capacity from 200 rows to 500 rows per spreadsheet session.',
+      'Kept all built-in starter & automation template scripts disabled by default unless explicitly enabled in Settings or remixed for custom use.',
+      'Added dynamic manifest version synchronization and this in-app Version History changelog.',
+    ],
+  },
+  {
+    version: '1.2.0',
+    date: '2026-11-27',
+    title: 'Minimalist UI/UX Redesign & High-Contrast Dual Theme',
+    tag: 'Release',
+    highlights: [
+      'Redesigned Popup and Options Dashboard with sleek hairline script rows, unified launcher controls, and on-demand collapsible utilities.',
+      'Standardized Inter + JetBrains Mono typography scale and WCAG-compliant dark/light Slate surfaces across all views and floating HUDs.',
+    ],
+  },
+  {
+    version: '1.1.0',
+    date: '2026-11-25',
+    title: 'Lazy Runtime Architecture & Resilient ChatGPT Image Recovery',
+    tag: 'Release',
+    highlights: [
+      'Decoupled content script into an ultra-lightweight bootstrapper with on-demand injection for Excel HUD, Recorder, and Userscript runtimes.',
+      'Added generated-image placeholder detection, unavailable-preview tile Retry recovery, and 30s-to-15m automatic error backoff.',
+    ],
+  },
+  {
+    version: '1.0.0',
+    date: '2026-11-12',
+    title: 'Initial Autobrow Automation Suite',
+    tag: 'Initial',
+    highlights: [
+      'Userscript manager with GM_* bridge, MV3 chrome.userScripts & Firefox support, Smart CV Autofill, Macro Studio, Credential Vault, and Gist Cloud Sync.',
+    ],
+  },
+];
+
+/**
+ * Reads the live extension version from the browser manifest when available,
+ * falling back to EXTENSION_VERSION in non-extension or test environments.
+ */
+export function getExtensionVersion(): string {
+  try {
+    if (typeof chrome !== 'undefined' && typeof chrome.runtime?.getManifest === 'function') {
+      const manifestVersion = chrome.runtime.getManifest()?.version;
+      if (manifestVersion) return manifestVersion;
+    }
+  } catch {}
+  return EXTENSION_VERSION;
+}

@@ -3,178 +3,155 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  html.light,
+  html[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  html.dark,
+  html[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
   body {
-    @apply font-sans antialiased;
+    @apply font-sans text-xs leading-5 bg-slate-50 text-slate-900 dark:bg-slate-925 dark:text-slate-100 antialiased;
+  }
+
+  /* Ensure native dropdown <option> items remain crisp & legible on Dark Mode in Windows/Linux browsers */
+  html.dark option,
+  html[data-theme="dark"] option {
+    background-color: #0f172a;
+    color: #f1f5f9;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    @apply font-mono;
   }
 }
 
 /* =========================================================================
-   Light Theme (Clean, Crisp, Modern Productivity Interface)
+   Standardized Design System Primitives (Typography, Surfaces, Controls)
+   4-Step Typographic Scale:
+   - View Title:  16px (text-base font-semibold tracking-tight)
+   - Card Title:  14px (text-sm font-semibold)
+   - Body / UI:   12px (text-xs)
+   - Meta / Pill: 11px (text-[11px])
    ========================================================================= */
-html[data-theme="light"],
-html.light {
-  color-scheme: light;
+@layer components {
+  .ui-view-header {
+    @apply flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800 flex-shrink-0;
+  }
+
+  .ui-view-title {
+    @apply text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2;
+  }
+
+  .ui-view-subtitle {
+    @apply text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed;
+  }
+
+  .ui-section-label {
+    @apply text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400;
+  }
+
+  .ui-card {
+    @apply bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs;
+  }
+
+  .ui-subcard {
+    @apply bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg;
+  }
+
+  .ui-label {
+    @apply block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1;
+  }
+
+  .ui-input {
+    @apply w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition-colors disabled:opacity-50;
+  }
+
+  .ui-select {
+    @apply bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition-colors disabled:opacity-50;
+  }
+
+  .ui-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-colors disabled:opacity-50 cursor-pointer;
+  }
+
+  .ui-btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-750 dark:text-slate-200 dark:border-slate-700 shadow-xs transition-colors disabled:opacity-50 cursor-pointer;
+  }
+
+  .ui-btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors disabled:opacity-50 cursor-pointer;
+  }
+
+  .ui-badge-indigo {
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30;
+  }
+
+  .ui-badge-emerald {
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30;
+  }
+
+  .ui-badge-amber {
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30;
+  }
+
+  .ui-badge-rose {
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30;
+  }
+
+  .ui-badge-neutral {
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700;
+  }
 }
 
-html[data-theme="light"] body,
-html.light body {
-  background-color: #f8fafc !important;
-  color: #0f172a !important;
-}
-
-/* Base Layout Containers & Panels */
-html[data-theme="light"] .bg-slate-900,
-html.light .bg-slate-900 {
-  background-color: #f8fafc !important;
-  color: #0f172a !important;
-}
-
-html[data-theme="light"] .bg-slate-950,
-html.light .bg-slate-950 {
-  background-color: #ffffff !important;
-  border-color: #e2e8f0 !important;
-  color: #0f172a !important;
-}
-
-html[data-theme="light"] .bg-slate-850,
-html.light .bg-slate-850 {
-  background-color: #ffffff !important;
-  border-color: #e2e8f0 !important;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
-  color: #0f172a !important;
-}
-
-html[data-theme="light"] .bg-slate-800,
-html.light .bg-slate-800 {
-  background-color: #f1f5f9 !important;
-  border-color: #e2e8f0 !important;
-  color: #1e293b !important;
-}
-
-/* Text Hierarchy */
-html[data-theme="light"] .text-white,
-html.light .text-white {
-  color: #0f172a !important;
-}
-
-html[data-theme="light"] .text-slate-100,
-html.light .text-slate-100 {
-  color: #0f172a !important;
-}
-
-html[data-theme="light"] .text-slate-200,
-html.light .text-slate-200 {
-  color: #1e293b !important;
-}
-
-html[data-theme="light"] .text-slate-300,
-html.light .text-slate-300 {
-  color: #334155 !important;
-}
-
-html[data-theme="light"] .text-slate-400,
-html.light .text-slate-400 {
-  color: #64748b !important;
-}
-
-html[data-theme="light"] .text-slate-500,
-html.light .text-slate-500 {
-  color: #64748b !important;
-}
-
-/* Borders */
-html[data-theme="light"] .border-slate-800,
-html.light .border-slate-800 {
-  border-color: #e2e8f0 !important;
-}
-
-html[data-theme="light"] .border-slate-700,
-html.light .border-slate-700 {
-  border-color: #cbd5e1 !important;
-}
-
-/* Interactive Hover States */
-html[data-theme="light"] .hover\:bg-slate-900:hover,
-html.light .hover\:bg-slate-900:hover {
-  background-color: #f1f5f9 !important;
-}
-
-html[data-theme="light"] .hover\:bg-slate-850:hover,
-html.light .hover\:bg-slate-850:hover {
-  background-color: #f8fafc !important;
-}
-
-html[data-theme="light"] .hover\:bg-slate-800:hover,
-html.light .hover\:bg-slate-800:hover {
-  background-color: #e2e8f0 !important;
-}
-
-html[data-theme="light"] .hover\:bg-slate-700:hover,
-html.light .hover\:bg-slate-700:hover {
-  background-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] .hover\:text-slate-100:hover,
-html.light .hover\:text-slate-100:hover {
-  color: #0f172a !important;
-}
-
-html[data-theme="light"] .hover\:text-white:hover,
-html.light .hover\:text-white:hover {
-  color: #4f46e5 !important;
-}
-
-/* Form Inputs, Selects, and Textareas */
-html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]),
-html[data-theme="light"] textarea,
-html[data-theme="light"] select,
-html.light input:not([type="checkbox"]):not([type="radio"]),
-html.light textarea,
-html.light select {
-  background-color: #ffffff !important;
-  color: #0f172a !important;
-  border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] input::placeholder,
-html[data-theme="light"] textarea::placeholder,
-html.light input::placeholder,
-html.light textarea::placeholder {
-  color: #94a3b8 !important;
-}
-
-/* Table Headers and Zebra striping */
-html[data-theme="light"] thead,
-html.light thead {
-  background-color: #f1f5f9 !important;
-  color: #475569 !important;
-}
-
-html[data-theme="light"] tbody tr:hover,
-html.light tbody tr:hover {
-  background-color: #f8fafc !important;
-}
-
-/* Custom scrollbars */
+/* Custom sleek scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.05);
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(99, 102, 241, 0.3);
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(99, 102, 241, 0.6);
+  width: 5px;
+  height: 5px;
 }
 
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+html.dark ::-webkit-scrollbar-thumb,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.26);
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* CodeMirror standardized typography */
 .cm-editor {
   height: 100% !important;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
-  font-size: 13.5px !important;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  font-size: 13px !important;
+  line-height: 1.55 !important;
 }
 
 .cm-scroller {

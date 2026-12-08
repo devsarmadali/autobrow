@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { matchPatternToRegExp, doesScriptMatchUrl, globToRegExp } from '../src/utils/matcher';
+import {
+  matchPatternToRegExp,
+  doesScriptMatchUrl,
+  globToRegExp,
+  EXCEL_BATCH_TARGET_URL,
+  EXCEL_BATCH_MATCH_PATTERNS,
+  isExcelBatchTargetUrl,
+} from '../src/utils/matcher';
 
 describe('URL Pattern Matcher', () => {
   describe('matchPatternToRegExp', () => {
@@ -51,6 +58,51 @@ describe('URL Pattern Matcher', () => {
       const script = { matches: ['<all_urls>'] };
       expect(doesScriptMatchUrl(script, 'chrome://extensions/')).toBe(false);
       expect(doesScriptMatchUrl(script, 'about:blank')).toBe(false);
+    });
+  });
+
+  describe('Excel Batch target URL restrictions', () => {
+    it('matches designated ChatGPT project URL and project sub-URLs (including slugged chats)', () => {
+      expect(isExcelBatchTargetUrl(EXCEL_BATCH_TARGET_URL)).toBe(true);
+      expect(isExcelBatchTargetUrl(`${EXCEL_BATCH_TARGET_URL}/`)).toBe(true);
+      expect(isExcelBatchTargetUrl(`${EXCEL_BATCH_TARGET_URL}?model=gpt-5`)).toBe(true);
+      expect(isExcelBatchTargetUrl('https://chatgpt.com/g/g-p-6a9c121b54988191b27415dc250b5444/c/abc-123')).toBe(true);
+      expect(
+        isExcelBatchTargetUrl(
+          'https://chatgpt.com/g/g-p-6a9c121b54988191b27415dc250b5444-knowsights/c/6af89a3a-a1c8-83ec-bfc5-cd5ba87533aa'
+        )
+      ).toBe(true);
+
+      expect(isExcelBatchTargetUrl('https://chatgpt.com/')).toBe(false);
+      expect(isExcelBatchTargetUrl('https://chatgpt.com/c/123456')).toBe(false);
+      expect(isExcelBatchTargetUrl('https://chatgpt.com/g/g-other/project')).toBe(false);
+    });
+
+    it('supports custom user-configured URL patterns from extension options', () => {
+      const customPatterns = [
+        'https://chatgpt.com/g/g-p-custom*',
+        'https://example.com/studio',
+      ];
+      expect(isExcelBatchTargetUrl('https://chatgpt.com/g/g-p-custom-myproj/c/999', false, customPatterns)).toBe(true);
+      expect(isExcelBatchTargetUrl('https://example.com/studio/?tab=1', false, customPatterns)).toBe(true);
+      expect(isExcelBatchTargetUrl(EXCEL_BATCH_TARGET_URL, false, customPatterns)).toBe(false);
+    });
+
+    it('matches EXCEL_BATCH_MATCH_PATTERNS against project URLs and sub-URLs and rejects non-project ChatGPT URLs', () => {
+      const script = { matches: EXCEL_BATCH_MATCH_PATTERNS };
+      expect(doesScriptMatchUrl(script, EXCEL_BATCH_TARGET_URL)).toBe(true);
+      expect(doesScriptMatchUrl(script, `${EXCEL_BATCH_TARGET_URL}/`)).toBe(true);
+      expect(doesScriptMatchUrl(script, `${EXCEL_BATCH_TARGET_URL}?foo=bar`)).toBe(true);
+      expect(
+        doesScriptMatchUrl(
+          script,
+          'https://chatgpt.com/g/g-p-6a9c121b54988191b27415dc250b5444-knowsights/c/6af89a3a-a1c8-83ec-bfc5-cd5ba87533aa'
+        )
+      ).toBe(true);
+
+      expect(doesScriptMatchUrl(script, 'https://chatgpt.com/')).toBe(false);
+      expect(doesScriptMatchUrl(script, 'https://chatgpt.com/c/123')).toBe(false);
+      expect(doesScriptMatchUrl(script, 'https://chatgpt.com/g/g-other/project')).toBe(false);
     });
   });
 });

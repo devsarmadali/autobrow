@@ -17,9 +17,7 @@ import {
   Settings,
   Plus,
   Download,
-  Command,
   ArrowRight,
-  ShieldAlert,
 } from 'lucide-react';
 
 export interface CommandPaletteProps {
@@ -67,11 +65,10 @@ export function CommandPalette({
 
   const items: PaletteItem[] = useMemo(() => {
     const list: PaletteItem[] = [
-      // Navigation Tabs
       {
         id: 'tab-scripts',
-        title: 'Installed Scripts',
-        subtitle: 'View and manage all active userscripts',
+        title: 'Scripts',
+        subtitle: 'View and manage installed userscripts',
         category: 'Tabs',
         icon: Code,
         action: () => {
@@ -82,7 +79,7 @@ export function CommandPalette({
       {
         id: 'tab-editor',
         title: 'Script Code Editor',
-        subtitle: 'CodeMirror 6 IDE with AST security heuristics',
+        subtitle: 'CodeMirror 6 IDE with AST security checks',
         category: 'Tabs',
         icon: FileText,
         action: () => {
@@ -91,20 +88,9 @@ export function CommandPalette({
         },
       },
       {
-        id: 'tab-profiles',
-        title: 'CV & Form Profiles',
-        subtitle: 'Manage structured profile autofill profiles',
-        category: 'Tabs',
-        icon: User,
-        action: () => {
-          onNavigate('cv-profiles');
-          onClose();
-        },
-      },
-      {
         id: 'tab-macros',
-        title: 'Macro & Workflow Studio',
-        subtitle: 'Visual node-based interaction builder',
+        title: 'Macros & Flows',
+        subtitle: 'Visual step-by-step browser automation studio',
         category: 'Tabs',
         icon: Workflow,
         action: () => {
@@ -113,9 +99,31 @@ export function CommandPalette({
         },
       },
       {
+        id: 'tab-profiles',
+        title: 'CV Profiles',
+        subtitle: 'Manage structured form autofill profiles',
+        category: 'Tabs',
+        icon: User,
+        action: () => {
+          onNavigate('cv-profiles');
+          onClose();
+        },
+      },
+      {
+        id: 'tab-templates',
+        title: 'Templates',
+        subtitle: 'Pre-built workflows for forms, scrapers, and batch queues',
+        category: 'Tabs',
+        icon: Sparkles,
+        action: () => {
+          onNavigate('templates');
+          onClose();
+        },
+      },
+      {
         id: 'tab-batch',
-        title: 'Batch URL Pipeline',
-        subtitle: 'Multi-tab concurrent web processing runner',
+        title: 'Batch Pipeline',
+        subtitle: 'Multi-tab concurrent URL runner',
         category: 'Tabs',
         icon: Layers,
         action: () => {
@@ -125,8 +133,8 @@ export function CommandPalette({
       },
       {
         id: 'tab-scheduler',
-        title: 'Automated Task Schedules',
-        subtitle: 'Background cron and recurring alarm jobs',
+        title: 'Schedules',
+        subtitle: 'Background recurring automation jobs',
         category: 'Tabs',
         icon: Clock,
         action: () => {
@@ -136,8 +144,8 @@ export function CommandPalette({
       },
       {
         id: 'tab-datasets',
-        title: 'Scraped Datasets & Profiler',
-        subtitle: 'Inspect, profile, deduplicate and transform scraped data',
+        title: 'Datasets',
+        subtitle: 'Inspect, profile, deduplicate, and export scraped data',
         category: 'Tabs',
         icon: Database,
         action: () => {
@@ -147,8 +155,8 @@ export function CommandPalette({
       },
       {
         id: 'tab-firewall',
-        title: 'Cyber Defense & Egress Firewall',
-        subtitle: 'Outbound network filters, script permissions, token limits',
+        title: 'Firewall',
+        subtitle: 'Outbound network filters, script permissions, rate limits',
         category: 'Tabs',
         icon: ShieldCheck,
         action: () => {
@@ -157,9 +165,31 @@ export function CommandPalette({
         },
       },
       {
+        id: 'tab-vault',
+        title: 'Credential Vault',
+        subtitle: 'AES-GCM 256-bit encrypted secret storage',
+        category: 'Tabs',
+        icon: KeyRound,
+        action: () => {
+          onNavigate('vault');
+          onClose();
+        },
+      },
+      {
+        id: 'tab-logs',
+        title: 'Console Logs',
+        subtitle: 'Runtime execution logs and alerts',
+        category: 'Tabs',
+        icon: Terminal,
+        action: () => {
+          onNavigate('logs');
+          onClose();
+        },
+      },
+      {
         id: 'tab-diagnostics',
-        title: 'System Diagnostics & Smoke Tests',
-        subtitle: '12-point automated verification suite',
+        title: 'Diagnostics',
+        subtitle: 'Automated subsystem verification suite',
         category: 'Tabs',
         icon: Activity,
         action: () => {
@@ -169,42 +199,9 @@ export function CommandPalette({
         },
       },
       {
-        id: 'tab-vault',
-        title: 'Encrypted Credential Vault',
-        subtitle: 'AES-GCM 256-bit secure secret storage',
-        category: 'Tabs',
-        icon: KeyRound,
-        action: () => {
-          onNavigate('vault');
-          onClose();
-        },
-      },
-      {
-        id: 'tab-templates',
-        title: 'Automation Template Library',
-        subtitle: 'Pre-built workflows for forms, scrapers, and alerts',
-        category: 'Tabs',
-        icon: Sparkles,
-        action: () => {
-          onNavigate('templates');
-          onClose();
-        },
-      },
-      {
-        id: 'tab-logs',
-        title: 'System Console & Logs',
-        subtitle: 'Runtime execution logs and security alerts',
-        category: 'Tabs',
-        icon: Terminal,
-        action: () => {
-          onNavigate('logs');
-          onClose();
-        },
-      },
-      {
         id: 'tab-settings',
-        title: 'Settings & Backups',
-        subtitle: 'Extension configuration and full data migration',
+        title: 'Settings',
+        subtitle: 'Appearance, URL rules, cloud sync, and backups',
         category: 'Tabs',
         icon: Settings,
         action: () => {
@@ -212,8 +209,6 @@ export function CommandPalette({
           onClose();
         },
       },
-
-      // Quick Actions
       {
         id: 'action-new-script',
         title: 'Create New Script',
@@ -228,7 +223,7 @@ export function CommandPalette({
       {
         id: 'action-smoke-tests',
         title: 'Run Smoke Test Suite',
-        subtitle: 'Execute full 12-point system diagnostic test',
+        subtitle: 'Execute automated system diagnostic checks',
         category: 'Actions',
         icon: Activity,
         action: () => {
@@ -243,7 +238,7 @@ export function CommandPalette({
       list.push({
         id: 'action-export-all',
         title: 'Export Full Autobrow Backup',
-        subtitle: 'Download all scripts, profiles, and settings as JSON',
+        subtitle: 'Download scripts, profiles, and settings as JSON',
         category: 'Actions',
         icon: Download,
         action: () => {
@@ -253,12 +248,11 @@ export function CommandPalette({
       });
     }
 
-    // Scripts
     for (const s of scripts) {
       list.push({
         id: `script-${s.id}`,
         title: s.name,
-        subtitle: `${s.version ? 'v' + s.version + ' • ' : ''}${s.matches?.join(', ') || 'All sites'}`,
+        subtitle: `${s.version ? 'v' + s.version + ' · ' : ''}${s.matches?.join(', ') || 'All sites'}`,
         category: 'Scripts',
         icon: Code,
         action: () => {
@@ -271,7 +265,6 @@ export function CommandPalette({
     return list;
   }, [scripts, onNavigate, onClose, onNewScript, onSelectScript, onRunDiagnostics, onExportBackup]);
 
-  // Filter based on query
   const filtered = useMemo(() => {
     if (!query.trim()) return items;
     const lower = query.toLowerCase();
@@ -283,7 +276,6 @@ export function CommandPalette({
     );
   }, [items, query]);
 
-  // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isOpen) return;
@@ -309,7 +301,6 @@ export function CommandPalette({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, filtered, selectedIndex, onClose]);
 
-  // Keep selected item scrolled into view
   useEffect(() => {
     if (!listRef.current) return;
     const activeEl = listRef.current.children[selectedIndex] as HTMLElement;
@@ -322,16 +313,16 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-start justify-center pt-20 px-4 animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-start justify-center pt-20 px-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
+        className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input Bar */}
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-800 bg-slate-950">
-          <Search className="w-5 h-5 text-indigo-400 flex-shrink-0" />
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+          <Search className="w-4 h-4 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -340,20 +331,18 @@ export function CommandPalette({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Type a command, script, or tab name..."
-            className="flex-1 bg-transparent border-none text-white text-sm placeholder-slate-500 focus:outline-none"
+            placeholder="Search commands, scripts, or views…"
+            className="flex-1 bg-transparent border-none text-slate-900 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
           />
-          <div className="flex items-center gap-1.5">
-            <kbd className="px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-slate-800 border border-slate-700 rounded">
-              ESC
-            </kbd>
-          </div>
+          <kbd className="px-1.5 py-0.5 text-[11px] font-mono font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded">
+            ESC
+          </kbd>
         </div>
 
         {/* Results List */}
-        <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1">
+        <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-0.5 bg-white dark:bg-slate-900">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-slate-500 text-xs">
+            <div className="py-8 text-center text-slate-500 dark:text-slate-400 text-xs font-medium">
               No matching commands or scripts found for "{query}".
             </div>
           ) : (
@@ -365,10 +354,10 @@ export function CommandPalette({
                   key={item.id}
                   onClick={item.action}
                   onMouseEnter={() => setSelectedIndex(idx)}
-                  className={`flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${
+                  className={`flex items-center justify-between px-3 py-2 rounded-xl cursor-pointer transition-colors border ${
                     isSelected
-                      ? 'bg-indigo-600/25 border border-indigo-500/40 text-white'
-                      : 'hover:bg-slate-800/60 text-slate-300'
+                      ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-500/30 text-indigo-900 dark:text-white'
+                      : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-850 text-slate-700 dark:text-slate-200'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -376,20 +365,20 @@ export function CommandPalette({
                       className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 ${
                         isSelected
                           ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-800 text-slate-400'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
                       }`}
                     >
-                      <Icon className="w-4 h-4" />
+                      <Icon className="w-3.5 h-3.5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold truncate flex items-center gap-2">
+                      <div className="text-xs font-medium truncate flex items-center gap-2">
                         <span>{item.title}</span>
-                        <span className="text-[10px] font-normal px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
+                        <span className="ui-badge-neutral !py-0">
                           {item.category}
                         </span>
                       </div>
                       {item.subtitle && (
-                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           {item.subtitle}
                         </div>
                       )}
@@ -397,8 +386,8 @@ export function CommandPalette({
                   </div>
 
                   <ArrowRight
-                    className={`w-4 h-4 transition-transform ${
-                      isSelected ? 'text-indigo-400 translate-x-0.5' : 'text-slate-600'
+                    className={`w-4 h-4 transition-transform flex-shrink-0 ${
+                      isSelected ? 'text-indigo-600 dark:text-indigo-400 translate-x-0.5' : 'text-slate-400 dark:text-slate-500'
                     }`}
                   />
                 </div>
@@ -408,20 +397,24 @@ export function CommandPalette({
         </div>
 
         {/* Bottom Helper Bar */}
-        <div className="px-4 py-2 border-t border-slate-800 bg-slate-950 flex items-center justify-between text-[11px] text-slate-500">
-          <div className="flex items-center gap-3">
+        <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-3 font-medium">
             <span>
-              <kbd className="font-mono text-[10px] bg-slate-800 px-1 py-0.5 rounded border border-slate-700 mr-1">↑↓</kbd>
+              <kbd className="font-mono bg-white dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 mr-1 text-slate-600 dark:text-slate-300">
+                ↑↓
+              </kbd>
               Navigate
             </span>
             <span>
-              <kbd className="font-mono text-[10px] bg-slate-800 px-1 py-0.5 rounded border border-slate-700 mr-1">↵</kbd>
+              <kbd className="font-mono bg-white dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 mr-1 text-slate-600 dark:text-slate-300">
+                ↵
+              </kbd>
               Select
             </span>
           </div>
-          <div className="flex items-center gap-1 font-mono text-[10px] text-slate-400">
-            <span>Autobrow Palette</span>
-          </div>
+          <span className="font-mono text-slate-500 dark:text-slate-400">
+            Autobrow Palette
+          </span>
         </div>
       </div>
     </div>

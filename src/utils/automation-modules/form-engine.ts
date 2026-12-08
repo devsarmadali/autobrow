@@ -224,26 +224,211 @@ export class FormAutomationEngine {
   }
 
   /**
-   * Generates a robust CSS selector for an element.
+   * Sanitizes any raw or malformed CSS selector, removing invalid Tailwind tokens,
+   * unescaped colons, transient state classes, and falling back gracefully for ProseMirror / ChatGPT.
+   */
+  static cleanCssSelector(selector: string): string {
+    if (!selector || typeof selector !== 'string') return '';
+
+    // If it doesn't contain invalid characters (*, unescaped :, pseudo-classes with *), it's already a valid selector!
+    const hasInvalidTokens = /\.[*:][^ >+~]+|:focused|\.ProseMirror-focused|ComposerLayoutInput/.test(selector);
+    if (!hasInvalidTokens) {
+      if (typeof document !== 'undefined') {
+        try {
+          document.querySelector(selector);
+          return selector;
+        } catch {}
+      } else {
+        return selector;
+      }
+    }
+
+    // 1. Remove invalid Tailwind pseudo / variant classes like .*:anything or .\*:anything
+    const cleaned = selector
+      .replace(/\.[*:][^ >+~]+/g, '')
+      .replace(/:focused/g, '')
+      .replace(/\.ProseMirror-focused/g, '.ProseMirror')
+      .replace(/\s*>\s*>\s*/g, ' > ')
+      .replace(/>\s*$/, '')
+      .trim();
+
+    // 2. Test if cleaned selector is now valid
+    if (cleaned && !/\.[*:]/.test(cleaned)) {
+      if (typeof document !== 'undefined') {
+        try {
+          document.querySelector(cleaned);
+          return cleaned;
+        } catch {}
+      } else {
+        return cleaned;
+      }
+    }
+
+    // 3. Fallback for ChatGPT & ProseMirror inputs
+    if (selector.includes('ProseMirror') || selector.includes('ComposerLayout') || selector.includes('pending-conversation')) {
+      return '#pending-conversation-input, #prompt-textarea, [contenteditable="true"], .ProseMirror';
+    }
+
+    // 4. Volatile popover triggers (e.g. Radix thinking / model selectors)
+    if (selector.includes('radix-') || selector.includes(':r_') || selector.includes(':r:')) {
+      if (selector.toLowerCase().includes('composer') || selector.toLowerCase().includes('primary')) {
+        return 'button[aria-label="Send"], [data-composer-trailing-controls] button';
+      }
+    }
+
+    // 5. Fallback for send/submit buttons
+    if (selector.toLowerCase().includes('send') || selector.toLowerCase().includes('submit')) {
+      return 'button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="send"], [data-composer-trailing-controls] button';
+    }
+
+    return cleaned || 'body';
+  }
+
+  /**
+   * Generates a resilient, syntactically valid CSS selector for an element.
+   * Handles rich text editors (ProseMirror, ChatGPT), forms, and filters out
+   * invalid Tailwind utility classes and volatile hashes.
    */
   static generateCssSelector(el: Element): string {
-    if (el.id) return `#${el.id}`;
-    if (el.getAttribute('name')) return `${el.tagName.toLowerCase()}[name="${el.getAttribute('name')}"]`;
-    if (el.getAttribute('data-testid')) return `[data-testid="${el.getAttribute('data-testid')}"]`;
+    if (!el || el.nodeType !== (typeof Node !== 'undefined' ? Node.ELEMENT_NODE : 1)) return '';
 
-    // Fallback to path
+    // 1. Rich-text ProseMirror / ChatGPT ContentEditable prompt area
+    const isProseMirror =
+      el.classList?.contains('ProseMirror') ||
+      el.getAttribute('contenteditable') === 'true' ||
+      (el as HTMLElement).isContentEditable ||
+      el.closest?.('.ProseMirror, [contenteditable="true"]') !== null;
+
+    if (isProseMirror) {
+      const promptAncestor = el.closest?.('#prompt-textarea') || (el.id === 'prompt-textarea' ? el : null);
+      if (promptAncestor) {
+        return '#prompt-textarea';
+      }
+      const pendingInput = el.closest?.('#pending-conversation-input') || (el.id === 'pending-conversation-input' ? el : null);
+      if (pendingInput) {
+        return '#pending-conversation-input';
+      }
+      return '#pending-conversation-input, #prompt-textarea, [contenteditable="true"], .ProseMirror';
+    }
+
+    if (el.id === 'pending-conversation-input' || el.closest('#pending-conversation-input')) {
+      return '#pending-conversation-input';
+    }
+
+    // Normalization: If clicked inside a button, link, or label (e.g. svg, path, span inside button), prioritize the interactive parent
+    const interactiveHost = el.closest?.('button, a, label, [role="button"]') as HTMLElement | null;
+    if (interactiveHost && interactiveHost !== el) {
+      const sendAria = interactiveHost.getAttribute('aria-label');
+      if (sendAria && sendAria.toLowerCase().includes('send')) {
+        return 'button[aria-label="Send"]';
+      }
+      const hostTestId = interactiveHost.getAttribute('data-testid');
+      if (hostTestId && hostTestId.toLowerCase().includes('send')) {
+        return `button[data-testid="${hostTestId}"]`;
+      }
+      if (interactiveHost.closest?.('[data-composer-trailing-controls]')) {
+        return '[data-composer-trailing-controls] button';
+      }
+    }
+
+    // 2. Unique, clean ID (strictly rejecting transient framework IDs like radix-, react-, headlessui-)
+    const isVolatileId = (id: string) => /^(radix-|react-|:r|headlessui-|downshift-|mui-|ember|[0-9a-f-]{30,})/i.test(id);
+    if (el.id && !el.id.startsWith('__') && !isVolatileId(el.id)) {
+      try {
+        const idSel = `#${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(el.id) : el.id.replace(/[^a-zA-Z0-9_-]/g, '\\$&')}`;
+        if (typeof document !== 'undefined' && document.querySelectorAll(idSel).length === 1) {
+          return idSel;
+        }
+      } catch {}
+    }
+
+    // 3. Semantic testing attributes
+    const testId = el.getAttribute('data-testid');
+    if (testId) return `[data-testid="${testId}"]`;
+
+    const name = el.getAttribute('name');
+    if (name) return `${el.tagName.toLowerCase()}[name="${name}"]`;
+
+    const ariaLabel = el.getAttribute('aria-label');
+    if (ariaLabel) return `${el.tagName.toLowerCase()}[aria-label="${ariaLabel}"]`;
+
+    const placeholder = el.getAttribute('placeholder');
+    if (placeholder) return `${el.tagName.toLowerCase()}[placeholder="${placeholder}"]`;
+
+    // 4. Button semantics
+    if (el.tagName.toLowerCase() === 'button') {
+      const type = el.getAttribute('type');
+      if (type === 'submit') return 'button[type="submit"]';
+    }
+
+    // 5. Hierarchy path with strictly validated, clean CSS classes
     const path: string[] = [];
     let cur: Element | null = el;
-    while (cur && cur.nodeType === Node.ELEMENT_NODE && cur !== document.body) {
-      let tag = cur.tagName.toLowerCase();
-      if (cur.className && typeof cur.className === 'string') {
-        const classes = cur.className.trim().split(/\s+/).slice(0, 2).join('.');
-        if (classes) tag += `.${classes}`;
+    const bodyNode = typeof document !== 'undefined' ? document.body : null;
+
+    while (cur && cur.nodeType === (typeof Node !== 'undefined' ? Node.ELEMENT_NODE : 1) && cur !== bodyNode) {
+      let segment = cur.tagName.toLowerCase();
+
+      // Check for stable ID on ancestor (rejecting transient IDs)
+      if (cur !== el && cur.id && !isVolatileId(cur.id)) {
+        try {
+          const idSel = `#${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(cur.id) : cur.id.replace(/[^a-zA-Z0-9_-]/g, '\\$&')}`;
+          path.unshift(idSel);
+          break;
+        } catch {}
       }
-      path.unshift(tag);
+
+      if (cur.classList && cur.classList.length > 0) {
+        const validClasses: string[] = [];
+        for (let i = 0; i < cur.classList.length; i++) {
+          const cls = cur.classList[i];
+          // Reject Tailwind variant classes, pseudo classes, bracket notations, and transient state classes
+          if (
+            !cls ||
+            cls.includes(':') ||
+            cls.includes('*') ||
+            cls.includes('[') ||
+            cls.includes(']') ||
+            cls.includes('/') ||
+            cls.includes('%') ||
+            cls.includes('!') ||
+            cls.includes('@') ||
+            cls.includes('$') ||
+            /-(focused|active|hover|open|selected|current)$/i.test(cls) ||
+            /^(is-|has-)/i.test(cls)
+          ) {
+            continue;
+          }
+
+          // Must be a valid standard CSS identifier
+          if (/^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(cls)) {
+            validClasses.push(cls);
+            if (validClasses.length >= 2) break;
+          }
+        }
+
+        if (validClasses.length > 0) {
+          segment += '.' + validClasses.join('.');
+        }
+      }
+
+      path.unshift(segment);
       cur = cur.parentElement;
       if (path.length >= 3) break;
     }
-    return path.join(' > ');
+
+    const generated = path.join(' > ');
+
+    // Validate that generated selector is syntactically valid in browser
+    if (typeof document !== 'undefined') {
+      try {
+        document.querySelector(generated);
+        return generated;
+      } catch {
+        return this.cleanCssSelector(generated) || el.tagName.toLowerCase();
+      }
+    }
+
+    return generated;
   }
 }

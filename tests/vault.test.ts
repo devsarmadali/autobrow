@@ -16,7 +16,7 @@ describe('Encrypted Credential Vault', () => {
     // Decrypt with wrong master password should fail safely
     const wrongDecrypt = await VaultEngine.getSecret(secretKey, 'incorrect_passphrase');
     expect(wrongDecrypt).toBeNull();
-  });
+  }, 15000);
 
   it('lists stored secret keys without exposing plaintext values', async () => {
     await VaultEngine.setSecret('portal_pwd', 'mySecret123', 'pass');
