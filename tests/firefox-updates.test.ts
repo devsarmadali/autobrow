@@ -5,6 +5,8 @@ import path from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 // @ts-ignore ESM helper script without .d.ts
 import { buildFirefoxUpdateManifest, computeSha256UpdateHash } from '../scripts/generate-firefox-updates.mjs';
+// @ts-ignore ESM helper script without .d.ts
+import { createAmoJwt, extractSignedFileInfo } from '../scripts/sign-firefox.mjs';
 
 describe('Firefox Self-Hosted Update Manifest Generator (updates.json)', () => {
   const tempDirs: string[] = [];
@@ -91,5 +93,40 @@ describe('Firefox Self-Hosted Update Manifest Generator (updates.json)', () => {
         xpiPath,
       })
     ).toThrow(/HTTPS/);
+  });
+
+  it('creates valid HS256 AMO JWT tokens and extracts signed XPI file metadata cleanly', () => {
+    const token = createAmoJwt('user:123:456', 'secret-key-xyz', 1_700_000_000);
+    const parts = token.split('.');
+    expect(parts).toHaveLength(3);
+
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    const expectedSig = crypto
+      .createHmac('sha256', 'secret-key-xyz')
+      .update(`${parts[0]}.${parts[1]}`)
+      .digest('base64url');
+
+    expect(header).toEqual({ alg: 'HS256', typ: 'JWT' });
+    expect(payload.iss).toBe('user:123:456');
+    expect(payload.iat).toBe(1_700_000_000);
+    expect(payload.exp).toBe(1_700_000_300);
+    expect(typeof payload.jti).toBe('string');
+    expect(parts[2]).toBe(expectedSig);
+
+    expect(
+      extractSignedFileInfo({
+        file: {
+          status: 'public',
+          url: 'https://addons.mozilla.org/api/v5/file/999999/autobrow-1.4.5.xpi',
+        },
+      })
+    ).toEqual({
+      status: 'public',
+      url: 'https://addons.mozilla.org/api/v5/file/999999/autobrow-1.4.5.xpi',
+      filename: 'autobrow-1.4.5.xpi',
+    });
+
+    expect(extractSignedFileInfo({})).toBeNull();
   });
 });
