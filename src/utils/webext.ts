@@ -100,15 +100,29 @@ export async function executeTabScript(
 
 /**
  * Runs a userscript safely without eval() or new Function():
- * routes built-in Excel HUD / CV Autofill triggers natively and uses Chrome's
- * chrome.userScripts.execute() when available on Chrome 135+.
+ * routes built-in Excel HUD, CV Autofill, and Page Utility triggers natively,
+ * and uses Chrome's chrome.userScripts.execute() when available on Chrome 135+.
  */
 export async function runSafeScriptInTab(
   tabId: number,
   script: { id?: string; name?: string; code?: string },
   options?: { wrappedCode?: string }
-): Promise<{ success: boolean; mode: 'excel_hud' | 'autofill' | 'chrome_userScripts' | 'unsupported'; error?: string }> {
+): Promise<{
+  success: boolean;
+  mode: 'excel_hud' | 'autofill' | 'hard_refresh' | 'zoom_profiles' | 'chrome_userScripts' | 'unsupported';
+  error?: string;
+}> {
   const lowerName = (script.name || '').toLowerCase();
+  if (script.id === 'script-hard-refresh' || lowerName.includes('hard refresh')) {
+    await sendTabMessage(tabId, { type: 'MOUNT_UTILITY_WIDGETS', hardRefresh: true });
+    return { success: true, mode: 'hard_refresh' };
+  }
+
+  if (script.id === 'script-zoom-profiles' || lowerName.includes('zoom profile')) {
+    await sendTabMessage(tabId, { type: 'MOUNT_UTILITY_WIDGETS', zoomProfiles: true, openZoomPopover: true });
+    return { success: true, mode: 'zoom_profiles' };
+  }
+
   const isExcel =
     script.id === 'script-chatgpt-excel-batch' ||
     lowerName.includes('excel') ||
@@ -202,6 +216,40 @@ export async function getTab(tabId: number): Promise<any | null> {
   if (!api?.tabs?.get) return null;
   try {
     return (await Promise.resolve(api.tabs.get(tabId))) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function reloadTab(tabId: number, bypassCache = true): Promise<boolean> {
+  const api = getExtApi();
+  if (!api?.tabs?.reload) return false;
+  try {
+    await Promise.resolve(api.tabs.reload(tabId, { bypassCache }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setTabZoom(tabId: number, zoomFactor: number): Promise<boolean> {
+  const api = getExtApi();
+  if (!api?.tabs?.setZoom) return false;
+  const clamped = Math.min(3, Math.max(0.3, Math.round(Number(zoomFactor || 1) * 100) / 100));
+  try {
+    await Promise.resolve(api.tabs.setZoom(tabId, clamped));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getTabZoom(tabId: number): Promise<number | null> {
+  const api = getExtApi();
+  if (!api?.tabs?.getZoom) return null;
+  try {
+    const z = await Promise.resolve(api.tabs.getZoom(tabId));
+    return typeof z === 'number' && Number.isFinite(z) ? z : null;
   } catch {
     return null;
   }

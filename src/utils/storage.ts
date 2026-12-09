@@ -21,6 +21,8 @@ export const STARTER_SCRIPT_IDS = [
   'script-batch-clicker',
   'script-file-downloader',
   'script-chatgpt-excel-batch',
+  'script-hard-refresh',
+  'script-zoom-profiles',
 ] as const;
 
 export function isStarterTemplateScript(script: Pick<UserScript, 'id'>): boolean {
@@ -39,6 +41,10 @@ export interface ExtensionSettings {
   excelMaxRows?: number;
   /** When false (default), built-in starter/template scripts stay disabled unless enabled here or remixed into a custom script. */
   enableStarterScripts?: boolean;
+  /** When true, displays the tiny Hard Refresh floating mini-icon on all websites. */
+  enableHardRefreshWidget?: boolean;
+  /** When true, displays the tiny Per-URL Zoom Profiles mini-icon on all websites. */
+  enableZoomProfileWidget?: boolean;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -50,6 +56,8 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   excelBatchAutoMount: false,
   excelMaxRows: EXCEL_DEFAULT_MAX_ROWS,
   enableStarterScripts: false,
+  enableHardRefreshWidget: false,
+  enableZoomProfileWidget: false,
 };
 
 export const DEFAULT_CV_PROFILE: CVProfile = {
@@ -285,6 +293,66 @@ export const INITIAL_SCRIPTS: UserScript[] = [
 // Natively executed by Autobrow ExcelBatchRunner
 `,
   },
+  {
+    id: 'script-hard-refresh',
+    name: 'Hard Refresh Floating Mini-Icon',
+    namespace: 'autobrow',
+    version: '1.5.0',
+    description: 'Adds a tiny one-click Hard Refresh icon across all URLs (Shift+Click clears site cache storage).',
+    author: 'Autobrow',
+    matches: ['*://*/*'],
+    includes: [],
+    excludes: [],
+    runAt: 'document-idle',
+    grants: ['GM_log'],
+    enabled: false,
+    createdAt: Date.now() - 5000000,
+    updatedAt: Date.now(),
+    tags: ['refresh', 'utility', 'cache', 'mini-icon'],
+    code: `// ==UserScript==
+// @name         Hard Refresh Floating Mini-Icon
+// @namespace    autobrow
+// @version      1.5.0
+// @description  Shows a tiny floating Hard Refresh button on all websites (Shift+Click clears origin caches).
+// @match        *://*/*
+// @run-at       document-idle
+// @grant        GM_log
+// @tag          utility
+// ==/UserScript==
+
+// Natively executed by Autobrow PageUtilityWidgets (utility-widgets.js)
+`,
+  },
+  {
+    id: 'script-zoom-profiles',
+    name: 'Per-URL Zoom Profiles Manager',
+    namespace: 'autobrow',
+    version: '1.5.0',
+    description: 'Adds a compact zoom profile selector on all URLs to save & auto-apply individual zoom levels per Exact URL, Prefix, or Domain.',
+    author: 'Autobrow',
+    matches: ['*://*/*'],
+    includes: [],
+    excludes: [],
+    runAt: 'document-idle',
+    grants: ['GM_log'],
+    enabled: false,
+    createdAt: Date.now() - 4000000,
+    updatedAt: Date.now(),
+    tags: ['zoom', 'profiles', 'utility', 'mini-icon'],
+    code: `// ==UserScript==
+// @name         Per-URL Zoom Profiles Manager
+// @namespace    autobrow
+// @version      1.5.0
+// @description  Compact tiny-icon Zoom Profile manager saving individual zoom rules per URL, Prefix, or Domain.
+// @match        *://*/*
+// @run-at       document-idle
+// @grant        GM_log
+// @tag          utility
+// ==/UserScript==
+
+// Natively executed by Autobrow PageUtilityWidgets (utility-widgets.js)
+`,
+  },
 ];
 
 /**
@@ -419,6 +487,15 @@ class ExtensionStorage {
       }
       return s;
     });
+
+    // Seed newly introduced built-in utility modules (disabled by default) if not explicitly deleted
+    const deletedMap = await this.getDeletedScriptIds();
+    for (const starter of INITIAL_SCRIPTS) {
+      if (!sanitized.some((s) => s.id === starter.id) && !(starter.id in deletedMap)) {
+        sanitized.push({ ...starter });
+        modified = true;
+      }
+    }
 
     if (modified) {
       this.set(STORAGE_KEYS.SCRIPTS, sanitized).catch(() => {});

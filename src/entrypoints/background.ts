@@ -18,14 +18,18 @@ import { ScheduleEngine } from '../utils/automation-modules/scheduler';
 import { WebhookDispatcher } from '../utils/automation-modules/webhook-dispatcher';
 import { GistSyncEngine } from '../utils/automation-modules/gist-sync';
 import { GoogleDriveSyncEngine } from '../utils/automation-modules/google-drive-sync';
+import { loadZoomProfilesConfig, resolveZoomForUrl } from '../utils/automation-modules/page-utilities';
 import { buildUserScriptRuntimeHeader } from '../utils/userscript-polyfill';
 import {
   executeTabScript,
   getTab,
+  getTabZoom,
   queryTabs,
+  reloadTab,
   sendTabMessage,
   setActionBadgeBackgroundColor,
   setActionBadgeText,
+  setTabZoom,
   storageLocalSet,
 } from '../utils/webext';
 
@@ -144,9 +148,11 @@ export default defineBackground(() => {
     if (changeInfo.url && changeInfo.url.startsWith('http')) {
       sendTabMessage(tabId, { type: 'CHATGPT_ROUTE_CHANGED', url: changeInfo.url });
       if (tab.active) debouncedUpdateBadge(tabId, changeInfo.url);
+      applySavedZoomForTab(tabId, changeInfo.url);
     }
     if (changeInfo.status === 'complete' && tab.active && tab.url) {
       debouncedUpdateBadge(tabId, tab.url);
+      applySavedZoomForTab(tabId, tab.url);
     }
   });
 
@@ -214,6 +220,8 @@ async function handleMessage(
         hasActiveRecording: activeRecordingCached,
         excelAutoMount: Boolean(settings.excelBatchAutoMount),
         excelUrlPatterns: settings.excelBatchUrlPatterns,
+        enableHardRefreshWidget: Boolean(settings.enableHardRefreshWidget),
+        enableZoomProfileWidget: Boolean(settings.enableZoomProfileWidget),
       };
     }
 
@@ -557,6 +565,33 @@ async function handleMessage(
       return { success: ok };
     }
 
+    case 'INJECT_UTILITY_WIDGETS': {
+      if (!sender.tab?.id) return { success: false };
+      const res = await executeTabScript(sender.tab.id, { files: ['utility-widgets.js'] });
+      return { success: res !== null };
+    }
+
+    case 'HARD_REFRESH_TAB': {
+      const targetTabId = message.tabId ?? sender.tab?.id;
+      if (!targetTabId) return { success: false };
+      const reloaded = await reloadTab(targetTabId, true);
+      return { success: reloaded };
+    }
+
+    case 'SET_TAB_ZOOM': {
+      const targetTabId = message.tabId ?? sender.tab?.id;
+      if (!targetTabId) return { success: false };
+      const updated = await setTabZoom(targetTabId, message.zoomFactor);
+      return { success: updated };
+    }
+
+    case 'GET_TAB_ZOOM': {
+      const targetTabId = message.tabId ?? sender.tab?.id;
+      if (!targetTabId) return { zoomFactor: null };
+      const zoomFactor = await getTabZoom(targetTabId);
+      return { zoomFactor };
+    }
+
     case 'INJECT_RECORDER_RUNTIME': {
       if (!sender.tab?.id) return { success: false };
       const res = await executeTabScript(sender.tab.id, { files: ['recorder-runtime.js'] });
@@ -591,6 +626,17 @@ async function handleMessage(
     default:
       return { error: 'Unknown message type' };
   }
+}
+
+async function applySavedZoomForTab(tabId: number, url: string): Promise<void> {
+  if (!url || !url.startsWith('http')) return;
+  try {
+    const cfg = await loadZoomProfilesConfig();
+    const matched = resolveZoomForUrl(url, cfg);
+    if (matched) {
+      await setTabZoom(tabId, matched.zoomPercent / 100);
+    }
+  } catch {}
 }
 
 async function injectExcelHud(

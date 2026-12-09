@@ -26,6 +26,8 @@ import {
   ChevronRight,
   ChevronDown,
   Cloud,
+  RefreshCw,
+  ZoomIn,
 } from 'lucide-react';
 
 function isExcelScript(script: UserScript): boolean {
@@ -38,8 +40,9 @@ function isExcelScript(script: UserScript): boolean {
   );
 }
 
-function getScriptBadge(script: UserScript): 'HUD' | 'CV' | null {
+function getScriptBadge(script: UserScript): 'HUD' | 'CV' | 'UTIL' | null {
   if (isExcelScript(script)) return 'HUD';
+  if (script.id === 'script-hard-refresh' || script.id === 'script-zoom-profiles') return 'UTIL';
   const lowerName = (script.name || '').toLowerCase();
   if (script.id === 'script-cv-autofill' || lowerName.includes('cv') || lowerName.includes('autofill')) {
     return 'CV';
@@ -60,6 +63,8 @@ export default function PopupApp() {
   const [recordedActionsCount, setRecordedActionsCount] = useState(0);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [enableStarterScripts, setEnableStarterScripts] = useState(false);
+  const [enableHardRefreshWidget, setEnableHardRefreshWidget] = useState(false);
+  const [enableZoomProfileWidget, setEnableZoomProfileWidget] = useState(false);
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const extensionVersion = useMemo(() => getExtensionVersion(), []);
 
@@ -104,6 +109,8 @@ export default function PopupApp() {
     setTheme(activeTheme);
     applyTheme(activeTheme);
     setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+    setEnableHardRefreshWidget(Boolean(settings?.enableHardRefreshWidget));
+    setEnableZoomProfileWidget(Boolean(settings?.enableZoomProfileWidget));
     setGoogleUser(googleCfg?.signedIn && googleCfg.user ? googleCfg.user : null);
     setScripts(allScripts);
 
@@ -258,6 +265,56 @@ export default function PopupApp() {
       flashMessage('Recording started');
       setTimeout(() => window.close(), 450);
     }
+  }
+
+  async function handleHardRefreshNow() {
+    if (!currentTabId) return;
+    const res = await sendRuntimeMessage({ type: 'HARD_REFRESH_TAB', tabId: currentTabId });
+    flashMessage(res?.success ? 'Hard reloading tab…' : 'Cannot reload protected page');
+  }
+
+  async function handleOpenZoomProfiles() {
+    if (!currentTabId) return;
+    const res = await sendTabMessage(currentTabId, {
+      type: 'MOUNT_UTILITY_WIDGETS',
+      hardRefresh: enableHardRefreshWidget,
+      zoomProfiles: true,
+      openZoomPopover: true,
+    });
+    if (!res) {
+      flashMessage('Cannot open Zoom Profiles on protected page');
+    } else {
+      flashMessage('Zoom Profiles opened on tab');
+      setTimeout(() => window.close(), 350);
+    }
+  }
+
+  async function handleToggleHardRefreshWidget() {
+    const next = !enableHardRefreshWidget;
+    setEnableHardRefreshWidget(next);
+    await storage.saveSettings({ enableHardRefreshWidget: next });
+    if (currentTabId) {
+      sendTabMessage(currentTabId, {
+        type: 'MOUNT_UTILITY_WIDGETS',
+        hardRefresh: next,
+        zoomProfiles: enableZoomProfileWidget,
+      });
+    }
+    flashMessage(`Hard Refresh icon ${next ? 'enabled on all URLs' : 'hidden'}`);
+  }
+
+  async function handleToggleZoomProfileWidget() {
+    const next = !enableZoomProfileWidget;
+    setEnableZoomProfileWidget(next);
+    await storage.saveSettings({ enableZoomProfileWidget: next });
+    if (currentTabId) {
+      sendTabMessage(currentTabId, {
+        type: 'MOUNT_UTILITY_WIDGETS',
+        hardRefresh: enableHardRefreshWidget,
+        zoomProfiles: next,
+      });
+    }
+    flashMessage(`Zoom Profiles icon ${next ? 'enabled on all URLs' : 'hidden'}`);
   }
 
   async function handleStopRecording() {
@@ -424,7 +481,15 @@ export default function PopupApp() {
               matchingScripts.map((script) => {
                 const badge = getScriptBadge(script);
                 const RowIcon =
-                  badge === 'HUD' ? FileSpreadsheet : badge === 'CV' ? Sparkles : Code;
+                  script.id === 'script-hard-refresh'
+                    ? RefreshCw
+                    : script.id === 'script-zoom-profiles'
+                    ? ZoomIn
+                    : badge === 'HUD'
+                    ? FileSpreadsheet
+                    : badge === 'CV'
+                    ? Sparkles
+                    : Code;
                 return (
                   <div
                     key={script.id}
@@ -631,6 +696,102 @@ export default function PopupApp() {
                 <Sparkles className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400" />
                 <span>{isProcessing ? 'Filling…' : 'Fill'}</span>
               </button>
+            </div>
+
+            {/* Tiny Floating Page Icons: Hard Refresh (All URLs) */}
+            <div className="px-3 py-2 flex items-center justify-between gap-2 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                    enableHardRefreshWidget ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                />
+                <RefreshCw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 flex-shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                    Hard Refresh Icon
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4">
+                    Bypass cache on all URLs
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={handleHardRefreshNow}
+                  title="Hard Refresh active tab now (bypasses cache)"
+                  className={rowActionBtn}
+                >
+                  <RefreshCw className="w-2.5 h-2.5 text-sky-600 dark:text-sky-400" />
+                  <span>Reload</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleHardRefreshWidget}
+                  aria-label="Toggle Hard Refresh Floating Mini-Icon"
+                  title={enableHardRefreshWidget ? 'Hide floating icon' : 'Show tiny floating icon on all URLs'}
+                  className={`relative inline-flex h-4 w-7 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
+                    enableHardRefreshWidget
+                      ? 'bg-indigo-600 dark:bg-indigo-500'
+                      : 'bg-slate-300 dark:bg-slate-700 ring-1 ring-inset ring-slate-400/30 dark:ring-slate-600/60'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition duration-150 ${
+                      enableHardRefreshWidget ? 'translate-x-3' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Tiny Floating Page Icons: Per-URL Zoom Profiles */}
+            <div className="px-3 py-2 flex items-center justify-between gap-2 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                    enableZoomProfileWidget ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                />
+                <ZoomIn className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 flex-shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                    Per-URL Zoom Profiles
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4">
+                    Individual zoom &amp; profiles per URL
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={handleOpenZoomProfiles}
+                  title="Open Per-URL Zoom Profile manager on active tab"
+                  className={rowActionBtn}
+                >
+                  <ZoomIn className="w-2.5 h-2.5 text-violet-600 dark:text-violet-400" />
+                  <span>Zoom</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleZoomProfileWidget}
+                  aria-label="Toggle Per-URL Zoom Profiles Floating Mini-Icon"
+                  title={enableZoomProfileWidget ? 'Hide floating zoom icon' : 'Show tiny floating zoom icon on all URLs'}
+                  className={`relative inline-flex h-4 w-7 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
+                    enableZoomProfileWidget
+                      ? 'bg-indigo-600 dark:bg-indigo-500'
+                      : 'bg-slate-300 dark:bg-slate-700 ring-1 ring-inset ring-slate-400/30 dark:ring-slate-600/60'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition duration-150 ${
+                      enableZoomProfileWidget ? 'translate-x-3' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
           </div>
         </section>

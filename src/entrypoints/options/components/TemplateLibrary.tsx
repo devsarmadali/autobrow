@@ -1,5 +1,19 @@
 import React from 'react';
-import { Sparkles, MousePointer, Download, Database, ListFilter, Play, Repeat, CheckCircle, FileSpreadsheet } from 'lucide-react';
+import {
+  Sparkles,
+  MousePointer,
+  Download,
+  Database,
+  ListFilter,
+  Play,
+  Repeat,
+  CheckCircle,
+  FileSpreadsheet,
+  RefreshCw,
+  ZoomIn,
+  ArrowUpDown,
+  Eye,
+} from 'lucide-react';
 
 interface TemplateLibraryProps {
   onSelectTemplate: (templateCode: string) => void;
@@ -615,6 +629,213 @@ export const TEMPLATES = [
     await autobrow.saveDataset('Feed Scraped Records', items);
     autobrow.toast(\`Saved \${items.length} items to Scraped Datasets! 📊\`);
   }
+})();`,
+  },
+  {
+    id: 'hard-refresh-floating-icon',
+    title: 'Hard Refresh Mini-Icon (All URLs)',
+    category: 'Page Utilities',
+    icon: RefreshCw,
+    description: 'Tiny 26px floating button on every webpage for 1-click cache-bypassing Hard Refresh (Shift+Click clears site CacheStorage too).',
+    code: `// ==UserScript==
+// @name         Hard Refresh Mini-Icon (All URLs)
+// @namespace    autobrow
+// @version      1.5.0
+// @description  Adds a tiny floating Hard Refresh icon across all websites (Shift+Click clears CacheStorage + reloads).
+// @match        *://*/*
+// @run-at       document-idle
+// @grant        GM_log
+// @tag          refresh
+// @tag          utility
+// ==/UserScript==
+
+(function() {
+  'use strict';
+  if (document.getElementById('autobrow-mini-refresh-host')) return;
+
+  const host = document.createElement('div');
+  host.id = 'autobrow-mini-refresh-host';
+  host.style.cssText = 'position:fixed;bottom:16px;left:16px;z-index:2147483645;';
+  const shadow = host.attachShadow({ mode: 'open' });
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.title = 'Hard Refresh (Shift+Click clears caches)';
+  btn.textContent = '⟳';
+  btn.style.cssText = [
+    'width:28px;height:28px;border-radius:9999px;border:1px solid rgba(148,163,184,0.35);',
+    'background:rgba(15,23,42,0.85);color:#f8fafc;cursor:pointer;font-size:14px;font-weight:700;',
+    'display:flex;align-items:center;justify-content:center;opacity:0.65;transition:opacity 0.15s;'
+  ].join('');
+
+  btn.addEventListener('mouseenter', () => { btn.style.opacity = '1'; });
+  btn.addEventListener('mouseleave', () => { btn.style.opacity = '0.65'; });
+  btn.addEventListener('click', async (e) => {
+    if (e.shiftKey && window.caches && caches.keys) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('_hb', String(Date.now()));
+    window.location.replace(url.toString());
+  });
+
+  shadow.appendChild(btn);
+  document.body.appendChild(host);
+  GM_log('Mounted Hard Refresh Mini-Icon');
+})();`,
+  },
+  {
+    id: 'per-url-zoom-profiles',
+    title: 'Per-URL Zoom Profiles Manager',
+    category: 'Page Utilities',
+    icon: ZoomIn,
+    description: 'Compact floating zoom badge across all URLs with reusable named profiles (Compact/Read/Focus) and individual Exact URL, Prefix, or Domain rules.',
+    code: `// ==UserScript==
+// @name         Per-URL Zoom Profiles Manager
+// @namespace    autobrow
+// @version      1.5.0
+// @description  Sets & persists individual zoom preferences per URL, Prefix, or Domain using reusable zoom profiles.
+// @match        *://*/*
+// @run-at       document-idle
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_log
+// @tag          zoom
+// @tag          profiles
+// ==/UserScript==
+
+(async function() {
+  'use strict';
+  if (document.getElementById('autobrow-custom-zoom-pill')) return;
+
+  const PROFILES = [
+    { id: 'compact', name: 'Compact', zoom: 85 },
+    { id: 'default', name: 'Default', zoom: 100 },
+    { id: 'reading', name: 'Reading', zoom: 115 },
+    { id: 'focus', name: 'Focus', zoom: 130 }
+  ];
+
+  const rules = (await GM_getValue('zoom_url_rules', {})) || {};
+  const hostKey = window.location.hostname.toLowerCase();
+  const exactKey = window.location.origin + window.location.pathname;
+  let currentZoom = rules[exactKey] || rules[hostKey] || 100;
+
+  const applyZoom = (pct) => {
+    currentZoom = Math.min(250, Math.max(50, Math.round(pct)));
+    document.documentElement.style.zoom = currentZoom + '%';
+    pill.textContent = '🔍 ' + currentZoom + '%';
+  };
+
+  const pill = document.createElement('button');
+  pill.id = 'autobrow-custom-zoom-pill';
+  pill.type = 'button';
+  pill.title = 'Click to cycle Zoom Profile · Shift+Click to save for this Domain';
+  pill.style.cssText = [
+    'position:fixed;bottom:16px;right:16px;z-index:2147483645;padding:4px 9px;border-radius:9999px;',
+    'border:1px solid rgba(99,102,241,0.45);background:rgba(15,23,42,0.88);color:#e2e8f0;',
+    'font:600 11px/1 system-ui,sans-serif;cursor:pointer;opacity:0.7;'
+  ].join('');
+
+  pill.addEventListener('click', async (e) => {
+    if (e.shiftKey) {
+      rules[hostKey] = currentZoom;
+      await GM_setValue('zoom_url_rules', rules);
+      GM_log('Saved ' + currentZoom + '% for ' + hostKey);
+      return;
+    }
+    const idx = PROFILES.findIndex((p) => p.zoom === currentZoom);
+    const next = PROFILES[(idx + 1) % PROFILES.length];
+    applyZoom(next.zoom);
+  });
+
+  document.body.appendChild(pill);
+  applyZoom(currentZoom);
+})();`,
+  },
+  {
+    id: 'quick-scroll-mini-icon',
+    title: 'Quick Scroll Top / Bottom Mini-Icons',
+    category: 'Page Utilities',
+    icon: ArrowUpDown,
+    description: 'Ultra-tiny floating ▲/▼ pill in the corner for instant smooth scrolling on long AI chats, docs, and dashboards.',
+    code: `// ==UserScript==
+// @name         Quick Scroll Top / Bottom Mini-Icons
+// @namespace    autobrow
+// @version      1.5.0
+// @description  Adds tiny ▲/▼ scroll buttons to jump cleanly to top or bottom of any long page.
+// @match        *://*/*
+// @run-at       document-idle
+// @grant        GM_log
+// ==/UserScript==
+
+(function() {
+  'use strict';
+  if (document.getElementById('autobrow-scroll-mini-dock')) return;
+
+  const dock = document.createElement('div');
+  dock.id = 'autobrow-scroll-mini-dock';
+  dock.style.cssText = 'position:fixed;bottom:52px;right:16px;z-index:2147483644;display:flex;flex-direction:column;gap:3px;';
+
+  const mkBtn = (label, title, getTop) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.style.cssText = 'width:24px;height:22px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.82);color:#e2e8f0;cursor:pointer;font-size:10px;';
+    b.addEventListener('click', () => window.scrollTo({ top: getTop(), behavior: 'smooth' }));
+    return b;
+  };
+
+  dock.appendChild(mkBtn('▲', 'Scroll to Top', () => 0));
+  dock.appendChild(mkBtn('▼', 'Scroll to Bottom', () => document.documentElement.scrollHeight));
+  document.body.appendChild(dock);
+})();`,
+  },
+  {
+    id: 'reading-focus-dimmer',
+    title: 'Reading Focus & Contrast Mini-Icon',
+    category: 'Page Utilities',
+    icon: Eye,
+    description: 'Tiny corner eye icon that toggles distraction-free warm/dim reading comfort filters per website.',
+    code: `// ==UserScript==
+// @name         Reading Focus & Contrast Mini-Icon
+// @namespace    autobrow
+// @version      1.5.0
+// @description  Toggles a comfortable warm-dim reading filter for long reading sessions via a tiny corner icon.
+// @match        *://*/*
+// @run-at       document-idle
+// @grant        GM_setValue
+// @grant        GM_getValue
+// ==/UserScript==
+
+(async function() {
+  'use strict';
+  if (document.getElementById('autobrow-focus-eye-btn')) return;
+
+  const key = 'focus_dim_' + window.location.hostname;
+  let active = Boolean(await GM_getValue(key, false));
+
+  const applyFilter = () => {
+    document.documentElement.style.filter = active ? 'brightness(0.88) sepia(0.14)' : '';
+    btn.style.background = active ? '#4f46e5' : 'rgba(15,23,42,0.84)';
+  };
+
+  const btn = document.createElement('button');
+  btn.id = 'autobrow-focus-eye-btn';
+  btn.type = 'button';
+  btn.textContent = '👁';
+  btn.title = 'Toggle Reading Focus Filter (saved per domain)';
+  btn.style.cssText = 'position:fixed;bottom:16px;left:52px;z-index:2147483644;width:26px;height:26px;border-radius:9999px;border:1px solid rgba(148,163,184,0.35);color:#f8fafc;cursor:pointer;font-size:12px;';
+
+  btn.addEventListener('click', async () => {
+    active = !active;
+    applyFilter();
+    await GM_setValue(key, active);
+  });
+
+  document.body.appendChild(btn);
+  applyFilter();
 })();`,
   },
 ];

@@ -12,6 +12,44 @@ let configuredExcelUrlPatterns: string[] | undefined = undefined;
 let excelShortcutAttached = false;
 let recorderRuntimePromise: Promise<any> | null = null;
 let automationRuntimePromise: Promise<any> | null = null;
+let utilityWidgetInjectionInFlight = false;
+
+function isHardRefreshUserScript(script: UserScript): boolean {
+  const lowerName = (script.name || '').toLowerCase();
+  return script.id === 'script-hard-refresh' || lowerName.includes('hard refresh');
+}
+
+function isZoomProfileUserScript(script: UserScript): boolean {
+  const lowerName = (script.name || '').toLowerCase();
+  return script.id === 'script-zoom-profiles' || lowerName.includes('zoom profile');
+}
+
+function triggerUtilityWidgets(opts: {
+  hardRefresh?: boolean;
+  zoomProfiles?: boolean;
+  openZoomPopover?: boolean;
+}) {
+  const w = window as any;
+  if (w.__autobrowUtilityBridge) {
+    w.__autobrowUtilityBridge.configure(opts);
+    return;
+  }
+
+  w.__autobrowPendingUtilityConfig = {
+    ...(w.__autobrowPendingUtilityConfig || {}),
+    ...opts,
+  };
+  if (utilityWidgetInjectionInFlight) return;
+  utilityWidgetInjectionInFlight = true;
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
+    sendRuntimeMessage({ type: 'INJECT_UTILITY_WIDGETS', ...opts }).finally(() => {
+      utilityWidgetInjectionInFlight = false;
+    });
+  } else {
+    utilityWidgetInjectionInFlight = false;
+  }
+}
 
 async function ensureRecorderRuntime(): Promise<any> {
   const w = window as any;
@@ -254,6 +292,16 @@ function listenForExtensionEvents() {
       return false;
     }
 
+    if (message.type === 'MOUNT_UTILITY_WIDGETS') {
+      triggerUtilityWidgets({
+        hardRefresh: message.hardRefresh,
+        zoomProfiles: message.zoomProfiles,
+        openZoomPopover: message.openZoomPopover,
+      });
+      sendResponse({ success: true });
+      return false;
+    }
+
     if (message.type === 'CHATGPT_ROUTE_CHANGED') {
       const nextUrl: string = message.url || window.location.href;
       const w = window as any;
@@ -279,6 +327,9 @@ function listenForExtensionEvents() {
         hasMatchedExcelScriptOnPage = isMatchedScript;
         if (w.__autobrowExcelBridge) {
           w.__autobrowExcelBridge.handleRouteChange(nextUrl, isMatched);
+        }
+        if (w.__autobrowUtilityBridge) {
+          w.__autobrowUtilityBridge.applyMatchedZoom?.();
         }
         if (isMatched) {
           attachExcelShortcutOnce();
@@ -331,10 +382,21 @@ async function initContentScript() {
       hasActiveRecording?: boolean;
       excelAutoMount?: boolean;
       excelUrlPatterns?: string[];
+      enableHardRefreshWidget?: boolean;
+      enableZoomProfileWidget?: boolean;
     }>({
       type: 'GET_SCRIPTS_FOR_URL',
       url: currentUrl,
     });
+
+    if (response?.enableHardRefreshWidget || response?.enableZoomProfileWidget) {
+      waitForBody(() => {
+        triggerUtilityWidgets({
+          hardRefresh: Boolean(response?.enableHardRefreshWidget),
+          zoomProfiles: Boolean(response?.enableZoomProfileWidget),
+        });
+      });
+    }
 
     allowExcelAutoMountOnPage = Boolean(response?.excelAutoMount);
     if (Array.isArray(response?.excelUrlPatterns)) {
@@ -460,6 +522,18 @@ function executeScript(script: UserScript, manualRun: boolean = false) {
         url: window.location.href,
       },
     });
+    return;
+  }
+
+  if (isHardRefreshUserScript(script)) {
+    waitForBody(() => triggerUtilityWidgets({ hardRefresh: true }));
+    return;
+  }
+
+  if (isZoomProfileUserScript(script)) {
+    waitForBody(() =>
+      triggerUtilityWidgets({ zoomProfiles: true, openZoomPopover: manualRun })
+    );
     return;
   }
 
