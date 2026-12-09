@@ -11,10 +11,14 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.meta.outputs.exists == 'false' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -78,7 +82,7 @@ jobs:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           FIREFOX_EXTENSION_ID: ${{ secrets.FIREFOX_EXTENSION_ID }}
-          FIREFOX_UPDATE_URL: ${{ vars.FIREFOX_UPDATE_URL || format('https://github.com/{0}/releases/latest/download/updates.json', github.repository) }}
+          FIREFOX_UPDATE_URL: ${{ vars.FIREFOX_UPDATE_URL || format('https://{0}.github.io/{1}/updates.json', github.repository_owner, github.event.repository.name) }}
         run: npm run sign:firefox
 
       - name: Fetch previous updates.json & generate updated updates.json
@@ -110,4 +114,44 @@ jobs:
             ".output/firefox-signed/updates.json" \
             "$CHROME_ZIP" \
             --title "Autobrow ${TAG}" \
-            --notes "Automated release ${TAG} (Firefox Mozilla-signed .xpi with self-hosted auto-update manifest updates.json + Chrome MV3 package)."
+            --notes "Automated release ${TAG} (Firefox Mozilla-signed .xpi with GitHub Pages application/json auto-update manifest + Chrome MV3 package)."
+
+      - name: Prepare GitHub Pages update feed artifact
+        if: steps.meta.outputs.exists == 'false'
+        run: |
+          mkdir -p _pages
+          cp .output/firefox-signed/updates.json _pages/updates.json
+          cat > _pages/index.html << 'EOF'
+          <!doctype html>
+          <html lang="en">
+          <head><meta charset="utf-8"><title>Autobrow Updates</title></head>
+          <body>
+            <h1>Autobrow — Firefox Auto-Update Feed</h1>
+            <p><a href="./updates.json">updates.json</a></p>
+            <p><a href="https://github.com/devsarmadali/autobrow/releases">GitHub Releases</a></p>
+          </body>
+          </html>
+          EOF
+
+      - name: Upload GitHub Pages artifact
+        if: steps.meta.outputs.exists == 'false'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _pages
+
+  deploy_pages:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v6
+        with:
+          enablement: true
+
+      - name: Deploy updates.json to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

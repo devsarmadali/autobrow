@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.5.0';
+export const EXTENSION_VERSION = '1.5.1';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,20 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.5.1',
+    date: '2026-12-09',
+    title: 'GitHub Pages application/json Auto-Update Feed for Firefox',
+    tag: 'Latest',
+    highlights: [
+      'Switched self-hosted Firefox gecko.update_url from GitHub Releases (application/octet-stream) to GitHub Pages (application/json) so Firefox background updates and Check for Updates parse updates.json reliably.',
+      'Automated GitHub Pages deployment of updates.json alongside each signed Mozilla AMO release.',
+    ],
+  },
+  {
     version: '1.5.0',
     date: '2026-12-09',
     title: 'Tiny-Icon Page Utilities: Hard Refresh & Per-URL Zoom Profiles + 4 Templates',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added on-demand Tiny Floating Icon dock for Hard Refresh on all URLs (cache-bypassing tabs.reload + Shift+Click site CacheStorage wipe) and Per-URL Zoom Profiles Manager.',
       'Added Zoom Profile system with reusable named presets (Compact, Cozy, Default, Read, Focus, Large + custom profiles) and individual Exact URL, URL Prefix, and Domain auto-apply rules.',
