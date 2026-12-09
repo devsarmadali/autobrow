@@ -92,11 +92,11 @@ export class GoogleDriveSyncEngine {
       this.STORAGE_KEY,
       DEFAULT_GOOGLE_SYNC_CONFIG
     );
-    const manifestClientId = this.getManifestOAuthClientId();
     return {
       ...DEFAULT_GOOGLE_SYNC_CONFIG,
       ...(stored || {}),
-      clientId: (stored?.clientId || manifestClientId || '').trim(),
+      // Keep config.clientId strictly for explicit user overrides so bundled IDs stay out of storage/UI.
+      clientId: (stored?.clientId || '').trim(),
     };
   }
 
@@ -127,6 +127,38 @@ export class GoogleDriveSyncEngine {
       }
     } catch {}
     return '';
+  }
+
+  /**
+   * Reads privately bundled Google OAuth Client ID injected at build time via VITE_GOOGLE_OAUTH_CLIENT_ID
+   * (with fallback to manifest oauth2.client_id if configured).
+   */
+  public static getBundledOAuthClientId(): string {
+    try {
+      const envId = (import.meta.env?.VITE_GOOGLE_OAUTH_CLIENT_ID || '').trim();
+      if (envId && !envId.includes('YOUR_')) {
+        return envId;
+      }
+    } catch {}
+    return this.getManifestOAuthClientId();
+  }
+
+  /**
+   * Returns true when this build includes a privately bundled default Google OAuth Client ID.
+   */
+  public static hasBundledClientId(): boolean {
+    return Boolean(this.getBundledOAuthClientId());
+  }
+
+  /**
+   * Resolves effective OAuth Client ID prioritizing explicit override -> stored override -> build default.
+   */
+  public static getEffectiveClientId(explicitClientId?: string, storedClientId?: string): string {
+    return (
+      (explicitClientId || '').trim() ||
+      (storedClientId || '').trim() ||
+      this.getBundledOAuthClientId()
+    );
   }
 
   /**
@@ -215,7 +247,7 @@ export class GoogleDriveSyncEngine {
     loginHint?: string;
   }): Promise<{ accessToken: string; expiresAt: number }> {
     const config = await this.getConfig();
-    const clientId = (options.clientId ?? config.clientId).trim();
+    const clientId = this.getEffectiveClientId(options.clientId, config.clientId);
 
     // Path A: Cross-browser launchWebAuthFlow using OAuth 2.0 Web Client ID
     const b = (globalThis as any).browser;
@@ -269,7 +301,9 @@ export class GoogleDriveSyncEngine {
 
     if (!clientId) {
       throw new Error(
-        'Enter your Google OAuth 2.0 Client ID first (see the 3-step setup guide below).'
+        this.hasBundledClientId()
+          ? 'Google Sign-In is not configured for this build.'
+          : 'Enter your Google OAuth 2.0 Client ID first (see the 3-step setup guide below).'
       );
     }
 

@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.5.1';
+export const EXTENSION_VERSION = '1.5.2';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,20 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.5.2',
+    date: '2026-12-09',
+    title: 'One-Click Google Sign-In with Privately Bundled OAuth Client ID',
+    tag: 'Latest',
+    highlights: [
+      'Added private build-time Google OAuth Client ID injection (VITE_GOOGLE_OAUTH_CLIENT_ID) kept out of tracked git source and hidden from extension storage.',
+      'Simplified the signed-out Google Sign-In section to show only the clean Sign in with Google button with zero configuration clutter for end users.',
+    ],
+  },
+  {
     version: '1.5.1',
     date: '2026-12-09',
     title: 'GitHub Pages application/json Auto-Update Feed for Firefox',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Switched self-hosted Firefox gecko.update_url from GitHub Releases (application/octet-stream) to GitHub Pages (application/json) so Firefox background updates and Check for Updates parse updates.json reliably.',
       'Automated GitHub Pages deployment of updates.json alongside each signed Mozilla AMO release.',

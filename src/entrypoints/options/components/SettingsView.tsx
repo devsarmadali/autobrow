@@ -88,6 +88,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
   const [copiedRedirectUri, setCopiedRedirectUri] = useState(false);
   const [googleStatus, setGoogleStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const redirectUri = GoogleDriveSyncEngine.getRedirectUri();
+  const hasBundledGoogleClient = GoogleDriveSyncEngine.hasBundledClientId();
 
   useEffect(() => {
     storage.getSettings().then((s) => {
@@ -557,7 +558,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
     setIsGoogleSigningIn(true);
     setGoogleStatus(null);
     try {
-      const res = await GoogleDriveSyncEngine.signInAndSync({ clientId: googleClientId.trim() });
+      const res = await GoogleDriveSyncEngine.signInAndSync({
+        clientId: hasBundledGoogleClient ? '' : googleClientId.trim(),
+      });
       const updatedCfg = await GoogleDriveSyncEngine.getConfig();
       const updatedSettings = await storage.getSettings();
       setGoogleConfig(updatedCfg);
@@ -1015,62 +1018,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
             </div>
           ) : (
             <div className="space-y-3.5">
-              {/* OAuth Client ID Input & 60-Second Setup Helper */}
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="ui-label !mb-0 flex items-center gap-1.5">
-                    <Key className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-                    <span>Google OAuth 2.0 Client ID (Web Application)</span>
-                  </label>
-                  <a
-                    href="https://console.cloud.google.com/apis/credentials"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 font-medium"
-                  >
-                    <span>Open Google Cloud Credentials</span>
-                    <ExternalLink className="w-2.5 h-2.5" />
-                  </a>
-                </div>
-                <input
-                  type="text"
-                  value={googleClientId}
-                  onChange={(e) => setGoogleClientId(e.target.value)}
-                  onBlur={() => GoogleDriveSyncEngine.saveConfig({ clientId: googleClientId.trim() })}
-                  placeholder="1234567890-abcdefg.apps.googleusercontent.com"
-                  className="ui-input font-mono"
-                />
-              </div>
-
-              <details className="p-3 ui-subcard text-xs space-y-2" open={!googleClientId.trim()}>
-                <summary className="cursor-pointer font-medium text-slate-800 dark:text-slate-200 select-none">
-                  One-time OAuth Client ID setup (takes ~60 seconds, works on Chrome, Edge, Brave &amp; Firefox)
-                </summary>
-                <ol className="list-decimal pl-4 space-y-1.5 pt-2 text-slate-600 dark:text-slate-300 leading-relaxed">
-                  <li>
-                    In <strong>Google Cloud Console</strong>, enable the <strong>Google Drive API</strong>, then go to <strong>Credentials → Create Credentials → OAuth client ID</strong> and choose <strong>Web application</strong>.
-                  </li>
-                  <li>
-                    Under <strong>Authorized redirect URIs</strong>, paste this browser’s exact Redirect URI:
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <code className="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-indigo-600 dark:text-indigo-300 select-all break-all">
-                        {redirectUri}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={handleCopyRedirectUri}
-                        className="ui-btn-secondary !py-1.5 !px-2.5 flex-shrink-0"
+              {!hasBundledGoogleClient && (
+                <>
+                  {/* OAuth Client ID Input & 60-Second Setup Helper (shown only on unconfigured community builds) */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="ui-label !mb-0 flex items-center gap-1.5">
+                        <Key className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                        <span>Google OAuth 2.0 Client ID (Web Application)</span>
+                      </label>
+                      <a
+                        href="https://console.cloud.google.com/apis/credentials"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 font-medium"
                       >
-                        {copiedRedirectUri ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedRedirectUri ? 'Copied' : 'Copy URI'}</span>
-                      </button>
+                        <span>Open Google Cloud Credentials</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
                     </div>
-                  </li>
-                  <li>
-                    Copy the generated <strong>Client ID</strong> (<code className="font-mono">….apps.googleusercontent.com</code>), paste it above, and click <strong>Sign in with Google</strong>.
-                  </li>
-                </ol>
-              </details>
+                    <input
+                      type="text"
+                      value={googleClientId}
+                      onChange={(e) => setGoogleClientId(e.target.value)}
+                      onBlur={() => GoogleDriveSyncEngine.saveConfig({ clientId: googleClientId.trim() })}
+                      placeholder="1234567890-abcdefg.apps.googleusercontent.com"
+                      className="ui-input font-mono"
+                    />
+                  </div>
+
+                  <details className="p-3 ui-subcard text-xs space-y-2" open={!googleClientId.trim()}>
+                    <summary className="cursor-pointer font-medium text-slate-800 dark:text-slate-200 select-none">
+                      One-time OAuth Client ID setup (takes ~60 seconds, works on Chrome, Edge, Brave &amp; Firefox)
+                    </summary>
+                    <ol className="list-decimal pl-4 space-y-1.5 pt-2 text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <li>
+                        In <strong>Google Cloud Console</strong>, enable the <strong>Google Drive API</strong>, then go to <strong>Credentials → Create Credentials → OAuth client ID</strong> and choose <strong>Web application</strong>.
+                      </li>
+                      <li>
+                        Under <strong>Authorized redirect URIs</strong>, paste this browser’s exact Redirect URI:
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <code className="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-indigo-600 dark:text-indigo-300 select-all break-all">
+                            {redirectUri}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={handleCopyRedirectUri}
+                            className="ui-btn-secondary !py-1.5 !px-2.5 flex-shrink-0"
+                          >
+                            {copiedRedirectUri ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedRedirectUri ? 'Copied' : 'Copy URI'}</span>
+                          </button>
+                        </div>
+                      </li>
+                      <li>
+                        Copy the generated <strong>Client ID</strong> (<code className="font-mono">….apps.googleusercontent.com</code>), paste it above, and click <strong>Sign in with Google</strong>.
+                      </li>
+                    </ol>
+                  </details>
+                </>
+              )}
 
               <div className="flex items-center justify-between gap-3 pt-1">
                 <button

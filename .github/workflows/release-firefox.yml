@@ -74,6 +74,8 @@ jobs:
 
       - name: Build Chrome MV3 package
         if: steps.meta.outputs.exists == 'false'
+        env:
+          VITE_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
         run: npm run zip
 
       - name: Build & sign Firefox .xpi via Mozilla AMO
@@ -83,6 +85,7 @@ jobs:
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           FIREFOX_EXTENSION_ID: ${{ secrets.FIREFOX_EXTENSION_ID }}
           FIREFOX_UPDATE_URL: ${{ vars.FIREFOX_UPDATE_URL || format('https://{0}.github.io/{1}/updates.json', github.repository_owner, github.event.repository.name) }}
+          VITE_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
         run: npm run sign:firefox
 
       - name: Fetch previous updates.json & generate updated updates.json

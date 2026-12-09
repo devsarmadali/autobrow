@@ -280,4 +280,62 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     expect(afterOut.accessToken).toBeUndefined();
     expect(afterOut.clientId).toBe('999-new.apps.googleusercontent.com');
   });
+
+  it('uses privately bundled default Client ID when no custom override exists and keeps getConfig().clientId empty', async () => {
+    const bundledSpy = vi
+      .spyOn(GoogleDriveSyncEngine, 'getBundledOAuthClientId')
+      .mockReturnValue('bundled-client.apps.googleusercontent.com');
+
+    expect(GoogleDriveSyncEngine.hasBundledClientId()).toBe(true);
+    expect(GoogleDriveSyncEngine.getEffectiveClientId('', '')).toBe(
+      'bundled-client.apps.googleusercontent.com'
+    );
+    expect(GoogleDriveSyncEngine.getEffectiveClientId('custom-id', '')).toBe('custom-id');
+
+    const cfgBefore = await GoogleDriveSyncEngine.getConfig();
+    expect(cfgBefore.clientId).toBe('');
+
+    let capturedAuthUrl = '';
+    (globalThis as any).chrome = {
+      runtime: { id: 'testextid123', sendMessage: vi.fn() },
+      identity: {
+        getRedirectURL: () => 'https://testextid123.chromiumapp.org/google',
+        launchWebAuthFlow: ({ url }: { url: string }, cb: (responseUrl?: string) => void) => {
+          capturedAuthUrl = url;
+          const state = new URL(url).searchParams.get('state');
+          cb(`https://testextid123.chromiumapp.org/google#access_token=ya29.bundled_tok&expires_in=3600&state=${state}`);
+        },
+      },
+    };
+
+    globalThis.fetch = vi.fn(async (input: any, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('oauth2/v3/userinfo')) {
+        return new Response(
+          JSON.stringify({ sub: 'u2', email: 'bundled@gmail.com', name: 'Bundled User' }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/drive/v3/files?spaces=appDataFolder')) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.includes('/upload/drive/v3/files?uploadType=multipart') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({ id: 'new_drive_file_2', modifiedTime: '2026-12-09T12:00:00.000Z' }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as any;
+
+    const res = await GoogleDriveSyncEngine.signInAndSync();
+    expect(res.success).toBe(true);
+    expect(new URL(capturedAuthUrl).searchParams.get('client_id')).toBe(
+      'bundled-client.apps.googleusercontent.com'
+    );
+
+    const cfgAfter = await GoogleDriveSyncEngine.getConfig();
+    expect(cfgAfter.clientId).toBe('');
+    bundledSpy.mockRestore();
+  });
 });
