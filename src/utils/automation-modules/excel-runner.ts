@@ -34,11 +34,23 @@ import {
 
 export type { ExcelBatchTask };
 
+export interface ExcelPromptExtrasConfig {
+  suffixEnabled: boolean;
+  suffixText: string;
+  postBatchEnabled: boolean;
+  postBatchText: string;
+}
+
 export class ExcelBatchRunner {
   private static instance: ExcelBatchRunner | null = null;
   public static readonly MAX_BATCH_ROWS = 500;
   public static readonly STORAGE_TASKS_KEY = 'autobrow_batch_tasks';
   public static readonly STORAGE_ACTIVE_TASK_KEY = 'autobrow_batch_active_task_id';
+  public static readonly STORAGE_PROMPT_EXTRAS_KEY = 'autobrow_excel_prompt_extras_v1';
+  public static readonly DEFAULT_PROMPT_SUFFIX =
+    'Upload the generated image to the relevant folder in Google Drive and verify its upload is complete. Do not overthink.';
+  public static readonly DEFAULT_POST_BATCH_PROMPT =
+    'Review the Google Drive folder to check all uploaded images and find any missing images. If any images were already generated in this chat but not uploaded yet, upload those already generated images as far as possible. Then provide the list of remaining missing images ONLY as row/scene numbers inside a single code block like:\n\n```\n146\n147\n148\n149\n150\n```\n\nIf all images are already uploaded and no missing images remain, output ONLY:\n\n```\nNONE\n```\n\nDo not include any other text before or after the code block, and do not perform further checks or ask follow-up questions.';
   public static readonly DEFAULT_INPUT_SELECTOR = '#pending-conversation-input, #prompt-textarea, [contenteditable="true"], .ProseMirror, textarea[placeholder*="Ask"]';
   public static readonly DEFAULT_SUBMIT_SELECTOR = 'button[data-testid="send-button"], button[aria-label="Send"], button[aria-label*="Send"], [data-composer-trailing-controls] button';
   public static readonly DEFAULT_IMAGE_SELECTOR = 'img[alt*="Generated"], img[alt*="KnowSights"], div[data-message-author-role="assistant"] img, main img';
@@ -83,6 +95,7 @@ export class ExcelBatchRunner {
   private currentTaskId: string = '';
   private statusColIdx: number = -1;
   private processedRows: Set<number> = new Set();
+  private postBatchChecked: boolean = false;
 
   public static isActiveRunning(): boolean {
     return !!ExcelBatchRunner.instance?.isRunning;
@@ -508,6 +521,36 @@ export class ExcelBatchRunner {
           </div>
         </details>
 
+        <!-- Collapsible Prompt Suffix & Post-Batch Audit Prompt (collapsed by default) -->
+        <details id="autobrow-prompt-extras-details" style="font-size: 11px; background: var(--hud-subcard-bg); border: 1px solid var(--hud-subcard-border); border-radius: 8px; padding: 7px 10px;">
+          <summary style="cursor: pointer; font-weight: 600; color: var(--hud-text); user-select: none; font-size: 12px; display: flex; align-items: center; justify-content: space-between;">
+            <span>📝 Prompt Suffix &amp; Post-Batch</span>
+            <span id="autobrow-extras-badge" style="font-size: 11px; font-weight: 500; color: var(--hud-accent);">Suffix + Post</span>
+          </summary>
+          <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="display: flex; flex-direction: column; gap: 4px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                <label style="font-size: 11px; color: var(--hud-text); display: flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; font-weight: 600;">
+                  <input type="checkbox" id="autobrow-suffix-enabled" checked style="cursor: pointer;" />
+                  <span>Append instruction to every prompt</span>
+                </label>
+                <button type="button" id="autobrow-btn-reset-suffix" style="background: none; border: none; color: var(--hud-accent); font-size: 11px; font-weight: 600; text-decoration: underline; cursor: pointer; padding: 0;">Reset</button>
+              </div>
+              <textarea id="autobrow-suffix-input" rows="2" spellcheck="false" style="width: 100%; resize: vertical; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 11px; padding: 5px 7px; border-radius: 6px; background: var(--hud-input-bg); color: var(--hud-text); border: 1px solid var(--hud-input-border); line-height: 1.35;"></textarea>
+            </div>
+            <div style="padding-top: 6px; border-top: 1px dashed var(--hud-subcard-border); display: flex; flex-direction: column; gap: 4px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                <label style="font-size: 11px; color: var(--hud-text); display: flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; font-weight: 600;">
+                  <input type="checkbox" id="autobrow-post-batch-enabled" checked style="cursor: pointer;" />
+                  <span>Send audit prompt when batch completes</span>
+                </label>
+                <button type="button" id="autobrow-btn-reset-post-batch" style="background: none; border: none; color: var(--hud-accent); font-size: 11px; font-weight: 600; text-decoration: underline; cursor: pointer; padding: 0;">Reset</button>
+              </div>
+              <textarea id="autobrow-post-batch-input" rows="4" spellcheck="false" style="width: 100%; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; padding: 5px 7px; border-radius: 6px; background: var(--hud-input-bg); color: var(--hud-text); border: 1px solid var(--hud-input-border); line-height: 1.35;"></textarea>
+            </div>
+          </div>
+        </details>
+
         <!-- Collapsible Re-run Specific Missed Rows / Scenes (collapsed by default) -->
         <details id="autobrow-rerun-details" style="font-size: 11px; background: var(--hud-subcard-bg); border: 1px solid var(--hud-subcard-border); border-radius: 8px; padding: 7px 10px;">
           <summary style="cursor: pointer; font-weight: 600; color: var(--hud-text); user-select: none; font-size: 12px; display: flex; align-items: center; justify-content: space-between;">
@@ -609,6 +652,77 @@ export class ExcelBatchRunner {
     const rerunBadge = hud.querySelector('#autobrow-rerun-badge') as HTMLElement | null;
     const rerunPreview = hud.querySelector('#autobrow-rerun-preview') as HTMLElement | null;
     const btnClearRerun = hud.querySelector('#autobrow-btn-clear-rerun') as HTMLElement | null;
+    const extrasBadge = hud.querySelector('#autobrow-extras-badge') as HTMLElement | null;
+    const suffixEnabledCheckbox = hud.querySelector('#autobrow-suffix-enabled') as HTMLInputElement | null;
+    const suffixInput = hud.querySelector('#autobrow-suffix-input') as HTMLTextAreaElement | null;
+    const btnResetSuffix = hud.querySelector('#autobrow-btn-reset-suffix') as HTMLElement | null;
+    const postBatchEnabledCheckbox = hud.querySelector('#autobrow-post-batch-enabled') as HTMLInputElement | null;
+    const postBatchInput = hud.querySelector('#autobrow-post-batch-input') as HTMLTextAreaElement | null;
+    const btnResetPostBatch = hud.querySelector('#autobrow-btn-reset-post-batch') as HTMLElement | null;
+
+    const initialExtras = ExcelBatchRunner.loadPromptExtras();
+    if (suffixEnabledCheckbox) suffixEnabledCheckbox.checked = initialExtras.suffixEnabled;
+    if (suffixInput) suffixInput.value = initialExtras.suffixText;
+    if (postBatchEnabledCheckbox) postBatchEnabledCheckbox.checked = initialExtras.postBatchEnabled;
+    if (postBatchInput) postBatchInput.value = initialExtras.postBatchText;
+
+    const updatePromptPreviewText = () => {
+      if (!previewText || this.rows.length === 0) return;
+      const sampleComposed = this.composePromptWithSuffix(
+        this.rows[0],
+        suffixInput?.value ?? '',
+        suffixEnabledCheckbox?.checked ?? false
+      );
+      previewText.innerText =
+        sampleComposed.length > 120 ? `"${sampleComposed.slice(0, 120)}..."` : `"${sampleComposed}"`;
+    };
+
+    const refreshPromptExtrasUI = () => {
+      const sOn = Boolean(suffixEnabledCheckbox?.checked && (suffixInput?.value || '').trim());
+      const pOn = Boolean(postBatchEnabledCheckbox?.checked && (postBatchInput?.value || '').trim());
+      if (extrasBadge) {
+        if (sOn && pOn) {
+          extrasBadge.innerText = 'Suffix + Post';
+          extrasBadge.style.color = 'var(--hud-accent)';
+        } else if (sOn) {
+          extrasBadge.innerText = 'Suffix ON';
+          extrasBadge.style.color = 'var(--hud-accent)';
+        } else if (pOn) {
+          extrasBadge.innerText = 'Post ON';
+          extrasBadge.style.color = 'var(--hud-accent)';
+        } else {
+          extrasBadge.innerText = 'Off';
+          extrasBadge.style.color = 'var(--hud-muted)';
+        }
+      }
+      ExcelBatchRunner.savePromptExtras({
+        suffixEnabled: Boolean(suffixEnabledCheckbox?.checked),
+        suffixText: suffixInput?.value ?? ExcelBatchRunner.DEFAULT_PROMPT_SUFFIX,
+        postBatchEnabled: Boolean(postBatchEnabledCheckbox?.checked),
+        postBatchText: postBatchInput?.value ?? ExcelBatchRunner.DEFAULT_POST_BATCH_PROMPT,
+      });
+      updatePromptPreviewText();
+    };
+
+    if (suffixEnabledCheckbox) suffixEnabledCheckbox.addEventListener('change', refreshPromptExtrasUI);
+    if (suffixInput) suffixInput.addEventListener('input', refreshPromptExtrasUI);
+    if (postBatchEnabledCheckbox) postBatchEnabledCheckbox.addEventListener('change', refreshPromptExtrasUI);
+    if (postBatchInput) postBatchInput.addEventListener('input', refreshPromptExtrasUI);
+    if (btnResetSuffix) {
+      btnResetSuffix.addEventListener('click', () => {
+        if (suffixEnabledCheckbox) suffixEnabledCheckbox.checked = true;
+        if (suffixInput) suffixInput.value = ExcelBatchRunner.DEFAULT_PROMPT_SUFFIX;
+        refreshPromptExtrasUI();
+      });
+    }
+    if (btnResetPostBatch) {
+      btnResetPostBatch.addEventListener('click', () => {
+        if (postBatchEnabledCheckbox) postBatchEnabledCheckbox.checked = true;
+        if (postBatchInput) postBatchInput.value = ExcelBatchRunner.DEFAULT_POST_BATCH_PROMPT;
+        refreshPromptExtrasUI();
+      });
+    }
+    refreshPromptExtrasUI();
 
     const getParsedRerunTargets = (): { indices: number[]; outOfRange: number[] } => {
       const raw = rerunInput?.value || '';
@@ -881,10 +995,7 @@ export class ExcelBatchRunner {
       btnStart.innerText = `▶ Start ${this.rows.length} Rows`;
 
       if (this.rows.length > 0) {
-        const samplePrompt = this.rows[0];
-        if (previewText) {
-          previewText.innerText = samplePrompt.length > 120 ? `"${samplePrompt.slice(0, 120)}..."` : `"${samplePrompt}"`;
-        }
+        updatePromptPreviewText();
         if (previewBox) previewBox.style.display = 'block';
 
         const statusSegs: Array<string | RichSegment> = [
@@ -929,6 +1040,7 @@ export class ExcelBatchRunner {
       btnResetProgress.addEventListener('click', () => {
         if (typeof confirm === 'undefined' || confirm('Reset progress for this file and start over from Row 1?')) {
           this.processedRows.clear();
+          this.postBatchChecked = false;
           this.clearSavedProgress(this.currentFileKey);
           if (this.statusColIdx !== -1) {
             const startR = this.skipHeader ? 1 : 0;
@@ -1294,6 +1406,8 @@ export class ExcelBatchRunner {
         return 'pause';
       };
 
+      let rowsProcessedInRun = 0;
+
       for (let q = 0; q < runQueue.length; q++) {
         if (this.shouldStop) break;
         const i = runQueue[q];
@@ -1318,7 +1432,12 @@ export class ExcelBatchRunner {
         if (this.shouldStop) break;
 
         this.currentIndex = i;
-        const prompt = this.rows[i];
+        const liveSuffixEnabled =
+          (hud.querySelector('#autobrow-suffix-enabled') as HTMLInputElement | null)?.checked ?? false;
+        const liveSuffixText =
+          (hud.querySelector('#autobrow-suffix-input') as HTMLTextAreaElement | null)?.value ?? '';
+        const basePrompt = this.rows[i];
+        const prompt = this.composePromptWithSuffix(basePrompt, liveSuffixText, liveSuffixEnabled);
         const rowNum = i + 1;
         this.renderLiveTable();
 
@@ -1375,7 +1494,7 @@ export class ExcelBatchRunner {
         renderSegments(statusBar, [
           { bold: true, text: `[${rowNum}/${this.rows.length}]` },
           ' Focusing & pasting prompt: ',
-          { italic: true, text: `"${prompt.slice(0, 35)}..."` },
+          { italic: true, text: `"${basePrompt.slice(0, 35)}..."` },
         ]);
         if (rowBadge) rowBadge.innerText = `[${rowNum}/${this.rows.length}] Pasting...`;
 
@@ -1440,45 +1559,7 @@ export class ExcelBatchRunner {
 
         // Helper to submit prompt via Enter keystroke and safe Send button fallback (never clicks a swapped Stop button)
         const dispatchSubmit = () => {
-          const liveInput = this.findComposerElement(inputSelector) || inputEl;
-          if (liveInput) {
-            liveInput.focus();
-            const enterOpts: KeyboardEventInit = {
-              key: 'Enter',
-              code: 'Enter',
-              keyCode: 13,
-              which: 13,
-              charCode: 13,
-              bubbles: true,
-              cancelable: true,
-              composed: true,
-            };
-            liveInput.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
-            liveInput.dispatchEvent(new KeyboardEvent('keypress', enterOpts));
-            liveInput.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
-          }
-
-          const stillHasText = liveInput ? this.isPromptStillUnsubmitted(liveInput) : true;
-          const sendBtn = this.findSendButton();
-          const btnTestId = (sendBtn?.getAttribute?.('data-testid') || '').toLowerCase();
-          const btnAriaLabel = (sendBtn?.getAttribute?.('aria-label') || '').toLowerCase();
-          const isStopBtn = btnTestId.includes('stop') || btnAriaLabel.includes('stop');
-          if (
-            stillHasText &&
-            sendBtn &&
-            !isStopBtn &&
-            !sendBtn.hasAttribute('disabled') &&
-            sendBtn.getAttribute('aria-disabled') !== 'true'
-          ) {
-            try {
-              sendBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
-              sendBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-              sendBtn.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
-              sendBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-              sendBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-              if (typeof sendBtn.click === 'function') sendBtn.click();
-            } catch {}
-          }
+          this.submitComposerPrompt(inputSelector, inputEl);
         };
 
         const manualFallbackSubmit = async () => {
@@ -1850,6 +1931,7 @@ export class ExcelBatchRunner {
 
         // 5. Mark previous row as successfully processed in memory, Excel table, and storage
         this.processedRows.add(i);
+        rowsProcessedInRun += 1;
         this.ensureStatusColumn();
         const tableRowIdx = this.skipHeader ? i + 1 : i;
         if (this.rawTable[tableRowIdx] && this.statusColIdx !== -1) {
@@ -1922,6 +2004,41 @@ export class ExcelBatchRunner {
         }
       }
 
+      // Optional one-shot Post-Batch Drive Audit Prompt (blocked once checked to prevent infinite loops)
+      const livePostEnabled =
+        (hud.querySelector('#autobrow-post-batch-enabled') as HTMLInputElement | null)?.checked ?? false;
+      const livePostText =
+        (hud.querySelector('#autobrow-post-batch-input') as HTMLTextAreaElement | null)?.value ?? '';
+      const postDecision = this.shouldSendPostBatchPrompt({
+        enabled: livePostEnabled,
+        promptText: livePostText,
+        shouldStop: this.shouldStop,
+        rowsProcessedInRun,
+        totalRows: this.rows.length,
+        processedCount: this.processedRows.size,
+        isRerunMode: Boolean(rerunIndexSet),
+        alreadyChecked: this.postBatchChecked,
+      });
+      let postBatchSent = false;
+      let postBatchNoMissing = false;
+      if (postDecision.allow) {
+        const postRes = await this.sendPostBatchPrompt({
+          promptText: livePostText.trim(),
+          inputSelector,
+          sendDelaySeconds,
+          busyTimeoutSeconds,
+          waitForStop,
+          setStatus,
+          setBadge,
+          runErrorGuard: (rowN, allowManual) => runErrorGuard(rowN, allowManual),
+        });
+        if (postRes.sent) {
+          postBatchSent = true;
+          postBatchNoMissing = Boolean(postRes.noMissingConfirmed);
+          this.postBatchChecked = true;
+        }
+      }
+
       this.isRunning = false;
       BackgroundKeepAliveEngine.release();
       btnStart.disabled = false;
@@ -1935,7 +2052,23 @@ export class ExcelBatchRunner {
 
       if (!this.shouldStop) {
         ExcelBatchRunner.playChime('success');
-        if (rerunIndexSet) {
+        if (postBatchSent && postBatchNoMissing) {
+          renderSegments(statusBar, [
+            {
+              style: 'color:var(--hud-success); font-weight:700;',
+              text: '🎉 All rows complete & Drive verified (no missing images) — checks stopped.',
+            },
+          ]);
+          if (rowBadge) rowBadge.innerText = '✓ All Verified';
+        } else if (postBatchSent) {
+          renderSegments(statusBar, [
+            {
+              style: 'color:var(--hud-success); font-weight:700;',
+              text: `🎉 Completed batch (${rowsProcessedInRun} row${rowsProcessedInRun === 1 ? '' : 's'}) + post-batch Drive audit prompt completed! (No further auto-checks)`,
+            },
+          ]);
+          if (rowBadge) rowBadge.innerText = '✓ Audited';
+        } else if (rerunIndexSet) {
           renderSegments(statusBar, [{ style: 'color:var(--hud-success); font-weight:700;', text: `🎉 Re-run complete! Processed ${rerunIndexSet.size} selected row${rerunIndexSet.size === 1 ? '' : 's'}.` }]);
           if (rowBadge) rowBadge.innerText = `✓ Re-ran ${rerunIndexSet.size}`;
         } else {
@@ -3239,6 +3372,328 @@ export class ExcelBatchRunner {
   }
 
   /**
+   * Loads global per-prompt suffix & post-batch completion prompt preferences
+   */
+  public static loadPromptExtras(): ExcelPromptExtrasConfig {
+    const defaults: ExcelPromptExtrasConfig = {
+      suffixEnabled: true,
+      suffixText: ExcelBatchRunner.DEFAULT_PROMPT_SUFFIX,
+      postBatchEnabled: true,
+      postBatchText: ExcelBatchRunner.DEFAULT_POST_BATCH_PROMPT,
+    };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(ExcelBatchRunner.STORAGE_PROMPT_EXTRAS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return {
+            suffixEnabled:
+              typeof parsed?.suffixEnabled === 'boolean' ? parsed.suffixEnabled : defaults.suffixEnabled,
+            suffixText:
+              typeof parsed?.suffixText === 'string' ? parsed.suffixText : defaults.suffixText,
+            postBatchEnabled:
+              typeof parsed?.postBatchEnabled === 'boolean'
+                ? parsed.postBatchEnabled
+                : defaults.postBatchEnabled,
+            postBatchText:
+              typeof parsed?.postBatchText === 'string'
+                ? parsed.postBatchText
+                : defaults.postBatchText,
+          };
+        }
+      }
+    } catch {}
+    return defaults;
+  }
+
+  /**
+   * Saves global per-prompt suffix & post-batch completion prompt preferences
+   */
+  public static savePromptExtras(prefs: ExcelPromptExtrasConfig): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ExcelBatchRunner.STORAGE_PROMPT_EXTRAS_KEY, JSON.stringify(prefs));
+      }
+    } catch {}
+  }
+
+  /**
+   * Concatenates optional instructional line onto a base row prompt
+   */
+  public composePromptWithSuffix(
+    basePrompt: string,
+    suffix?: string,
+    enabled: boolean = true
+  ): string {
+    const cleanBase = String(basePrompt || '').trim();
+    const cleanSuffix = String(suffix || '').trim();
+    if (!enabled || !cleanSuffix) return cleanBase;
+    if (!cleanBase) return cleanSuffix;
+    return `${cleanBase}\n\n${cleanSuffix}`;
+  }
+
+  /**
+   * Evaluates whether the one-shot post-batch audit prompt should be dispatched,
+   * preventing infinite check loops once already verified or when 0 rows executed.
+   */
+  public shouldSendPostBatchPrompt(params: {
+    enabled: boolean;
+    promptText: string;
+    shouldStop: boolean;
+    rowsProcessedInRun: number;
+    totalRows: number;
+    processedCount: number;
+    isRerunMode: boolean;
+    alreadyChecked: boolean;
+  }): { allow: boolean; reason?: string } {
+    if (!params.enabled || !String(params.promptText || '').trim()) {
+      return { allow: false, reason: 'disabled_or_empty' };
+    }
+    if (params.shouldStop) {
+      return { allow: false, reason: 'stopped' };
+    }
+    if (params.alreadyChecked && !params.isRerunMode) {
+      return { allow: false, reason: 'already_checked' };
+    }
+    if (params.rowsProcessedInRun <= 0) {
+      return { allow: false, reason: 'no_rows_processed' };
+    }
+    if (!params.isRerunMode && (params.totalRows <= 0 || params.processedCount < params.totalRows)) {
+      return { allow: false, reason: 'batch_incomplete' };
+    }
+    return { allow: true };
+  }
+
+  /**
+   * Detects when the post-batch audit response confirms zero missing images remain
+   */
+  public isPostBatchResponseNoMissing(responseText: string): boolean {
+    const trimmed = String(responseText || '').trim();
+    if (!trimmed) return false;
+    if (/^\s*(?:```[a-z]*\s*)?none(?:\s*```)?\s*$/i.test(trimmed)) {
+      return true;
+    }
+    return /\b(no missing images?|all images (?:are )?uploaded|0 missing|none missing|nothing missing)\b/i.test(
+      trimmed
+    );
+  }
+
+  /**
+   * Submits composer text via Enter keystroke and safe Send button fallback (never clicks Stop)
+   */
+  public submitComposerPrompt(inputSelector: string, fallbackEl?: HTMLElement | null): void {
+    const liveInput = this.findComposerElement(inputSelector) || fallbackEl || null;
+    if (liveInput) {
+      liveInput.focus();
+      const enterOpts: KeyboardEventInit = {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        which: 13,
+        charCode: 13,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      };
+      liveInput.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+      liveInput.dispatchEvent(new KeyboardEvent('keypress', enterOpts));
+      liveInput.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
+    }
+
+    const stillHasText = liveInput ? this.isPromptStillUnsubmitted(liveInput) : true;
+    const sendBtn = this.findSendButton();
+    const btnTestId = (sendBtn?.getAttribute?.('data-testid') || '').toLowerCase();
+    const btnAriaLabel = (sendBtn?.getAttribute?.('aria-label') || '').toLowerCase();
+    const isStopBtn = btnTestId.includes('stop') || btnAriaLabel.includes('stop');
+    if (
+      stillHasText &&
+      sendBtn &&
+      !isStopBtn &&
+      !sendBtn.hasAttribute('disabled') &&
+      sendBtn.getAttribute('aria-disabled') !== 'true'
+    ) {
+      try {
+        sendBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+        sendBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        sendBtn.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+        sendBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        sendBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        if (typeof sendBtn.click === 'function') sendBtn.click();
+      } catch {}
+    }
+  }
+
+  /**
+   * Dispatches the post-batch completion audit prompt after all target rows complete,
+   * waiting for completion without requiring a newly generated image.
+   */
+  public async sendPostBatchPrompt(options: {
+    promptText: string;
+    inputSelector: string;
+    sendDelaySeconds: number;
+    busyTimeoutSeconds: number;
+    waitForStop: boolean;
+    setStatus: (content: string | Array<string | RichSegment>, cacheKey?: string) => void;
+    setBadge: (text: string) => void;
+    runErrorGuard?: (
+      rowNum: number,
+      allowManualFallback: boolean
+    ) => Promise<'clear' | 'recovered' | 'pause' | 'stopped'>;
+  }): Promise<{ sent: boolean; noMissingConfirmed?: boolean; reason?: string }> {
+    const cleanPrompt = String(options.promptText || '').trim();
+    if (!cleanPrompt || this.shouldStop) {
+      return { sent: false, reason: 'empty_or_stopped' };
+    }
+
+    const { inputSelector, sendDelaySeconds, busyTimeoutSeconds, waitForStop, setStatus, setBadge } =
+      options;
+
+    // 1. Wait if the final image generation is still active before pasting
+    if (waitForStop && this.isGenerationInProgress()) {
+      let settledCount = 0;
+      let waitedPrev = 0;
+      while (settledCount < 2 && waitedPrev < busyTimeoutSeconds && !this.shouldStop) {
+        while (this.isPaused && !this.shouldStop) {
+          setBadge('⏸ Paused (Post-Batch)');
+          await BackgroundKeepAliveEngine.sleep(500);
+        }
+        if (this.shouldStop) break;
+        if (this.isGenerationInProgress()) {
+          settledCount = 0;
+          setStatus(`📋 Waiting for final image before post-batch audit... (${waitedPrev}s)`);
+          setBadge('⏳ Post-Batch');
+        } else {
+          settledCount += 1;
+        }
+        if (settledCount >= 2) break;
+        await BackgroundKeepAliveEngine.sleep(1000);
+        waitedPrev += 1;
+      }
+      if (this.shouldStop) return { sent: false, reason: 'stopped' };
+    }
+
+    // 2. Check page errors before inserting audit prompt
+    if (options.runErrorGuard) {
+      const guard = await options.runErrorGuard(this.rows.length || 1, false);
+      if (guard === 'stopped' || guard === 'pause') {
+        return { sent: false, reason: 'error_guard' };
+      }
+    }
+
+    // 3. Locate composer
+    let inputEl = this.findComposerElement(inputSelector);
+    if (!inputEl) {
+      for (let attempt = 0; attempt < 10 && !this.shouldStop && !inputEl; attempt++) {
+        setStatus('📋 Waiting for chat composer before sending post-batch audit...');
+        await BackgroundKeepAliveEngine.sleep(500);
+        inputEl = this.findComposerElement(inputSelector);
+      }
+    }
+    if (this.shouldStop) return { sent: false, reason: 'stopped' };
+    if (!inputEl) return { sent: false, reason: 'composer_not_found' };
+
+    // 4. Focus & paste full audit prompt
+    this.activateAndFocus(inputEl);
+    await BackgroundKeepAliveEngine.sleep(60);
+    this.simulateInput(inputEl, cleanPrompt);
+
+    const prefixCheck = cleanPrompt.slice(0, 8);
+    const readCurrentText = (el: HTMLElement): string => {
+      const resolved = this.resolveEditableElement(el);
+      return (
+        (resolved as HTMLTextAreaElement).value ??
+        resolved.innerText ??
+        resolved.textContent ??
+        ''
+      ).trim();
+    };
+    if (prefixCheck && !readCurrentText(inputEl).includes(prefixCheck)) {
+      await BackgroundKeepAliveEngine.sleep(120);
+      this.activateAndFocus(inputEl);
+      this.simulateInput(inputEl, cleanPrompt);
+    }
+
+    // 5. Send delay countdown
+    for (let s = sendDelaySeconds; s > 0; s--) {
+      if (this.shouldStop) return { sent: false, reason: 'stopped' };
+      while (this.isPaused && !this.shouldStop) {
+        await BackgroundKeepAliveEngine.sleep(500);
+      }
+      if (this.shouldStop) return { sent: false, reason: 'stopped' };
+      setStatus(`📋 Post-batch Drive audit prompt pasted. Sending in ${s}s...`);
+      setBadge('📋 Post-Batch');
+      await BackgroundKeepAliveEngine.sleep(1000);
+    }
+
+    const assistantBefore =
+      typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('[data-message-author-role="assistant"]').length
+        : 0;
+
+    // 6. Submit once & scroll
+    this.submitComposerPrompt(inputSelector, inputEl);
+    this.scrollToBottom();
+
+    // Retry submit once after 2s only if prompt text is still sitting unsubmitted in composer
+    await BackgroundKeepAliveEngine.sleep(2000);
+    if (!this.shouldStop) {
+      const liveComposer = this.findComposerElement(inputSelector) || inputEl;
+      if (liveComposer && this.isPromptStillUnsubmitted(liveComposer) && !this.isGenerationInProgress()) {
+        this.submitComposerPrompt(inputSelector, liveComposer);
+        this.scrollToBottom();
+      }
+    }
+
+    // 7. Wait for audit response to finish generating (NO image required!)
+    if (waitForStop && !this.shouldStop) {
+      for (let startWait = 0; startWait < 6 && !this.shouldStop; startWait++) {
+        const assistantNow =
+          typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
+            ? document.querySelectorAll('[data-message-author-role="assistant"]').length
+            : 0;
+        if (this.isGenerationInProgress() || assistantNow > assistantBefore) {
+          break;
+        }
+        await BackgroundKeepAliveEngine.sleep(1000);
+      }
+
+      const maxPostWait = Math.max(busyTimeoutSeconds, 180);
+      let postSettled = 0;
+      let postWaited = 0;
+      while (postSettled < 2 && postWaited < maxPostWait && !this.shouldStop) {
+        while (this.isPaused && !this.shouldStop) {
+          setBadge('⏸ Paused (Post-Batch)');
+          await BackgroundKeepAliveEngine.sleep(500);
+        }
+        if (this.shouldStop) break;
+        if (this.isGenerationInProgress()) {
+          postSettled = 0;
+          setStatus(`📋 Running post-batch Drive audit... (${postWaited}s)`);
+          setBadge(`📋 Auditing (${postWaited}s)`);
+        } else {
+          postSettled += 1;
+        }
+        if (postSettled >= 2) break;
+        await BackgroundKeepAliveEngine.sleep(1000);
+        postWaited += 1;
+      }
+    }
+
+    let noMissingConfirmed = false;
+    try {
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        const turns = document.querySelectorAll('[data-message-author-role="assistant"]');
+        if (turns.length > 0) {
+          const latestText = String(turns[turns.length - 1]?.textContent || '');
+          noMissingConfirmed = this.isPostBatchResponseNoMissing(latestText);
+        }
+      }
+    } catch {}
+
+    return { sent: !this.shouldStop, noMissingConfirmed };
+  }
+
+  /**
    * Retrieves active task ID
    */
   public static async getStoredActiveTaskId(): Promise<string> {
@@ -3262,6 +3717,11 @@ export class ExcelBatchRunner {
     const tasks = await ExcelBatchRunner.getStoredTasks();
     const customColsInput = (document.getElementById('autobrow-custom-cols-input') as HTMLInputElement)?.value || '1, 2';
     const customDelim = (document.getElementById('autobrow-custom-delim-select') as HTMLSelectElement)?.value || ' ';
+    const storedExtras = ExcelBatchRunner.loadPromptExtras();
+    const suffixEnabledEl = document.getElementById('autobrow-suffix-enabled') as HTMLInputElement | null;
+    const suffixInputEl = document.getElementById('autobrow-suffix-input') as HTMLTextAreaElement | null;
+    const postEnabledEl = document.getElementById('autobrow-post-batch-enabled') as HTMLInputElement | null;
+    const postInputEl = document.getElementById('autobrow-post-batch-input') as HTMLTextAreaElement | null;
 
     const task: ExcelBatchTask = {
       id: this.currentTaskId,
@@ -3278,6 +3738,11 @@ export class ExcelBatchRunner {
       lastRowIndex: this.currentIndex,
       totalRows: this.rows.length,
       completed: this.rows.length > 0 && this.processedRows.size >= this.rows.length,
+      promptSuffixEnabled: suffixEnabledEl ? suffixEnabledEl.checked : storedExtras.suffixEnabled,
+      promptSuffixText: suffixInputEl ? suffixInputEl.value : storedExtras.suffixText,
+      postBatchPromptEnabled: postEnabledEl ? postEnabledEl.checked : storedExtras.postBatchEnabled,
+      postBatchPromptText: postInputEl ? postInputEl.value : storedExtras.postBatchText,
+      postBatchChecked: this.postBatchChecked,
       createdAt: tasks[this.currentTaskId]?.createdAt || Date.now(),
       updatedAt: Date.now(),
     };
@@ -3354,6 +3819,7 @@ export class ExcelBatchRunner {
     this.skipHeader = task.skipHeader;
     this.selectedMode = task.selectedMode || 'all_space';
     this.processedRows = new Set(task.processedRows || []);
+    this.postBatchChecked = Boolean(task.postBatchChecked);
 
     if (typeof document !== 'undefined') {
       const taskSelect = document.getElementById('autobrow-task-select') as HTMLSelectElement | null;
@@ -3364,6 +3830,31 @@ export class ExcelBatchRunner {
 
       const skipHeaderCheckbox = document.getElementById('autobrow-skip-header') as HTMLInputElement | null;
       if (skipHeaderCheckbox) skipHeaderCheckbox.checked = this.skipHeader;
+
+      const suffixEnabledEl = document.getElementById('autobrow-suffix-enabled') as HTMLInputElement | null;
+      const suffixInputEl = document.getElementById('autobrow-suffix-input') as HTMLTextAreaElement | null;
+      const postEnabledEl = document.getElementById('autobrow-post-batch-enabled') as HTMLInputElement | null;
+      const postInputEl = document.getElementById('autobrow-post-batch-input') as HTMLTextAreaElement | null;
+      if (suffixEnabledEl && typeof task.promptSuffixEnabled === 'boolean') {
+        suffixEnabledEl.checked = task.promptSuffixEnabled;
+      }
+      if (suffixInputEl && typeof task.promptSuffixText === 'string') {
+        suffixInputEl.value = task.promptSuffixText;
+      }
+      if (postEnabledEl && typeof task.postBatchPromptEnabled === 'boolean') {
+        postEnabledEl.checked = task.postBatchPromptEnabled;
+      }
+      if (postInputEl && typeof task.postBatchPromptText === 'string') {
+        postInputEl.value = task.postBatchPromptText;
+      }
+      const extrasBadge = document.getElementById('autobrow-extras-badge');
+      if (extrasBadge) {
+        const sOn = Boolean(suffixEnabledEl?.checked && (suffixInputEl?.value || '').trim());
+        const pOn = Boolean(postEnabledEl?.checked && (postInputEl?.value || '').trim());
+        extrasBadge.innerText =
+          sOn && pOn ? 'Suffix + Post' : sOn ? 'Suffix ON' : pOn ? 'Post ON' : 'Off';
+        extrasBadge.style.color = sOn || pOn ? 'var(--hud-accent)' : 'var(--hud-muted)';
+      }
 
       const colSelect = document.getElementById('autobrow-col-select') as HTMLSelectElement | null;
       if (colSelect && Array.isArray(this.rawTable) && this.rawTable.length > 0) {
@@ -3398,7 +3889,17 @@ export class ExcelBatchRunner {
       const previewBox = document.getElementById('autobrow-preview-box');
       const previewText = document.getElementById('autobrow-preview-text');
       if (previewText && this.rows.length > 0) {
-        previewText.innerText = `"${String(this.rows[0]).slice(0, 75)}..."`;
+        const previewSuffixEnabled =
+          (document.getElementById('autobrow-suffix-enabled') as HTMLInputElement | null)?.checked ?? false;
+        const previewSuffixText =
+          (document.getElementById('autobrow-suffix-input') as HTMLTextAreaElement | null)?.value ?? '';
+        const previewSample = this.composePromptWithSuffix(
+          String(this.rows[0]),
+          previewSuffixText,
+          previewSuffixEnabled
+        );
+        previewText.innerText =
+          previewSample.length > 75 ? `"${previewSample.slice(0, 75)}..."` : `"${previewSample}"`;
         if (previewBox) previewBox.style.display = 'block';
       }
 
@@ -3458,6 +3959,7 @@ export class ExcelBatchRunner {
     this.rows = [];
     this.statusColIdx = -1;
     this.processedRows.clear();
+    this.postBatchChecked = false;
     this.workbook = null;
 
     if (typeof document !== 'undefined') {

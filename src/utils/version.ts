@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.5.2';
+export const EXTENSION_VERSION = '1.5.3';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.5.3',
+    date: '2026-12-12',
+    title: 'Excel HUD Per-Prompt Suffix, One-Shot Post-Batch Audit & Anti-Loop Guard',
+    tag: 'Latest',
+    highlights: [
+      'Added collapsible Prompt Suffix & Post-Batch section in the Excel Batch HUD to append configurable Drive upload instructions to every prompt.',
+      'Added automatic one-shot post-batch audit prompt once all target rows complete, returning missing row/scene numbers in a clean code block or NONE.',
+      'Added task-level already-checked and zero-row guards (postBatchChecked) to stop repeated post-batch prompts and prevent infinite check loops.',
+    ],
+  },
+  {
     version: '1.5.2',
     date: '2026-12-09',
     title: 'One-Click Google Sign-In with Privately Bundled OAuth Client ID',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added private build-time Google OAuth Client ID injection (VITE_GOOGLE_OAUTH_CLIENT_ID) kept out of tracked git source and hidden from extension storage.',
       'Simplified the signed-out Google Sign-In section to show only the clean Sign in with Google button with zero configuration clutter for end users.',

@@ -18,6 +18,11 @@ export interface ExcelBatchTask {
   lastRowIndex: number;
   totalRows: number;
   completed: boolean;
+  promptSuffixEnabled?: boolean;
+  promptSuffixText?: string;
+  postBatchPromptEnabled?: boolean;
+  postBatchPromptText?: string;
+  postBatchChecked?: boolean;
   createdAt: number;
   updatedAt: number;
 }
