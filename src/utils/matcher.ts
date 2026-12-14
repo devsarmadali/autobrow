@@ -196,6 +196,37 @@ export function isExcelBatchTargetUrl(
   }
 }
 
+export function isHiptTargetUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return /\/punjabhighway(?:\/|$)/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isHiptAddEditPropertyUrl(url: string): boolean {
+  if (!isHiptTargetUrl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return /\/property\/addEditProperty/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isHiptNewPropertyUrl(url: string): boolean {
+  if (!isHiptTargetUrl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return /\/property\/addEditProperty\/null\/null\/?$/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Determines if a given script's match, include, and exclude patterns match a target URL.
  */

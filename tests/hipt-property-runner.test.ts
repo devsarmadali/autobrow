@@ -1,0 +1,901 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as XLSXMini from 'xlsx/dist/xlsx.mini.min.js';
+import {
+  isHiptTargetUrl,
+  isHiptAddEditPropertyUrl,
+  isHiptNewPropertyUrl,
+} from '../src/utils/matcher';
+import {
+  buildHiptStatusExportWorkbook,
+  buildHiptTemplateWorkbook,
+  buildUpdatedHiptCsv,
+  DEFAULT_HIPT_STATIC_CONFIG,
+  formatCnicDashed,
+  formatStatusForSheet,
+  HIPT_DROPDOWN_CATALOG,
+  normalizeCnicDigits,
+  parseRowsToHiptUnits,
+  parseShareFraction,
+  parseWorkbookToTable,
+  splitPipeValues,
+  workbookToUint8Array,
+} from '../src/utils/automation-modules/hipt-schema';
+import { HiptPropertyRunner } from '../src/utils/automation-modules/hipt-property-runner';
+
+const XLSX: any = (XLSXMini as any)?.default || XLSXMini;
+
+// ---------------------------------------------------------------------------
+// Lightweight Mock DOM for Angular + @ng-select/ng-select (node vitest env)
+// ---------------------------------------------------------------------------
+
+interface MockNode {
+  tagName: string;
+  id: string;
+  type: string;
+  value: string;
+  checked: boolean;
+  disabled: boolean;
+  readOnly: boolean;
+  textContent: string;
+  className: string;
+  isConnected: boolean;
+  attributes: Record<string, string>;
+  style: Record<string, string>;
+  children: MockNode[];
+  parent: MockNode | null;
+  classList: {
+    contains: (c: string) => boolean;
+    add: (...c: string[]) => void;
+    remove: (...c: string[]) => void;
+    toggle: (c: string, force?: boolean) => boolean;
+  };
+  listeners: Record<string, Array<(ev: any) => void>>;
+  setAttribute: (k: string, v: string) => void;
+  getAttribute: (k: string) => string | null;
+  appendChild: (child: MockNode) => MockNode;
+  querySelector: (sel: string) => MockNode | null;
+  querySelectorAll: (sel: string) => MockNode[];
+  closest: (sel: string) => MockNode | null;
+  addEventListener: (ev: string, fn: (e: any) => void) => void;
+  dispatchEvent: (ev: any) => boolean;
+  click: () => void;
+  focus: () => void;
+  blur: () => void;
+  scrollIntoView: () => void;
+  getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
+  getClientRects: () => Array<{ left: number; top: number; width: number; height: number }>;
+}
+
+function makeMockNode(tagName: string, attrs: Record<string, string> = {}, textContent = ''): MockNode {
+  const listeners: Record<string, Array<(ev: any) => void>> = {};
+  const node: MockNode = {
+    tagName: tagName.toUpperCase(),
+    id: attrs.id || '',
+    type: attrs.type || '',
+    value: attrs.value || '',
+    checked: false,
+    disabled: false,
+    readOnly: false,
+    textContent,
+    className: attrs.class || '',
+    isConnected: true,
+    attributes: { ...attrs },
+    style: {},
+    children: [],
+    parent: null,
+    listeners,
+    classList: {
+      contains: (c: string) => node.className.split(/\s+/).filter(Boolean).includes(c),
+      add: (...cs: string[]) => {
+        const set = new Set(node.className.split(/\s+/).filter(Boolean));
+        cs.forEach((c) => set.add(c));
+        node.className = Array.from(set).join(' ');
+      },
+      remove: (...cs: string[]) => {
+        const drop = new Set(cs);
+        node.className = node.className
+          .split(/\s+/)
+          .filter((c) => c && !drop.has(c))
+          .join(' ');
+      },
+      toggle: (c: string, force?: boolean) => {
+        const has = node.classList.contains(c);
+        const next = force !== undefined ? force : !has;
+        if (next) node.classList.add(c);
+        else node.classList.remove(c);
+        return next;
+      },
+    },
+    setAttribute(k: string, v: string) {
+      node.attributes[k] = String(v);
+      if (k === 'id') node.id = String(v);
+      if (k === 'class') node.className = String(v);
+      if (k === 'type') node.type = String(v);
+    },
+    getAttribute(k: string) {
+      return Object.prototype.hasOwnProperty.call(node.attributes, k) ? node.attributes[k] : null;
+    },
+    appendChild(child: MockNode) {
+      child.parent = node;
+      node.children.push(child);
+      return child;
+    },
+    querySelector(sel: string) {
+      return node.querySelectorAll(sel)[0] || null;
+    },
+    querySelectorAll(sel: string) {
+      const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+      const out: MockNode[] = [];
+      const walk = (cur: MockNode) => {
+        for (const ch of cur.children) {
+          if (parts.some((p) => matchesSelector(ch, p))) {
+            out.push(ch);
+          }
+          walk(ch);
+        }
+      };
+      walk(node);
+      return out;
+    },
+    closest(sel: string) {
+      let cur: MockNode | null = node;
+      while (cur) {
+        if (matchesSelector(cur, sel)) return cur;
+        cur = cur.parent;
+      }
+      return null;
+    },
+    addEventListener(ev: string, fn: (e: any) => void) {
+      listeners[ev] = listeners[ev] || [];
+      listeners[ev].push(fn);
+    },
+    dispatchEvent(ev: any) {
+      const type = ev?.type || '';
+      if (type === 'click') {
+        for (const fn of listeners['click'] || []) fn(ev);
+      } else {
+        for (const fn of listeners[type] || []) fn(ev);
+      }
+      return true;
+    },
+    click() {
+      node.dispatchEvent({ type: 'click', target: node });
+    },
+    focus() {},
+    blur() {},
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ left: 10, top: 10, width: 100, height: 30 }),
+    getClientRects: () =>
+      node.style.display === 'none' ? [] : [{ left: 10, top: 10, width: 100, height: 30 }],
+  };
+  return node;
+}
+
+function matchesSelector(el: MockNode, sel: string): boolean {
+  if (sel === '*') return true;
+  // Handle simple compound selectors used by HiptPropertyRunner
+  if (sel === '[formcontrolname]' || sel === '[formControlName]') {
+    return Boolean(el.getAttribute('formcontrolname') || el.getAttribute('formControlName'));
+  }
+  if (sel === '[formcontrolname].ng-invalid') {
+    return Boolean(el.getAttribute('formcontrolname')) && el.classList.contains('ng-invalid');
+  }
+  if (sel === '.ng-option:not(.ng-option-disabled):not(.ng-optgroup)') {
+    return (
+      el.classList.contains('ng-option') &&
+      !el.classList.contains('ng-option-disabled') &&
+      !el.classList.contains('ng-optgroup')
+    );
+  }
+  if (sel === '.ng-input input') {
+    return el.tagName === 'INPUT' && Boolean(el.parent?.classList.contains('ng-input'));
+  }
+  if (sel === 'table tbody tr') {
+    return el.tagName === 'TR' && el.parent?.tagName === 'TBODY' && Boolean(el.closest('table'));
+  }
+  if (sel === 'button[type="submit"]') {
+    return el.tagName === 'BUTTON' && el.type === 'submit';
+  }
+  if (sel === 'button.btn-success') {
+    return el.tagName === 'BUTTON' && el.classList.contains('btn-success');
+  }
+  if (sel.startsWith('#')) return el.id === sel.slice(1);
+  if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+  return el.tagName.toLowerCase() === sel.toLowerCase();
+}
+
+function createMockNgSelect(
+  formControlName: string,
+  optionsList: string[],
+  opts: { multiple?: boolean } = {}
+): MockNode {
+  const classes = ['ng-select', opts.multiple ? 'ng-select-multiple' : 'ng-select-single'];
+  const ngSelect = makeMockNode('ng-select', {
+    formcontrolname: formControlName,
+    class: classes.join(' '),
+  });
+  const container = makeMockNode('div', { class: 'ng-select-container' });
+  const valueContainer = makeMockNode('div', { class: 'ng-value-container' });
+  const inputWrap = makeMockNode('div', { class: 'ng-input' });
+  const searchInput = makeMockNode('input', { type: 'text', role: 'combobox' });
+  inputWrap.appendChild(searchInput);
+  valueContainer.appendChild(inputWrap);
+  const arrow = makeMockNode('span', { class: 'ng-arrow-wrapper' });
+  container.appendChild(valueContainer);
+  container.appendChild(arrow);
+  ngSelect.appendChild(container);
+
+  const panel = makeMockNode('div', { class: 'ng-dropdown-panel' });
+  panel.style.display = 'none';
+  ngSelect.appendChild(panel);
+
+  const setOptions = (items: string[]) => {
+    panel.children.length = 0;
+    for (const label of items) {
+      const opt = makeMockNode('div', { class: 'ng-option' });
+      const lbl = makeMockNode('span', { class: 'ng-option-label' }, label);
+      opt.textContent = label;
+      opt.appendChild(lbl);
+      opt.addEventListener('click', () => {
+        if (!opts.multiple) {
+          valueContainer.children = valueContainer.children.filter(
+            (c) => !c.classList.contains('ng-value')
+          );
+        }
+        const valChip = makeMockNode('div', { class: 'ng-value' });
+        const valLbl = makeMockNode('span', { class: 'ng-value-label' }, label);
+        valChip.appendChild(valLbl);
+        valueContainer.appendChild(valChip);
+        if (!opts.multiple) {
+          ngSelect.classList.remove('ng-select-opened');
+          panel.style.display = 'none';
+        }
+        ngSelect.classList.remove('ng-invalid');
+        ngSelect.dispatchEvent({ type: 'change', target: ngSelect });
+      });
+      panel.appendChild(opt);
+    }
+  };
+
+  setOptions(optionsList);
+
+  const toggleOpen = () => {
+    const next = !ngSelect.classList.contains('ng-select-opened');
+    ngSelect.classList.toggle('ng-select-opened', next);
+    panel.style.display = next ? 'block' : 'none';
+  };
+  container.addEventListener('click', toggleOpen);
+  arrow.addEventListener('click', toggleOpen);
+
+  (ngSelect as any).__setOptions = setOptions;
+  return ngSelect;
+}
+
+describe('HIPT URL Matchers', () => {
+  it('matches HIPT base, addEditProperty, and new-property URLs accurately', () => {
+    expect(isHiptTargetUrl('http://116.0.52.43:90/PunjabHighway/')).toBe(true);
+    expect(
+      isHiptTargetUrl('http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/null/null')
+    ).toBe(true);
+    expect(isHiptTargetUrl('https://chatgpt.com/')).toBe(false);
+
+    expect(
+      isHiptAddEditPropertyUrl(
+        'http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/123/456'
+      )
+    ).toBe(true);
+    expect(isHiptAddEditPropertyUrl('http://116.0.52.43:90/PunjabHighway/main/dashboard')).toBe(
+      false
+    );
+
+    expect(
+      isHiptNewPropertyUrl(
+        'http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/null/null'
+      )
+    ).toBe(true);
+    expect(
+      isHiptNewPropertyUrl(
+        'http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/999/1'
+      )
+    ).toBe(false);
+  });
+});
+
+describe('HIPT Schema, Dropdown Catalog & Excel/CSV Parser', () => {
+  it('contains the complete verified Building Types and DC Rate catalog from live scan', () => {
+    expect(HIPT_DROPDOWN_CATALOG.buildingTypesByClassification.Residential).toHaveLength(7);
+    expect(HIPT_DROPDOWN_CATALOG.buildingTypesByClassification.Commercial).toHaveLength(171);
+    expect(HIPT_DROPDOWN_CATALOG.portionIdsByPrefix.B).toHaveLength(50);
+    expect(HIPT_DROPDOWN_CATALOG.portionIdsByPrefix.GF).toEqual(['GF']);
+    expect(HIPT_DROPDOWN_CATALOG.dcRateTowns).toHaveLength(66);
+    expect(HIPT_DROPDOWN_CATALOG.dcRateMauzas).toHaveLength(12);
+  });
+
+  it('normalizes CNICs, share fractions, and pipe values without splitting Killa semicolons', () => {
+    expect(normalizeCnicDigits('36603-1234567-1')).toBe('3660312345671');
+    expect(formatCnicDashed('3660312345671')).toBe('36603-1234567-1');
+    expect(parseShareFraction(' 1 / 8 ')).toEqual(['1', '8']);
+    expect(parseShareFraction('invalid')).toEqual(['', '']);
+
+    // Semicolons in Killa No must NEVER be split
+    expect(splitPipeValues('14;16;18;24-25')).toEqual(['14;16;18;24-25']);
+    expect(splitPipeValues('14;16;18;24-25 | 1;2;3')).toEqual(['14;16;18;24-25', '1;2;3']);
+  });
+
+  it('parses rows with static fallback, pipe multi-owner/occupier, and grouped Property No rows', () => {
+    const table = [
+      [
+        'Sr No',
+        'Prop No',
+        'Total Land Area',
+        'Construction',
+        'Owner Name',
+        'Owner CNIC',
+        'Owner Share',
+        'Occupier Name',
+        'Occupier CNIC',
+        'Cover Area',
+        'Classification',
+        'Building Type',
+        'Known For',
+        'Killa No',
+      ],
+      [
+        '101',
+        '201',
+        '120',
+        'RCC',
+        'Ali | Bilal',
+        '3660311111111 | 3660322222222',
+        '1/2 | 1/2',
+        'Usman Store',
+        '3660333333333',
+        '450',
+        'Commercial',
+        'Shop',
+        'Usman General Store',
+        '14;16;18;24-25',
+      ],
+      [
+        // Continuation row sharing Property No 201 adds second occupier without duplicating unit
+        '',
+        '201',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'Zafar Clinic',
+        '3660344444444',
+        '300',
+        'Commercial',
+        'Clinic',
+        'Zafar Medical',
+        '',
+      ],
+      [
+        '102',
+        '202',
+        '200',
+        'Non-RCC',
+        'Tariq',
+        '3660355555555',
+        '1/1',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+      ],
+    ];
+
+    const records = parseRowsToHiptUnits(table, DEFAULT_HIPT_STATIC_CONFIG, {
+      groupByPropertyNo: true,
+    });
+
+    expect(records).toHaveLength(2);
+
+    const first = records[0];
+    expect(first.rowNumbers).toEqual([2, 3]);
+    expect(first.unit.division).toBe('Multan'); // static fallback
+    expect(first.unit.highway).toBe(DEFAULT_HIPT_STATIC_CONFIG.highway);
+    expect(first.unit.dcRateKillaNo).toBe('14;16;18;24-25');
+    expect(first.unit.owners).toHaveLength(2);
+    expect(first.unit.owners[0].name).toBe('Ali');
+    expect(first.unit.owners[1].name).toBe('Bilal');
+    expect(first.unit.owners[1].gender).toBe('Male'); // broadcast static default
+    expect(first.unit.occupiers).toHaveLength(2);
+    expect(first.unit.occupiers[0].knownFor).toBe('Usman General Store');
+    expect(first.unit.occupiers[1].buildingType).toBe('Clinic');
+
+    const second = records[1];
+    expect(second.rowNumbers).toEqual([4]);
+    expect(second.unit.propertyNo).toBe('202');
+    expect(second.unit.owners).toHaveLength(1);
+    expect(second.unit.occupiers).toHaveLength(0);
+  });
+
+  it('round-trips generated template workbook and builds status export workbook', () => {
+    const tpl = buildHiptTemplateWorkbook(DEFAULT_HIPT_STATIC_CONFIG);
+    expect(tpl.SheetNames).toEqual(['Units', 'Dropdown Values', 'Instructions']);
+
+    const bytes = workbookToUint8Array(tpl);
+    const parsed = parseWorkbookToTable(bytes, 'Units');
+    expect(parsed.activeSheet).toBe('Units');
+    const units = parseRowsToHiptUnits(parsed.rows, DEFAULT_HIPT_STATIC_CONFIG, {
+      groupByPropertyNo: true,
+    });
+    expect(units).toHaveLength(2);
+    expect(units[0].unit.propertyNo).toBe('201');
+    expect(units[1].unit.owners).toHaveLength(2);
+    expect(units[1].unit.occupiers).toHaveLength(2);
+
+    units[0].status = 'saved';
+    const exportWb = buildHiptStatusExportWorkbook(units);
+    expect(exportWb.SheetNames).toEqual(['HIPT Status']);
+    const exportRows = XLSX.utils.sheet_to_json(exportWb.Sheets['HIPT Status'], { header: 1 });
+    expect(exportRows[1][0]).toBe('V-8-1');
+    expect(exportRows[1][2]).toBe('Done');
+    expect(exportRows[1][6]).toBe('201');
+  });
+
+  it('keeps distinct PIN units separate across clusters sharing Property No and round-trips Status in CSV', () => {
+    const csv = [
+      'PIN,Status,Serial No,Property No,Owner Name,Owner Share,Owner Phone,Occupier Name,Cover Area,Known For,Killa No',
+      'V-8-1,Done,1,1,Salman Khan,1/1,03007725521,Salman Shop,450,Hardware Store,14;16;18;24-25',
+      'V-9-1,Pending,1,1,Tariq Mahmood,1/1,03011234567,Tariq Clinic,500,Medical Clinic,',
+    ].join('\n');
+
+    const parsed = parseWorkbookToTable(new TextEncoder().encode(csv));
+    const units = parseRowsToHiptUnits(parsed.rows, DEFAULT_HIPT_STATIC_CONFIG, {
+      groupByPropertyNo: true,
+    });
+
+    // Must NOT merge V-8-1 and V-9-1 even though both have Property No = 1
+    expect(units).toHaveLength(2);
+    expect(units[0].unitKey).toBe('V-8-1');
+    expect(units[0].status).toBe('saved');
+    expect(units[1].unitKey).toBe('V-9-1');
+    expect(units[1].status).toBe('pending');
+    expect(formatStatusForSheet(units[0].status)).toBe('Done');
+
+    // Mark V-9-1 saved and write updated CSV back
+    units[1].status = 'saved';
+    const updatedCsv = buildUpdatedHiptCsv(parsed.rows, units);
+    const reparsed = parseWorkbookToTable(new TextEncoder().encode(updatedCsv));
+    const reunits = parseRowsToHiptUnits(reparsed.rows, DEFAULT_HIPT_STATIC_CONFIG, {
+      groupByPropertyNo: true,
+    });
+
+    expect(reunits).toHaveLength(2);
+    expect(reunits[0].status).toBe('saved');
+    expect(reunits[1].status).toBe('saved');
+    expect(reunits[0].unit.owners[0].share).toBe('1/1');
+    expect(reunits[0].unit.owners[0].phone).toBe('03007725521');
+    expect(reunits[0].unit.dcRateKillaNo).toBe('14;16;18;24-25');
+  });
+
+  it('preserves fraction shares (1/1), leading zeros on phone numbers, and Killa semicolons when parsing CSV exports', () => {
+    const csv = [
+      'Serial No,Property No,Owner Name,Owner Share,Owner Phone,Occupier Name,Cover Area,Known For,Killa No',
+      '2,2,Sumreen Kamran,1/1,03007725521,Sumreen Kamran,8364,Riphah International College,14;16;18;24-25',
+    ].join('\n');
+    const bytes = new TextEncoder().encode(csv);
+    const parsed = parseWorkbookToTable(bytes);
+    const units = parseRowsToHiptUnits(parsed.rows, DEFAULT_HIPT_STATIC_CONFIG, {
+      groupByPropertyNo: false,
+    });
+    expect(units).toHaveLength(1);
+    expect(units[0].unit.owners[0].share).toBe('1/1');
+    expect(units[0].unit.owners[0].phone).toBe('03007725521');
+    expect(units[0].unit.dcRateKillaNo).toBe('14;16;18;24-25');
+  });
+});
+
+describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
+  let origDocument: any;
+  let origWindow: any;
+  let globalSaveClicked: boolean;
+
+  beforeEach(() => {
+    origDocument = (globalThis as any).document;
+    origWindow = (globalThis as any).window;
+    globalSaveClicked = false;
+
+    const rootDoc = makeMockNode('html');
+    const body = makeMockNode('body');
+    rootDoc.appendChild(body);
+
+    // Build Property Detail & Highway controls
+    const division = createMockNgSelect('divisionId', ['Multan']);
+    const district = createMockNgSelect('districtId', ['Vehari']);
+    const tehsil = createMockNgSelect('tehsilId', ['Vehari']);
+    const circle = createMockNgSelect('circleId', ['Khanewal Road']);
+    const serialNo = makeMockNode('input', { formcontrolname: 'serialNo', type: 'number' });
+    const highway = createMockNgSelect('highwayId', [DEFAULT_HIPT_STATIC_CONFIG.highway]);
+    const propertyNo = makeMockNode('input', { formcontrolname: 'propertyNo', type: 'number' });
+    const propertyType = createMockNgSelect('propertyTypeId', ['Regular', 'Plaza']);
+    const totalLandAreaUnit = createMockNgSelect('totalLandAreaUnit', ['Sq.yds', 'Marla']);
+    const totalLandArea = makeMockNode('input', { formcontrolname: 'totalLandArea', type: 'number' });
+    const propertyAddress = makeMockNode('input', { formcontrolname: 'propertyAddress', type: 'text' });
+    const constructionType = createMockNgSelect('constructionTypeId', ['RCC', 'Non-RCC']);
+
+    [
+      division,
+      district,
+      tehsil,
+      circle,
+      serialNo,
+      highway,
+      propertyNo,
+      propertyType,
+      totalLandAreaUnit,
+      totalLandArea,
+      propertyAddress,
+      constructionType,
+    ].forEach((n) => body.appendChild(n));
+
+    // Owner Card (initially collapsed, expands on clicking "Show Owner's Information")
+    const ownerCard = makeMockNode('div', { class: 'card border-navy' });
+    const ownerHdr = makeMockNode('div', { class: 'card-header' }, "Owner's information");
+    const orgSwitch = makeMockNode('input', { type: 'checkbox', id: 'customSwitch1' });
+    const showOwnerLink = makeMockNode('a', {}, "Show Owner's Information");
+    ownerHdr.appendChild(orgSwitch);
+    ownerHdr.appendChild(showOwnerLink);
+    ownerCard.appendChild(ownerHdr);
+
+    const ownerForm = makeMockNode('div', { class: 'card-body' });
+    const ownerName = makeMockNode('input', { formcontrolname: 'ownerName' });
+    const ownerFather = makeMockNode('input', { formcontrolname: 'fatherHusbandName' });
+    const ownerCnic = makeMockNode('input', { formcontrolname: 'cnic', cnicmaskdirective: '' });
+    const ownerType = createMockNgSelect('ownerTypeId', ['Regular', 'Widow']);
+    const ownerGender = createMockNgSelect('gender', ['Male', 'Female']);
+    const holding1 = makeMockNode('input', { formcontrolname: 'holding1', type: 'number' });
+    const holding2 = makeMockNode('input', { formcontrolname: 'holding2', type: 'number' });
+    const ownerAddBtn = makeMockNode('button', { type: 'submit', class: 'btn btn-success' }, 'Add');
+    const ownerTbody = makeMockNode('tbody');
+    const ownerEmptyTr = makeMockNode('tr', {}, 'No owner added yet.');
+    ownerTbody.appendChild(ownerEmptyTr);
+    const ownerTable = makeMockNode('table');
+    ownerTable.appendChild(ownerTbody);
+
+    orgSwitch.addEventListener('change', () => {
+      ownerFather.style.display = orgSwitch.checked ? 'none' : 'block';
+    });
+
+    ownerAddBtn.addEventListener('click', () => {
+      ownerTbody.children.length = 0;
+      ownerTbody.appendChild(makeMockNode('tr', {}, ownerName.value || 'Added Owner'));
+    });
+
+    showOwnerLink.addEventListener('click', () => {
+      ownerForm.appendChild(ownerName);
+      ownerForm.appendChild(ownerFather);
+      ownerForm.appendChild(ownerCnic);
+      ownerForm.appendChild(ownerType);
+      ownerForm.appendChild(ownerGender);
+      ownerForm.appendChild(holding1);
+      ownerForm.appendChild(holding2);
+      ownerForm.appendChild(ownerAddBtn);
+      ownerCard.appendChild(ownerForm);
+      ownerCard.appendChild(ownerTable);
+    });
+    body.appendChild(ownerCard);
+
+    // Occupier Card (expanded)
+    const occCard = makeMockNode('div', { class: 'card border-navy' });
+    const occHdr = makeMockNode('div', { class: 'card-header' }, "Occupier's information");
+    const portionPrefix = createMockNgSelect('portionPrefix', ['B', 'GF', 'F']);
+    const portionId = createMockNgSelect('portionId', ['1', '2', 'GF']);
+    const occupierName = makeMockNode('input', { formcontrolname: 'occupierName' });
+    const occFather = makeMockNode('input', { formcontrolname: 'fatherHusbandName' });
+    const occCnic = makeMockNode('input', { formcontrolname: 'cnic', cnicmaskdirective: '' });
+    const coverAreaUnit = createMockNgSelect('coverAreaUnit', ['Sq.ft']);
+    const coveredAreaInSqFt = makeMockNode('input', { formcontrolname: 'coveredAreaInSqFt', type: 'number' });
+    const classification = createMockNgSelect('classificationOfPropertyId', ['Residential', 'Commercial']);
+    const buildingType = createMockNgSelect('buildingTypeId', ['Shop', 'House']);
+    const knownFor = makeMockNode('input', { formcontrolname: 'knownFor' });
+    const selfRented = createMockNgSelect('selfRented', ['Self', 'Rented']);
+    const occPhone = makeMockNode('input', { formcontrolname: 'cellNo' });
+    const occAddBtn = makeMockNode('button', { type: 'submit', class: 'btn btn-success' }, 'Add');
+    const occTbody = makeMockNode('tbody');
+    occTbody.appendChild(makeMockNode('tr', {}, 'No occupier added yet.'));
+    const occTable = makeMockNode('table');
+    occTable.appendChild(occTbody);
+    occAddBtn.addEventListener('click', () => {
+      occTbody.children.length = 0;
+      occTbody.appendChild(makeMockNode('tr', {}, occupierName.value || 'Added Occupier'));
+    });
+    occCard.appendChild(occHdr);
+    [
+      portionPrefix,
+      portionId,
+      occupierName,
+      occFather,
+      occCnic,
+      coverAreaUnit,
+      coveredAreaInSqFt,
+      classification,
+      buildingType,
+      knownFor,
+      selfRented,
+      occPhone,
+      occAddBtn,
+      occTable,
+    ].forEach((n) => occCard.appendChild(n));
+    body.appendChild(occCard);
+
+    // DC Rate Card
+    const dcCard = makeMockNode('div', { class: 'card border-navy' });
+    const dcHdr = makeMockNode('div', { class: 'card-header' }, 'Dc Rate Information');
+    const dcTehsil = createMockNgSelect('dcRateTehsil', ['Vehari']);
+    const dcTown = createMockNgSelect('dcRateTown', ['Vehari']);
+    const dcCircle = createMockNgSelect('dcRateCircle', ['3-R']);
+    const dcMauza = createMockNgSelect('dcRatePropertyAreaLocation', [
+      DEFAULT_HIPT_STATIC_CONFIG.dcRateMauza,
+    ]);
+    const dcSquare = createMockNgSelect('dcRateSquareNo', ['64', '78'], { multiple: true });
+    const dcKilla = createMockNgSelect('dcRateKillaNo', ['14;16;18;24-25'], { multiple: true });
+    const dcKhasra = createMockNgSelect('dcRateKhasraNo', [''], { multiple: true });
+    const dcTbody = makeMockNode('tbody');
+    const dcTable = makeMockNode('table');
+    dcTable.appendChild(dcTbody);
+    dcKilla.addEventListener('change', () => {
+      dcTbody.children.length = 0;
+      dcTbody.appendChild(makeMockNode('tr', {}, '64 | 14;16;18;24-25'));
+    });
+    dcCard.appendChild(dcHdr);
+    [dcTehsil, dcTown, dcCircle, dcMauza, dcSquare, dcKilla, dcKhasra, dcTable].forEach((n) =>
+      dcCard.appendChild(n)
+    );
+    body.appendChild(dcCard);
+
+    // Global Save button (outside cards)
+    const saveBtn = makeMockNode('button', { type: 'submit', class: 'btn btn-success float-end' }, 'Save');
+    saveBtn.addEventListener('click', () => {
+      globalSaveClicked = true;
+    });
+    body.appendChild(saveBtn);
+
+    (globalThis as any).document = {
+      body,
+      querySelector: (sel: string) => rootDoc.querySelector(sel),
+      querySelectorAll: (sel: string) => rootDoc.querySelectorAll(sel),
+      getElementById: (id: string) => {
+        const all = rootDoc.querySelectorAll('*');
+        return all.find((el) => el.id === id) || null;
+      },
+      createElement: (tag: string) => makeMockNode(tag),
+      createTextNode: (t: string) => makeMockNode('TEXT', {}, t),
+    };
+    (globalThis as any).window = {
+      location: { href: 'http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/null/null' },
+      getComputedStyle: (el: MockNode) => ({
+        display: el.style.display || 'block',
+        visibility: 'visible',
+      }),
+    };
+  });
+
+  afterEach(() => {
+    (globalThis as any).document = origDocument;
+    (globalThis as any).window = origWindow;
+  });
+
+  it('fills all 5 sections cleanly with scoped Owner/Occupier, separate Cover Area unit/input, and pauses before Save', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      autoSaveInBulk: false,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+    };
+
+    const records = parseRowsToHiptUnits(
+      [
+        [
+          'Serial No',
+          'Property No',
+          'Total Land Area',
+          'Construction Type',
+          'Owner Name',
+          'Owner Father/Husband',
+          'Owner CNIC/NTN',
+          'Owner Share',
+          'Portion Prefix',
+          'Portion No',
+          'Occupier Name',
+          'Occupier Father/Husband',
+          'Occupier CNIC',
+          'Cover Area',
+          'Classification',
+          'Type Of Building',
+          'Known For',
+          'Killa No',
+          'Khasra No',
+        ],
+        [
+          '101',
+          '201',
+          '120',
+          'RCC',
+          'Muhammad Ali',
+          'Ghulam Muhammad',
+          '3660312345671',
+          '1/8',
+          'GF',
+          'GF',
+          'Usman Traders',
+          'Tariq Mahmood',
+          '3660376543219',
+          '450',
+          'Commercial',
+          'Shop',
+          'Ali Store',
+          '14;16;18;24-25',
+          'N/A', // skipped gracefully because dcRateKhasraNo has only empty option
+        ],
+      ],
+      (runner as any).config
+    );
+
+    // Override dcRateKhasraNo to empty so allowEmptySkip skips gracefully
+    records[0].unit.dcRateKhasraNo = '';
+
+    await runner.fillBulkUnit(records[0]);
+
+    expect(records[0].status).toBe('filled');
+    expect(globalSaveClicked).toBe(false);
+
+    // Verify Owner section expanded & scoped fields filled separately from Occupier
+    const ownerCard = HiptPropertyRunner.getSectionCard('owner')!;
+    const occCard = HiptPropertyRunner.getSectionCard('occupier')!;
+    expect((HiptPropertyRunner.findFormControl('ownerName', ownerCard) as any).value).toBe('Muhammad Ali');
+    expect((HiptPropertyRunner.findFormControl('fatherHusbandName', ownerCard) as any).value).toBe('Ghulam Muhammad');
+    expect((HiptPropertyRunner.findFormControl('cnic', ownerCard) as any).value).toBe('36603-1234567-1');
+    expect((HiptPropertyRunner.findFormControl('holding1', ownerCard) as any).value).toBe('1');
+    expect((HiptPropertyRunner.findFormControl('holding2', ownerCard) as any).value).toBe('8');
+
+    expect((HiptPropertyRunner.findFormControl('occupierName', occCard) as any).value).toBe('Usman Traders');
+    expect((HiptPropertyRunner.findFormControl('fatherHusbandName', occCard) as any).value).toBe('Tariq Mahmood');
+    expect((HiptPropertyRunner.findFormControl('cnic', occCard) as any).value).toBe('36603-7654321-9');
+    expect((HiptPropertyRunner.findFormControl('coveredAreaInSqFt', occCard) as any).value).toBe('450');
+    expect((HiptPropertyRunner.findFormControl('knownFor', occCard) as any).value).toBe('Ali Store');
+    expect(
+      HiptPropertyRunner.readNgSelectDisplayText(HiptPropertyRunner.findFormControl('coverAreaUnit', occCard)!)
+    ).toBe('Sq.ft');
+    expect(
+      HiptPropertyRunner.readNgSelectDisplayText(HiptPropertyRunner.findFormControl('dcRateKillaNo')!)
+    ).toBe('14;16;18;24-25');
+  }, 15000);
+
+  it('toggles Organization mode (#customSwitch1) when owner.isOrganization is true', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = { ...DEFAULT_HIPT_STATIC_CONFIG, settleMs: 5, gapMs: 5 };
+
+    await runner.addOwnerEntry(
+      {
+        isOrganization: true,
+        name: 'Punjab Agro Corp',
+        cnic: '12345671',
+        ownerType: 'Regular',
+      },
+      false
+    );
+
+    const orgSwitch = (globalThis as any).document.getElementById('customSwitch1');
+    const ownerCard = HiptPropertyRunner.getSectionCard('owner')!;
+    expect(orgSwitch.checked).toBe(true);
+    expect((HiptPropertyRunner.findFormControl('ownerName', ownerCard) as any).value).toBe('Punjab Agro Corp');
+    expect((HiptPropertyRunner.findFormControl('cnic', ownerCard) as any).value).toBe('12345671');
+  });
+
+  it('persists completed PINs permanently across restarts and blocks accidental double-feed', async () => {
+    const origLocalStorage = (globalThis as any).localStorage;
+    const origChrome = (globalThis as any).chrome;
+
+    const lsMap = new Map<string, string>();
+    const chromeMap = new Map<string, any>();
+
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (lsMap.has(k) ? lsMap.get(k)! : null),
+      setItem: (k: string, v: string) => lsMap.set(k, String(v)),
+      removeItem: (k: string) => lsMap.delete(k),
+    };
+    (globalThis as any).chrome = {
+      storage: {
+        local: {
+          get: (keys: string[], cb: (res: Record<string, any>) => void) => {
+            const out: Record<string, any> = {};
+            for (const k of keys) {
+              if (chromeMap.has(k)) out[k] = JSON.parse(JSON.stringify(chromeMap.get(k)));
+            }
+            cb(out);
+          },
+          set: (items: Record<string, any>, cb?: () => void) => {
+            for (const [k, v] of Object.entries(items)) {
+              chromeMap.set(k, JSON.parse(JSON.stringify(v)));
+            }
+            cb?.();
+          },
+        },
+      },
+    };
+
+    try {
+      HiptPropertyRunner.resetForTests();
+      const runner1 = HiptPropertyRunner.getInstance();
+      const csv = [
+        'PIN,Status,Serial No,Property No,Owner Name,Owner Share,Owner CNIC,Cover Area,Known For',
+        'V-8-1,Pending,1,1,Ali,1/1,3660311111111,200,Ali Shop',
+        'V-9-1,Pending,1,1,Bilal,1/1,3660322222222,300,Bilal Shop',
+      ].join('\n');
+      const makeCsvFile = (text: string) => ({
+        name: 'batch.csv',
+        arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+      });
+
+      await (runner1 as any).handleWorkbookUpload(makeCsvFile(csv));
+      expect((runner1 as any).bulkState.records).toHaveLength(2);
+      expect((runner1 as any).bulkState.activeIndex).toBe(0);
+
+      // Simulate marking V-8-1 Done
+      (runner1 as any).handleMarkSavedAndNext();
+      expect((runner1 as any).bulkState.records[0].status).toBe('saved');
+      expect((runner1 as any).bulkState.activeIndex).toBe(1);
+      expect(chromeMap.get('autobrow_hipt_completed_ledger_v1')?.['v-8-1']).toBeTruthy();
+
+      // Simulate browser close: clear page localStorage & reset singleton, keeping only chrome.storage.local
+      lsMap.clear();
+      HiptPropertyRunner.resetForTests();
+
+      const runner2 = HiptPropertyRunner.getInstance();
+      await runner2.hydrateFromExtensionStorage();
+
+      // Re-uploading the original "Pending" CSV must still remember V-8-1 is Done and skip to V-9-1
+      await (runner2 as any).handleWorkbookUpload(makeCsvFile(csv));
+      const records2 = (runner2 as any).bulkState.records;
+      expect(records2[0].unitKey).toBe('V-8-1');
+      expect(records2[0].status).toBe('saved');
+      expect(records2[1].unitKey).toBe('V-9-1');
+      expect(records2[1].status).toBe('pending');
+      expect((runner2 as any).bulkState.activeIndex).toBe(1);
+
+      // Double-feed guard when user selects V-8-1 again and declines confirmation
+      const confirmMock = vi.fn(() => false);
+      (globalThis as any).window.confirm = confirmMock;
+      (runner2 as any).bulkState.activeIndex = 0;
+      const fillSpy = vi.spyOn(runner2, 'fillBulkUnit');
+      await (runner2 as any).startBulkFillCurrent();
+      expect(confirmMock).toHaveBeenCalledOnce();
+      expect(fillSpy).not.toHaveBeenCalled();
+    } finally {
+      HiptPropertyRunner.resetForTests();
+      (globalThis as any).localStorage = origLocalStorage;
+      (globalThis as any).chrome = origChrome;
+    }
+  });
+
+  it('contains zero innerHTML / outerHTML / insertAdjacentHTML assignments in HIPT modules', () => {
+    const runnerSrc = fs.readFileSync(
+      path.resolve('d:/Projects/autobrow/src/utils/automation-modules/hipt-property-runner.ts'),
+      'utf8'
+    );
+    const schemaSrc = fs.readFileSync(
+      path.resolve('d:/Projects/autobrow/src/utils/automation-modules/hipt-schema.ts'),
+      'utf8'
+    );
+    for (const src of [runnerSrc, schemaSrc]) {
+      expect(src).not.toMatch(/\.innerHTML\s*=/);
+      expect(src).not.toMatch(/\.outerHTML\s*=/);
+      expect(src).not.toMatch(/insertAdjacentHTML\s*\(/);
+    }
+  });
+});

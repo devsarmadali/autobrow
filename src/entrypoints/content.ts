@@ -1,9 +1,10 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import type { UserScript } from '../types/script';
-import { isExcelBatchTargetUrl } from '../utils/matcher';
+import { isExcelBatchTargetUrl, isHiptTargetUrl } from '../utils/matcher';
 import { sendRuntimeMessage } from '../utils/webext';
 
 let excelHudInjectionInFlight = false;
+let hiptHudInjectionInFlight = false;
 let excelAutoMountTimer: number | null = null;
 let lastExcelToggleAt = 0;
 let hasMatchedExcelScriptOnPage = false;
@@ -136,6 +137,30 @@ function triggerExcelHudAction(action: 'mount' | 'mount_manual' | 'toggle' = 'mo
     });
   } else {
     excelHudInjectionInFlight = false;
+  }
+}
+
+function triggerHiptHudAction(action: 'mount' | 'mount_manual' | 'toggle' = 'mount') {
+  const w = window as any;
+  if (w.__autobrowHiptBridge) {
+    if (action === 'toggle') {
+      w.__autobrowHiptBridge.toggle();
+    } else {
+      w.__autobrowHiptBridge.mount(action === 'mount_manual');
+    }
+    return;
+  }
+
+  w.__autobrowPendingHiptAction = action;
+  if (hiptHudInjectionInFlight) return;
+  hiptHudInjectionInFlight = true;
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
+    sendRuntimeMessage({ type: 'INJECT_HIPT_HUD', action }).finally(() => {
+      hiptHudInjectionInFlight = false;
+    });
+  } else {
+    hiptHudInjectionInFlight = false;
   }
 }
 
@@ -292,6 +317,18 @@ function listenForExtensionEvents() {
       return false;
     }
 
+    if (message.type === 'MOUNT_HIPT_HUD') {
+      triggerHiptHudAction('mount_manual');
+      sendResponse({ success: true, mode: 'hipt_hud' });
+      return false;
+    }
+
+    if (message.type === 'TOGGLE_HIPT_HUD') {
+      triggerHiptHudAction('toggle');
+      sendResponse({ success: true });
+      return false;
+    }
+
     if (message.type === 'MOUNT_UTILITY_WIDGETS') {
       triggerUtilityWidgets({
         hardRefresh: message.hardRefresh,
@@ -305,6 +342,11 @@ function listenForExtensionEvents() {
     if (message.type === 'CHATGPT_ROUTE_CHANGED') {
       const nextUrl: string = message.url || window.location.href;
       const w = window as any;
+      if (w.__autobrowHiptBridge) {
+        w.__autobrowHiptBridge.handleRouteChange(nextUrl);
+      } else if (isHiptTargetUrl(nextUrl)) {
+        waitForBody(() => triggerHiptHudAction('mount'));
+      }
       sendRuntimeMessage<{
         scripts?: UserScript[];
         excelAutoMount?: boolean;
@@ -375,6 +417,10 @@ async function initContentScript() {
   }
 
   const currentUrl = window.location.href;
+
+  if (isHiptTargetUrl(currentUrl)) {
+    waitForBody(() => triggerHiptHudAction('mount'));
+  }
 
   try {
     const response = await sendRuntimeMessage<{

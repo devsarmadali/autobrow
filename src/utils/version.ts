@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.5.3';
+export const EXTENSION_VERSION = '1.6.0';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.6.0',
+    date: '2026-12-15',
+    title: 'HIPT Property HUD: Single & Bulk Excel/CSV Automation with Permanent Done Tracking',
+    tag: 'Latest',
+    highlights: [
+      'Added dedicated HIPT Property HUD (hipt-hud.js) supporting Single Mode (static defaults) and Bulk Excel/CSV Mode with multi-owner, multi-occupier, DC Rate multi-select, and Organization toggle automation.',
+      'Embedded the verified live Angular dropdown catalog (7 Residential + 171 Commercial building types, 66 DC Rate towns, Mauzas, portions) plus a read-only Scan Live Dropdowns inspector and 1-click template download.',
+      'Added internal unique PIN tracking across clusters sharing Property Numbers, permanent cross-restart Done persistence in chrome.storage.local + localStorage, CSV status write-back export, and duplicate-feed confirmation guard.',
+    ],
+  },
+  {
     version: '1.5.3',
     date: '2026-12-12',
     title: 'Excel HUD Per-Prompt Suffix, One-Shot Post-Batch Audit & Anti-Loop Guard',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added collapsible Prompt Suffix & Post-Batch section in the Excel Batch HUD to append configurable Drive upload instructions to every prompt.',
       'Added automatic one-shot post-batch audit prompt once all target rows complete, returning missing row/scene numbers in a clean code block or NONE.',

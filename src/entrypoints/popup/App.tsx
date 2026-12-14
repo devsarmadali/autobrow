@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { storage, isStarterTemplateScript } from '../../utils/storage';
-import { doesScriptMatchUrl } from '../../utils/matcher';
+import { doesScriptMatchUrl, isHiptTargetUrl } from '../../utils/matcher';
 import { UserScript } from '../../types/script';
 import { queryTabs, sendRuntimeMessage, sendTabMessage, storageLocalSet } from '../../utils/webext';
 import { getExtensionVersion } from '../../utils/version';
@@ -28,6 +28,7 @@ import {
   Cloud,
   RefreshCw,
   ZoomIn,
+  Building2,
 } from 'lucide-react';
 
 function isExcelScript(script: UserScript): boolean {
@@ -158,6 +159,11 @@ export default function PopupApp() {
     [matchingScripts]
   );
 
+  const isOnHiptSite = useMemo(
+    () => isHiptTargetUrl(currentUrl),
+    [currentUrl]
+  );
+
   async function handleToggleScript(script: UserScript) {
     const updated = !script.enabled;
     await storage.toggleScript(script.id, updated);
@@ -197,6 +203,16 @@ export default function PopupApp() {
       flashMessage('Cannot access page: try reloading tab first');
     } else {
       flashMessage('Excel Batch HUD launched');
+    }
+  }
+
+  async function handleLaunchHiptHud() {
+    if (!currentTabId) return;
+    const res = await sendTabMessage(currentTabId, { type: 'MOUNT_HIPT_HUD' });
+    if (!res) {
+      flashMessage('Cannot access page: try reloading tab first');
+    } else {
+      flashMessage('HIPT Property HUD launched');
     }
   }
 
@@ -579,6 +595,46 @@ export default function PopupApp() {
           </div>
 
           <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+            {/* HIPT Property HUD Launcher Row */}
+            <div
+              className={`px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+                isOnHiptSite
+                  ? 'bg-emerald-50/70 dark:bg-emerald-500/10 hover:bg-emerald-50 dark:hover:bg-emerald-500/15'
+                  : 'hover:bg-slate-50 dark:hover:bg-slate-850'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                    isOnHiptSite ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                />
+                <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                      HIPT Property HUD
+                    </span>
+                    <span className="ui-badge-indigo !px-1.5 !py-0 font-mono">
+                      HIPT
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4 mt-0.5">
+                    Single static fill &amp; Bulk Excel property units
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleLaunchHiptHud}
+                title="Launch HIPT Property HUD on this page"
+                className={rowActionBtn}
+              >
+                <Play className="w-2.5 h-2.5 fill-current text-emerald-600 dark:text-emerald-400" />
+                <span>Launch</span>
+              </button>
+            </div>
+
             {/* Excel Batch HUD Launcher Row (only shown when not already listed in matched scripts) */}
             {!hasExcelScript && (
               <div className="px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850">

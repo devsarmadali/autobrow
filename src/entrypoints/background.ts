@@ -565,6 +565,12 @@ async function handleMessage(
       return { success: ok };
     }
 
+    case 'INJECT_HIPT_HUD': {
+      if (!sender.tab?.id) return { success: false };
+      const ok = await injectHiptHud(sender.tab.id);
+      return { success: ok };
+    }
+
     case 'INJECT_UTILITY_WIDGETS': {
       if (!sender.tab?.id) return { success: false };
       const res = await executeTabScript(sender.tab.id, { files: ['utility-widgets.js'] });
@@ -650,6 +656,18 @@ async function injectExcelHud(
     return res !== null;
   } catch (err) {
     console.debug('[Autobrow] Failed to inject excel-hud:', err);
+    return false;
+  }
+}
+
+async function injectHiptHud(tabId: number): Promise<boolean> {
+  try {
+    const res = await executeTabScript(tabId, {
+      files: ['hipt-hud.js'],
+    });
+    return res !== null;
+  } catch (err) {
+    console.debug('[Autobrow] Failed to inject hipt-hud:', err);
     return false;
   }
 }

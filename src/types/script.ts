@@ -120,6 +120,9 @@ export type ExtensionMessage =
   | { type: 'MOUNT_EXCEL_RUNNER' }
   | { type: 'TOGGLE_EXCEL_HUD' }
   | { type: 'INJECT_EXCEL_HUD'; action?: 'mount' | 'mount_manual' | 'toggle' }
+  | { type: 'MOUNT_HIPT_HUD' }
+  | { type: 'TOGGLE_HIPT_HUD' }
+  | { type: 'INJECT_HIPT_HUD'; action?: 'mount' | 'mount_manual' | 'toggle' }
   | { type: 'INJECT_UTILITY_WIDGETS'; hardRefresh?: boolean; zoomProfiles?: boolean; openZoomPopover?: boolean }
   | { type: 'MOUNT_UTILITY_WIDGETS'; hardRefresh?: boolean; zoomProfiles?: boolean; openZoomPopover?: boolean }
   | { type: 'HARD_REFRESH_TAB'; tabId?: number }
