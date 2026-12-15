@@ -1065,6 +1065,19 @@ export class HiptPropertyRunner {
     return null;
   }
 
+  private static nodeContains(container: ParentNode | null | undefined, child: Element | null | undefined): boolean {
+    if (!container || !child) return false;
+    if (typeof (container as any).contains === 'function') {
+      return Boolean((container as any).contains(child));
+    }
+    let cur: any = child;
+    while (cur) {
+      if (cur === container) return true;
+      cur = cur.parent || cur.parentNode || null;
+    }
+    return false;
+  }
+
   public static readNgSelectDisplayText(el: HTMLElement): string {
     const labels = Array.from(el.querySelectorAll('.ng-value-label')) as HTMLElement[];
     if (labels.length > 0) {
@@ -1612,28 +1625,32 @@ export class HiptPropertyRunner {
     }
 
     if (clickAdd) {
-      const addBtn = this.findSectionAddButton(card);
-      if (!addBtn) {
-        throw new Error('Owner "Add" button not found.');
-      }
-      const prevCount = this.countFilledTableRows(card, 'No owner added yet');
-      HiptPropertyRunner.realClick(addBtn);
-      await this.waitForCondition(
-        () => this.countFilledTableRows(card, 'No owner added yet') > prevCount,
-        2500,
-        120,
+      await this.submitSectionAddWithRetry(
+        'owner',
+        owner.name || owner.cnic || 'Owner',
+        card,
+        'No owner added yet',
+        async () => {
+          await this.verifyAndRepairOwnerCard(owner, card, runId, { forceHealInvalid: true });
+        },
         runId
       );
-      await this.sleep(Math.min(this.config.settleMs, 350));
     }
   }
 
   public async addOccupierEntry(
     occupier: HiptOccupierEntry,
     clickAdd: boolean,
-    runId?: number
+    runId?: number,
+    fallbackConstructionType?: string
   ): Promise<void> {
     const card = await this.ensurePanelExpanded('occupier', runId);
+    const effectiveConstructionType = (
+      occupier.constructionType ||
+      fallbackConstructionType ||
+      this.config.constructionType ||
+      ''
+    ).trim();
 
     if (occupier.portionPrefix) {
       const prefixEl = HiptPropertyRunner.findFormControl('portionPrefix', card);
@@ -1722,6 +1739,16 @@ export class HiptPropertyRunner {
       }
     }
 
+    if (effectiveConstructionType) {
+      const constEl = HiptPropertyRunner.findFormControl('constructionTypeId', card);
+      if (constEl) {
+        await this.selectNgSelect(constEl, effectiveConstructionType, {
+          label: 'Construction Type',
+          runId,
+        });
+      }
+    }
+
     if (occupier.occupancyStatus) {
       const statusEl = HiptPropertyRunner.findFormControl('selfRented', card);
       if (statusEl) {
@@ -1740,7 +1767,12 @@ export class HiptPropertyRunner {
     }
 
     // Verify Occupier card fields before clicking Add (repair once if needed)
-    const occMismatches = await this.verifyAndRepairOccupierCard(occupier, card, runId);
+    const occMismatches = await this.verifyAndRepairOccupierCard(
+      occupier,
+      card,
+      runId,
+      effectiveConstructionType
+    );
     if (occMismatches.length > 0 && clickAdd) {
       const msg = occMismatches
         .map((m) => `${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`)
@@ -1749,19 +1781,115 @@ export class HiptPropertyRunner {
     }
 
     if (clickAdd) {
+      await this.submitSectionAddWithRetry(
+        'occupier',
+        occupier.name || occupier.knownFor || 'Occupier',
+        card,
+        'No occupier added yet',
+        async () => {
+          await this.verifyAndRepairOccupierCard(occupier, card, runId, effectiveConstructionType, {
+            forceHealInvalid: true,
+          });
+        },
+        runId
+      );
+    }
+  }
+
+  private collectCardValidationErrors(
+    card: HTMLElement,
+    preToasts: Set<HTMLElement>
+  ): { invalidControls: string[]; messages: string[]; toastErrors: string[] } {
+    const invalidControls = Array.from(card.querySelectorAll('[formcontrolname].ng-invalid'))
+      .filter((el) => HiptPropertyRunner.isVisible(el))
+      .map(
+        (el) =>
+          el.getAttribute('formcontrolname') ||
+          el.getAttribute('formControlName') ||
+          'unknown'
+      );
+
+    const feedbackNodes = Array.from(card.querySelectorAll('.invalid-feedback')) as HTMLElement[];
+    const messages = Array.from(
+      new Set(
+        feedbackNodes
+          .filter((el) => HiptPropertyRunner.isVisible(el))
+          .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+      )
+    );
+
+    const toastErrors = this.getToastElements()
+      .filter((t) => !preToasts.has(t))
+      .filter((t) => t.classList.contains('toast-warning') || t.classList.contains('toast-error'))
+      .map((t) => (t.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+
+    return {
+      invalidControls: Array.from(new Set(invalidControls)),
+      messages,
+      toastErrors: Array.from(new Set(toastErrors)),
+    };
+  }
+
+  private async submitSectionAddWithRetry(
+    section: 'owner' | 'occupier',
+    entryLabel: string,
+    card: HTMLElement,
+    emptyPhrase: string,
+    repairFn: () => Promise<void>,
+    runId?: number
+  ): Promise<void> {
+    const sectionTitle = section === 'owner' ? 'Owner' : 'Occupier';
+    const maxAttempts = 3;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (runId !== undefined) this.checkRunActive(runId);
       const addBtn = this.findSectionAddButton(card);
       if (!addBtn) {
-        throw new Error('Occupier "Add" button not found.');
+        throw new Error(`${sectionTitle} "Add" button not found.`);
       }
-      const prevCount = this.countFilledTableRows(card, 'No occupier added yet');
+
+      const preToasts = new Set<HTMLElement>(this.getToastElements());
+      const prevCount = this.countFilledTableRows(card, emptyPhrase);
       HiptPropertyRunner.realClick(addBtn);
-      await this.waitForCondition(
-        () => this.countFilledTableRows(card, 'No occupier added yet') > prevCount,
+
+      const added = await this.waitForCondition(
+        () => this.countFilledTableRows(card, emptyPhrase) > prevCount,
         2500,
         120,
         runId
       );
-      await this.sleep(Math.min(this.config.settleMs, 350));
+      if (added) {
+        const newCount = this.countFilledTableRows(card, emptyPhrase);
+        this.addLog(`${sectionTitle} "${entryLabel}" added to table (rows: ${newCount}).`, 'success');
+        await this.sleep(Math.min(this.config.settleMs, 350));
+        return;
+      }
+
+      const errs = this.collectCardValidationErrors(card, preToasts);
+      if (errs.toastErrors.length > 0) {
+        const toastMsg = errs.toastErrors.join(' | ');
+        this.addLog(`[${sectionTitle} Add Rejected] ${entryLabel}: ${toastMsg}`, 'error');
+        throw new Error(`${sectionTitle} "${entryLabel}" rejected by HIPT: ${toastMsg}`);
+      }
+
+      const parts: string[] = [];
+      if (errs.invalidControls.length > 0) parts.push(`invalid: ${errs.invalidControls.join(', ')}`);
+      if (errs.messages.length > 0) parts.push(`errors: ${errs.messages.join(' | ')}`);
+      const detail = parts.length > 0 ? parts.join('; ') : 'row was not added to table';
+
+      this.addLog(
+        `[${sectionTitle} Add Attempt ${attempt + 1}/${maxAttempts} Failed] ${entryLabel} (${detail})`,
+        'warn'
+      );
+
+      if (attempt < maxAttempts - 1) {
+        await repairFn();
+        await this.sleep(Math.max(Math.min(this.config.settleMs, 300), 100));
+      } else {
+        throw new Error(`${sectionTitle} "${entryLabel}" was NOT added to table after ${maxAttempts} tries: ${detail}`);
+      }
     }
   }
 
@@ -2035,8 +2163,10 @@ export class HiptPropertyRunner {
     }
 
     if (values.constructionType) {
+      const occCard = HiptPropertyRunner.getSectionCard('occupier');
       const constEl = HiptPropertyRunner.findFormControl('constructionTypeId');
-      if (constEl) {
+      // Only fill Construction Type here if it lives in the legacy top Property form (not inside Occupier card)
+      if (constEl && !HiptPropertyRunner.nodeContains(occCard, constEl)) {
         await this.selectNgSelect(constEl, values.constructionType, { label: 'Construction Type', runId });
       }
     }
@@ -2142,10 +2272,12 @@ export class HiptPropertyRunner {
             coverAreaUnit: this.config.coverAreaUnit,
             classification: this.config.classification,
             buildingType: this.config.buildingType,
+            constructionType: this.config.constructionType,
             occupancyStatus: this.config.occupancyStatus,
           },
           false,
-          id
+          id,
+          this.config.constructionType
         );
       }
 
@@ -2183,6 +2315,7 @@ export class HiptPropertyRunner {
                 coverAreaUnit: this.config.coverAreaUnit,
                 classification: this.config.classification,
                 buildingType: this.config.buildingType,
+                constructionType: this.config.constructionType,
                 occupancyStatus: this.config.occupancyStatus,
               },
             ]
@@ -2266,7 +2399,7 @@ export class HiptPropertyRunner {
       for (let i = 0; i < u.occupiers.length; i++) {
         this.checkRunActive(id);
         this.setStatus(`Adding Occupier ${i + 1}/${u.occupiers.length}...`, 'neutral');
-        await this.addOccupierEntry(u.occupiers[i], this.config.clickAddOccupier, id);
+        await this.addOccupierEntry(u.occupiers[i], this.config.clickAddOccupier, id, u.constructionType);
       }
 
       const dcRows = await this.fillDcRateSection(u, id);
@@ -2498,12 +2631,21 @@ export class HiptPropertyRunner {
     ];
   }
 
-  private buildOccupierCardSpecs(occ: HiptOccupierEntry): Array<{
+  private buildOccupierCardSpecs(
+    occ: HiptOccupierEntry,
+    fallbackConstructionType = ''
+  ): Array<{
     controlName: string;
     field: string;
     expected: string;
     kind: HiptFieldAuditItem['kind'];
   }> {
+    const constructionExpected = (
+      occ.constructionType ||
+      fallbackConstructionType ||
+      this.config.constructionType ||
+      ''
+    ).trim();
     return [
       { controlName: 'portionPrefix', field: 'Portion Prefix', expected: occ.portionPrefix || '', kind: 'dropdown' },
       { controlName: 'portionId', field: 'Portion No', expected: occ.portionNo || '', kind: 'dropdown' },
@@ -2520,6 +2662,7 @@ export class HiptPropertyRunner {
       { controlName: 'classificationOfPropertyId', field: 'Classification Of Property', expected: occ.classification || '', kind: 'dropdown' },
       { controlName: 'buildingTypeId', field: 'Type Of Building', expected: occ.buildingType || '', kind: 'dropdown' },
       { controlName: 'knownFor', field: 'Known For', expected: occ.knownFor || '', kind: 'input' },
+      { controlName: 'constructionTypeId', field: 'Construction Type', expected: constructionExpected, kind: 'dropdown' },
       { controlName: 'selfRented', field: 'Occupancy Status', expected: occ.occupancyStatus || '', kind: 'dropdown' },
       { controlName: 'cellNo', field: 'Occupier Phone', expected: occ.phone || '', kind: 'input' },
     ];
@@ -2528,14 +2671,22 @@ export class HiptPropertyRunner {
   private async verifyAndRepairOwnerCard(
     owner: HiptOwnerEntry,
     card: HTMLElement,
-    runId?: number
+    runId?: number,
+    options?: { forceHealInvalid?: boolean }
   ): Promise<HiptFieldAuditItem[]> {
     const specs = this.buildOwnerCardSpecs(owner);
     let items = this.collectCardChecks('Owners', specs, card);
-    let mismatches = items.filter((i) => !i.matched);
-    if (mismatches.length === 0) return [];
+    const itemsToRepair = items.filter((i) => {
+      if (!i.matched) return true;
+      if (options?.forceHealInvalid && i.controlName) {
+        const el = HiptPropertyRunner.findFormControl(i.controlName, card);
+        return Boolean(el && el.classList.contains('ng-invalid') && HiptPropertyRunner.isVisible(el));
+      }
+      return false;
+    });
+    if (itemsToRepair.length === 0) return [];
 
-    for (const m of mismatches) {
+    for (const m of itemsToRepair) {
       if (!m.controlName) continue;
       const el = HiptPropertyRunner.findFormControl(m.controlName, card);
       if (!el) continue;
@@ -2556,14 +2707,34 @@ export class HiptPropertyRunner {
   private async verifyAndRepairOccupierCard(
     occ: HiptOccupierEntry,
     card: HTMLElement,
-    runId?: number
+    runId?: number,
+    fallbackConstructionType?: string,
+    options?: { forceHealInvalid?: boolean }
   ): Promise<HiptFieldAuditItem[]> {
-    const specs = this.buildOccupierCardSpecs(occ);
-    let items = this.collectCardChecks('Occupiers', specs, card);
-    let mismatches = items.filter((i) => !i.matched);
-    if (mismatches.length === 0) return [];
+    // Auto-coerce 0 / <= 0 Cover Area directly on DOM input even if target was blank/zero
+    const areaEl = HiptPropertyRunner.findFormControl('coveredAreaInSqFt', card) as HTMLInputElement | null;
+    if (areaEl) {
+      const rawDomArea = String(areaEl.value ?? '').trim();
+      const numDomArea = Number(rawDomArea.replace(/,/g, ''));
+      if ((rawDomArea !== '' && Number.isFinite(numDomArea) && numDomArea <= 0) || (options?.forceHealInvalid && rawDomArea === '' && !occ.coverArea && areaEl.classList.contains('ng-invalid'))) {
+        this.addLog(`[Auto-Heal] Cover Area "${rawDomArea || 'empty'}" set to "1" (HIPT requires >= 1).`, 'warn');
+        await this.setInputValue(areaEl, '1', { label: 'Cover Area', runId });
+      }
+    }
 
-    for (const m of mismatches) {
+    const specs = this.buildOccupierCardSpecs(occ, fallbackConstructionType);
+    let items = this.collectCardChecks('Occupiers', specs, card);
+    const itemsToRepair = items.filter((i) => {
+      if (!i.matched) return true;
+      if (options?.forceHealInvalid && i.controlName) {
+        const el = HiptPropertyRunner.findFormControl(i.controlName, card);
+        return Boolean(el && el.classList.contains('ng-invalid') && HiptPropertyRunner.isVisible(el));
+      }
+      return false;
+    });
+    if (itemsToRepair.length === 0) return [];
+
+    for (const m of itemsToRepair) {
       if (!m.controlName) continue;
       const el = HiptPropertyRunner.findFormControl(m.controlName, card);
       if (!el) continue;
@@ -2606,6 +2777,10 @@ export class HiptPropertyRunner {
       )
     );
 
+    const occCard = HiptPropertyRunner.getSectionCard('occupier');
+    const propConstEl = HiptPropertyRunner.findFormControl('constructionTypeId', document);
+    const hasLegacyTopConstruction = Boolean(propConstEl && !HiptPropertyRunner.nodeContains(occCard, propConstEl));
+
     items.push(
       ...this.collectCardChecks(
         'Property',
@@ -2620,7 +2795,9 @@ export class HiptPropertyRunner {
             kind: 'number',
           },
           { controlName: 'propertyAddress', field: 'Property Address', expected: unit.propertyAddress, kind: 'input' },
-          { controlName: 'constructionTypeId', field: 'Construction Type', expected: unit.constructionType, kind: 'dropdown' },
+          ...(hasLegacyTopConstruction
+            ? [{ controlName: 'constructionTypeId', field: 'Construction Type', expected: unit.constructionType, kind: 'dropdown' as const }]
+            : []),
         ],
         document
       )
@@ -2669,7 +2846,6 @@ export class HiptPropertyRunner {
 
     // Occupiers verification
     const checkOccTable = Boolean(options?.checkTables ?? this.config.clickAddOccupier);
-    const occCard = HiptPropertyRunner.getSectionCard('occupier');
     if (unit.occupiers.length > 0) {
       if (checkOccTable && occCard) {
         const filledCount = this.countFilledTableRows(occCard, 'No occupier added yet');
@@ -2701,7 +2877,7 @@ export class HiptPropertyRunner {
         items.push(
           ...this.collectCardChecks(
             'Occupiers',
-            this.buildOccupierCardSpecs(unit.occupiers[unit.occupiers.length - 1]),
+            this.buildOccupierCardSpecs(unit.occupiers[unit.occupiers.length - 1], unit.constructionType),
             occCard
           )
         );
@@ -2767,10 +2943,11 @@ export class HiptPropertyRunner {
           runId
         );
       } else {
+        const occCard = HiptPropertyRunner.getSectionCard('occupier');
         for (const m of mismatches) {
           if ((m.section !== 'Location' && m.section !== 'Property') || !m.controlName) continue;
           const el = HiptPropertyRunner.findFormControl(m.controlName, document);
-          if (!el) continue;
+          if (!el || HiptPropertyRunner.nodeContains(occCard, el)) continue;
           if (m.kind === 'dropdown') {
             await this.selectNgSelect(el, m.expected, { label: m.field, runId });
           } else {
@@ -2808,8 +2985,8 @@ export class HiptPropertyRunner {
     const occupierCard = HiptPropertyRunner.getSectionCard('occupier');
     const invalids = Array.from(document.querySelectorAll('[formcontrolname].ng-invalid')) as HTMLElement[];
     return invalids.filter((el) => {
-      if (ownerCard && ownerCard.contains(el)) return false;
-      if (occupierCard && occupierCard.contains(el)) return false;
+      if (HiptPropertyRunner.nodeContains(ownerCard, el)) return false;
+      if (HiptPropertyRunner.nodeContains(occupierCard, el)) return false;
       return HiptPropertyRunner.isVisible(el);
     }).length;
   }

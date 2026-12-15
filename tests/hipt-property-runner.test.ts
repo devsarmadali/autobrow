@@ -60,6 +60,7 @@ interface MockNode {
   querySelector: (sel: string) => MockNode | null;
   querySelectorAll: (sel: string) => MockNode[];
   closest: (sel: string) => MockNode | null;
+  contains: (target: MockNode | null | undefined) => boolean;
   addEventListener: (ev: string, fn: (e: any) => void) => void;
   dispatchEvent: (ev: any) => boolean;
   click: () => void;
@@ -148,6 +149,14 @@ function makeMockNode(tagName: string, attrs: Record<string, string> = {}, textC
         cur = cur.parent;
       }
       return null;
+    },
+    contains(target: MockNode | null | undefined) {
+      let cur: MockNode | null | undefined = target;
+      while (cur) {
+        if (cur === node) return true;
+        cur = cur.parent;
+      }
+      return false;
     },
     addEventListener(ev: string, fn: (e: any) => void) {
       listeners[ev] = listeners[ev] || [];
@@ -525,7 +534,6 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     const totalLandAreaUnit = createMockNgSelect('totalLandAreaUnit', ['Sq.yds', 'Marla']);
     const totalLandArea = makeMockNode('input', { formcontrolname: 'totalLandArea', type: 'number' });
     const propertyAddress = makeMockNode('input', { formcontrolname: 'propertyAddress', type: 'text' });
-    const constructionType = createMockNgSelect('constructionTypeId', ['RCC', 'Non-RCC']);
 
     [
       division,
@@ -539,7 +547,6 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       totalLandAreaUnit,
       totalLandArea,
       propertyAddress,
-      constructionType,
     ].forEach((n) => body.appendChild(n));
 
     // Owner Card (initially collapsed, expands on clicking "Show Owner's Information")
@@ -571,7 +578,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     });
 
     ownerAddBtn.addEventListener('click', () => {
-      ownerTbody.children.length = 0;
+      ownerTbody.children = ownerTbody.children.filter((tr) => !tr.textContent.includes('No owner added yet'));
       ownerTbody.appendChild(makeMockNode('tr', {}, ownerName.value || 'Added Owner'));
     });
 
@@ -602,6 +609,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     const classification = createMockNgSelect('classificationOfPropertyId', ['Residential', 'Commercial']);
     const buildingType = createMockNgSelect('buildingTypeId', ['Shop', 'House']);
     const knownFor = makeMockNode('input', { formcontrolname: 'knownFor' });
+    const occConstructionType = createMockNgSelect('constructionTypeId', ['RCC', 'Non-RCC']);
     const selfRented = createMockNgSelect('selfRented', ['Self', 'Rented']);
     const occPhone = makeMockNode('input', { formcontrolname: 'cellNo' });
     const occAddBtn = makeMockNode('button', { type: 'submit', class: 'btn btn-success' }, 'Add');
@@ -609,9 +617,36 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     occTbody.appendChild(makeMockNode('tr', {}, 'No occupier added yet.'));
     const occTable = makeMockNode('table');
     occTable.appendChild(occTbody);
+    const clearOccErrors = () => {
+      occCard.children = occCard.children.filter((c) => !c.classList.contains('invalid-feedback'));
+      [occupierName, coveredAreaInSqFt, occConstructionType].forEach((c) => c.classList.remove('ng-invalid', 'is-invalid'));
+    };
     occAddBtn.addEventListener('click', () => {
-      occTbody.children.length = 0;
-      occTbody.appendChild(makeMockNode('tr', {}, occupierName.value || 'Added Occupier'));
+      clearOccErrors();
+      const ctVal = HiptPropertyRunner.readNgSelectDisplayText(occConstructionType);
+      const areaNum = Number(String(coveredAreaInSqFt.value || '').trim());
+      const errs: Array<[MockNode, string]> = [];
+      if (!String(occupierName.value || '').trim()) errs.push([occupierName, 'Please enter Name .']);
+      if (!coveredAreaInSqFt.value || !Number.isFinite(areaNum) || areaNum < 1) {
+        errs.push([coveredAreaInSqFt, coveredAreaInSqFt.value ? 'Must be greater than 0.' : 'Please enter covered area.']);
+      }
+      if (!ctVal) errs.push([occConstructionType, 'Please select construction type.']);
+      if (errs.length > 0) {
+        for (const [ctrl, msg] of errs) {
+          ctrl.classList.add('ng-invalid', 'is-invalid');
+          const fb = makeMockNode('div', { class: 'invalid-feedback d-block' }, msg);
+          fb.appendChild(makeMockNode('span', {}, msg));
+          occCard.appendChild(fb);
+        }
+        return;
+      }
+      occTbody.children = occTbody.children.filter((tr) => !tr.textContent.includes('No occupier added yet'));
+      occTbody.appendChild(makeMockNode('tr', {}, `${occupierName.value} | ${ctVal}`));
+      // Simulate resetOccupier() clearing fields after successful Add
+      occupierName.value = '';
+      coveredAreaInSqFt.value = '';
+      const vc = occConstructionType.querySelector('.ng-value-container')!;
+      vc.children = vc.children.filter((c: any) => !c.classList.contains('ng-value'));
     });
     occCard.appendChild(occHdr);
     [
@@ -625,6 +660,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       classification,
       buildingType,
       knownFor,
+      occConstructionType,
       selfRented,
       occPhone,
       occAddBtn,
@@ -768,14 +804,8 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     expect((HiptPropertyRunner.findFormControl('holding1', ownerCard) as any).value).toBe('1');
     expect((HiptPropertyRunner.findFormControl('holding2', ownerCard) as any).value).toBe('8');
 
-    expect((HiptPropertyRunner.findFormControl('occupierName', occCard) as any).value).toBe('Usman Traders');
-    expect((HiptPropertyRunner.findFormControl('fatherHusbandName', occCard) as any).value).toBe('Tariq Mahmood');
-    expect((HiptPropertyRunner.findFormControl('cnic', occCard) as any).value).toBe('36603-7654321-9');
-    expect((HiptPropertyRunner.findFormControl('coveredAreaInSqFt', occCard) as any).value).toBe('450');
-    expect((HiptPropertyRunner.findFormControl('knownFor', occCard) as any).value).toBe('Ali Store');
-    expect(
-      HiptPropertyRunner.readNgSelectDisplayText(HiptPropertyRunner.findFormControl('coverAreaUnit', occCard)!)
-    ).toBe('Sq.ft');
+    expect((HiptPropertyRunner.findFormControl('occupierName', occCard) as any).value).toBe('');
+    expect(occCard.querySelectorAll('table tbody tr').some((tr: any) => tr.textContent.includes('Usman Traders | RCC'))).toBe(true);
     expect(
       HiptPropertyRunner.readNgSelectDisplayText(HiptPropertyRunner.findFormControl('dcRateKillaNo')!)
     ).toBe('14;16;18;24-25');
@@ -859,14 +889,14 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       clickAddOccupier: true,
     };
 
-    const constEl = HiptPropertyRunner.findFormControl('constructionTypeId')!;
+    const propTypeEl = HiptPropertyRunner.findFormControl('propertyTypeId')!;
     const dcKilla = HiptPropertyRunner.findFormControl('dcRateKillaNo')!;
     let corruptedOnce = false;
     dcKilla.addEventListener('change', () => {
       if (corruptedOnce) return;
       corruptedOnce = true;
-      // Simulate another control's refresh wiping constructionTypeId back to empty
-      const vc = constEl.querySelector('.ng-value-container')!;
+      // Simulate another control's refresh wiping propertyTypeId back to empty
+      const vc = propTypeEl.querySelector('.ng-value-container')!;
       vc.children = vc.children.filter((c: any) => !c.classList.contains('ng-value'));
     });
 
@@ -883,7 +913,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
 
     expect(corruptedOnce).toBe(true);
     expect(records[0].status).toBe('filled');
-    expect(HiptPropertyRunner.readNgSelectDisplayText(constEl)).toBe('RCC');
+    expect(HiptPropertyRunner.readNgSelectDisplayText(propTypeEl)).toBe('Regular');
     expect(runner.verifyFilledUnit(records[0].unit).passed).toBe(true);
   }, 15000);
 
@@ -900,11 +930,11 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       clickAddOccupier: true,
     };
 
-    const constEl = HiptPropertyRunner.findFormControl('constructionTypeId')!;
-    // Simulate a stuck dropdown that clears every time 'RCC' is picked
-    constEl.addEventListener('change', () => {
-      if (HiptPropertyRunner.readNgSelectDisplayText(constEl) === 'RCC') {
-        const vc = constEl.querySelector('.ng-value-container')!;
+    const propTypeEl = HiptPropertyRunner.findFormControl('propertyTypeId')!;
+    // Simulate a stuck dropdown that clears every time 'Regular' is picked
+    propTypeEl.addEventListener('change', () => {
+      if (HiptPropertyRunner.readNgSelectDisplayText(propTypeEl) === 'Regular') {
+        const vc = propTypeEl.querySelector('.ng-value-container')!;
         vc.children = vc.children.filter((c: any) => !c.classList.contains('ng-value'));
       }
     });
@@ -922,8 +952,8 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
 
     expect(globalSaveClicked).toBe(false);
     expect(records[0].status).toBe('error');
-    expect(records[0].error).toContain('Construction Type');
-    expect(records[0].error).toContain('expected "RCC"');
+    expect(records[0].error).toContain('Property Type');
+    expect(records[0].error).toContain('expected "Regular"');
   }, 15000);
 
   it('persists completed PINs permanently across restarts and blocks accidental double-feed', async () => {
@@ -1040,10 +1070,10 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     };
     const runtimeUnit = records[0].unit;
     runtimeUnit.occupiers[0].coverArea = '0';
-    await runner.addOccupierEntry(runtimeUnit.occupiers[0], true);
+    await runner.addOccupierEntry(runtimeUnit.occupiers[0], true, undefined, 'RCC');
 
     const occCard = HiptPropertyRunner.getSectionCard('occupier')!;
-    expect((HiptPropertyRunner.findFormControl('coveredAreaInSqFt', occCard) as any).value).toBe('1');
+    expect(occCard.querySelectorAll('table tbody tr').some((tr: any) => tr.textContent.includes('Ali | RCC'))).toBe(true);
     expect(
       HiptPropertyRunner.valuesMatchMathematically(
         normalizePositiveAreaValue(runtimeUnit.occupiers[0].coverArea || '').value,
@@ -1052,6 +1082,148 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       )
     ).toBe(true);
   });
+
+  it('fills per-occupier Construction Type inside Occupier card including pipe-separated RCC | Non-RCC', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+    };
+
+    const records = parseRowsToHiptUnits([
+      ['Serial No', 'Property No', 'Total Land Area', 'Construction Type', 'Owner Name', 'Occupier Name', 'Cover Area', 'Known For', 'Killa No'],
+      ['301', '401', '500', 'RCC | Non-RCC', 'Ali | Bilal', 'Shop Occupier | House Occupier', '250 | 300', 'Shop | House', '14;16;18;24-25'],
+    ], (runner as any).config);
+    records[0].unit.dcRateKhasraNo = '';
+
+    expect(records[0].unit.occupiers).toHaveLength(2);
+    expect(records[0].unit.occupiers[0].constructionType).toBe('RCC');
+    expect(records[0].unit.occupiers[1].constructionType).toBe('Non-RCC');
+
+    const occCard = HiptPropertyRunner.getSectionCard('occupier')!;
+    const occTbody = occCard.querySelector('tbody')!;
+    const addedRows: string[] = [];
+    const origAppend = occTbody.appendChild.bind(occTbody);
+    occTbody.appendChild = (ch: MockNode) => {
+      if (!ch.textContent.includes('No occupier added yet')) addedRows.push(ch.textContent);
+      return origAppend(ch);
+    };
+
+    await runner.fillBulkUnit(records[0]);
+    expect(records[0].status).toBe('filled');
+    expect(addedRows).toEqual(['Shop Occupier | RCC', 'House Occupier | Non-RCC']);
+  }, 15000);
+
+  it('detects failed Occupier Add validation, auto-heals 0 Cover Area & missing Construction Type, and retries', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+    };
+
+    const occCard = HiptPropertyRunner.getSectionCard('occupier')!;
+    const areaEl = HiptPropertyRunner.findFormControl('coveredAreaInSqFt', occCard) as MockNode;
+    const occAddBtn = occCard.querySelectorAll('button').find((b) => /\badd\b/i.test(b.textContent))!;
+
+    // Force Cover Area to 0 right before the first Add click so Angular validation rejects Attempt 1
+    let saboteurRan = false;
+    const origListeners = occAddBtn.listeners['click'] || [];
+    occAddBtn.listeners['click'] = [
+      () => {
+        if (!saboteurRan) {
+          saboteurRan = true;
+          areaEl.value = '0';
+        }
+      },
+      ...origListeners,
+    ];
+
+    await runner.addOccupierEntry(
+      {
+        portionPrefix: 'GF',
+        portionNo: 'GF',
+        name: 'Repair Test Occupier',
+        cnic: '3660312345671',
+        coverAreaUnit: 'Sq.ft',
+        coverArea: '0',
+        classification: 'Commercial',
+        buildingType: 'Shop',
+        knownFor: 'Test Shop',
+        constructionType: 'Non-RCC',
+        occupancyStatus: 'Self',
+      },
+      true
+    );
+
+    expect(saboteurRan).toBe(true);
+    expect(occCard.querySelectorAll('table tbody tr').some((tr) => tr.textContent.includes('Repair Test Occupier | Non-RCC'))).toBe(true);
+  }, 10000);
+
+  it('halts with exact Angular validation or business-rule toast errors when Add cannot succeed', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+    };
+
+    // Case A: Mandatory Construction Type omitted -> reports exact .invalid-feedback error
+    await expect(
+      runner.addOccupierEntry(
+        {
+          portionPrefix: 'GF',
+          portionNo: 'GF',
+          name: 'Incomplete Occupier',
+          cnic: '3660312345671',
+          coverAreaUnit: 'Sq.ft',
+          coverArea: '100',
+          classification: 'Commercial',
+          buildingType: 'Shop',
+          knownFor: 'Test',
+          constructionType: '',
+          occupancyStatus: 'Self',
+        },
+        true
+      )
+    ).rejects.toThrow(/Please select construction type\./i);
+
+    // Case B: Owner Add triggers ngx-toastr duplicate CNIC warning -> throws immediately with toast message
+    const doc = (globalThis as any).document;
+    const toastContainer = makeMockNode('div', { id: 'toast-container' });
+    doc.body.appendChild(toastContainer);
+
+    const ownerCard = HiptPropertyRunner.getSectionCard('owner')!;
+    await runner.ensurePanelExpanded('owner');
+    const ownerAddBtn = ownerCard.querySelectorAll('button').find((b) => /\badd\b/i.test(b.textContent))!;
+    ownerAddBtn.listeners['click'] = [
+      () => {
+        toastContainer.appendChild(makeMockNode('div', { class: 'toast toast-warning' }, 'The CNIC must not be the same.'));
+      },
+    ];
+
+    await expect(
+      runner.addOwnerEntry(
+        {
+          name: 'Second Owner',
+          cnic: '3666666666666',
+          ownerType: 'Regular',
+          gender: 'Male',
+          share: '1/1',
+        },
+        true
+      )
+    ).rejects.toThrow(/The CNIC must not be the same\./i);
+  }, 15000);
 
   it('runs autonomous 2-unit batch from propertySearch -> + Add New Property -> verified Save -> next unit', async () => {
     const runner = HiptPropertyRunner.getInstance();

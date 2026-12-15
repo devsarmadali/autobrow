@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.6.1';
+export const EXTENSION_VERSION = '1.6.2';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,20 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.6.2',
+    date: '2026-12-15',
+    title: 'HIPT Per-Occupier Construction Type & Strict Post-Add Validation/Retry',
+    tag: 'Latest',
+    highlights: [
+      'Updated HIPT automation workflow for the live portal change moving Construction Type into Occupier Information (supporting both single values and pipe-separated per-occupier values like RCC | Non-RCC).',
+      'Added strict post-Add verification on Owner and Occupier sections: detects missing rows, extracts Angular .invalid-feedback and ngx-toastr errors, auto-heals 0 -> 1 Cover Area and empty required fields whose target exists, and retries before failing clearly.',
+    ],
+  },
+  {
     version: '1.6.1',
     date: '2026-12-15',
     title: 'HIPT Autonomous Multi-Unit Mode, PropertySearch Loop & 0→1 Area Safeguard',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added full Autonomous Batch Mode in Bulk Excel: automatically clicks "+ Add New Property" from Property Search, fills, cross-checks, clicks Save, waits for confirmed ngx-toastr / resetProperty() / redirect outcomes, marks Done, and continues across all pending units.',
       'Normalized 0 or non-positive Occupier Cover Area and Total Land Area values to "1" at both CSV/Excel parse time and form-fill runtime to satisfy HIPT Angular Validators.min(1).',

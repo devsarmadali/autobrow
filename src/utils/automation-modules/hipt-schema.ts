@@ -98,6 +98,7 @@ export interface HiptOccupierEntry {
   classification?: string;
   buildingType?: string;
   knownFor?: string;
+  constructionType?: string;
   occupancyStatus?: string;
   phone?: string;
 }
@@ -819,6 +820,7 @@ function buildOccupiersFromRow(
   const classes = splitPipeValues(getFieldCell(row, colMap, 'classification'));
   const buildingTypes = splitPipeValues(getFieldCell(row, colMap, 'buildingType'));
   const knownFors = splitPipeValues(getFieldCell(row, colMap, 'knownFor'));
+  const constructionTypes = splitPipeValues(getFieldCell(row, colMap, 'constructionType'));
   const statuses = splitPipeValues(getFieldCell(row, colMap, 'occupancyStatus'));
   const phones = splitPipeValues(getFieldCell(row, colMap, 'occupierPhone'));
 
@@ -844,6 +846,7 @@ function buildOccupiersFromRow(
       classification: pickPart(classes, i, defaults.classification),
       buildingType: pickPart(buildingTypes, i, defaults.buildingType),
       knownFor,
+      constructionType: pickPart(constructionTypes, i, defaults.constructionType || ''),
       occupancyStatus: pickPart(statuses, i, defaults.occupancyStatus),
       phone: pickPart(phones, i, ''),
     });
@@ -868,6 +871,7 @@ function occupierSignature(o: HiptOccupierEntry): string {
     normalizeCnicDigits(o.cnic || ''),
     normalizeCompareText(o.coverArea || ''),
     normalizeCompareText(o.knownFor || ''),
+    normalizeCompareText(o.constructionType || ''),
   ].join('|');
 }
 
@@ -1056,7 +1060,7 @@ export function buildHiptTemplateWorkbook(
   const instructionsRows = [
     ['HIPT Property Units Bulk Import Guide'],
     ['1. Static Defaults Fallback', 'Any cell left blank (such as Division, District, Tehsil, Circle, Highway, DC Tehsil/Town/Circle/Mauza) automatically falls back to your Static Defaults in the HUD.'],
-    ['2. Multiple Owners / Occupiers (Option A: Pipe "|")', 'Separate multiple owners or occupiers in one row using "|" (e.g. Owner Name: "Ali | Bilal", Owner CNIC: "3660311111111 | 3660322222222", Owner Share: "1/2 | 1/2"). Single values like Gender "Male" are applied to all entries.'],
+    ['2. Multiple Owners / Occupiers (Option A: Pipe "|")', 'Separate multiple owners or occupiers in one row using "|" (e.g. Owner Name: "Ali | Bilal", Owner CNIC: "3660311111111 | 3660322222222", Owner Share: "1/2 | 1/2", Construction Type: "RCC | Non-RCC"). Construction Type now applies per Occupier; single values like "RCC" or Gender "Male" apply to all entries.'],
     ['3. Multiple Owners / Occupiers (Option B: Grouped Rows)', 'Alternatively, place each additional owner/occupier on the next row with the same Property No (or blank Serial No & Property No). Enable "Group by Property No" in the Bulk HUD to merge them into one property.'],
     ['4. Killa No Semicolons', 'Do NOT modify semicolons inside HIPT Killa values like "14;16;18;24-25". Use "|" only if selecting multiple Killa dropdown items.'],
     ['5. CNIC Format', 'Both 13-digit numbers (3660312345671) and dashed CNICs (36603-1234567-1) are supported. For Organization mode, set Organization = Yes and enter NTN in Owner CNIC/NTN.'],
