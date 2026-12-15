@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.6.2';
+export const EXTENSION_VERSION = '1.6.3';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,20 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.6.3',
+    date: '2026-12-15',
+    title: 'HIPT Empty-Table Placeholder Guard & DC Rate Square Filter Recovery',
+    tag: 'Latest',
+    highlights: [
+      'Added explicit verification that "No owner added yet." and "No occupier added yet." placeholder rows are cleared before confirming Add or allowing Save.',
+      'Added DC Rate Square No single-square verification (col 1 check) with automatic clear-all and re-select recovery whenever a slow Mauza response leaves unfiltered squares in the rate table.',
+    ],
+  },
+  {
     version: '1.6.2',
     date: '2026-12-15',
     title: 'HIPT Per-Occupier Construction Type & Strict Post-Add Validation/Retry',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Updated HIPT automation workflow for the live portal change moving Construction Type into Occupier Information (supporting both single values and pipe-separated per-occupier values like RCC | Non-RCC).',
       'Added strict post-Add verification on Owner and Occupier sections: detects missing rows, extracts Angular .invalid-feedback and ngx-toastr errors, auto-heals 0 -> 1 Cover Area and empty required fields whose target exists, and retries before failing clearly.',

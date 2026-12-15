@@ -73,6 +73,7 @@ interface MockNode {
 
 function makeMockNode(tagName: string, attrs: Record<string, string> = {}, textContent = ''): MockNode {
   const listeners: Record<string, Array<(ev: any) => void>> = {};
+  let ownText = String(textContent ?? '');
   const node: MockNode = {
     tagName: tagName.toUpperCase(),
     id: attrs.id || '',
@@ -81,7 +82,12 @@ function makeMockNode(tagName: string, attrs: Record<string, string> = {}, textC
     checked: false,
     disabled: false,
     readOnly: false,
-    textContent,
+    get textContent() {
+      return ownText || node.children.map((c) => c.textContent).join(' ');
+    },
+    set textContent(v: string) {
+      ownText = String(v ?? '');
+    },
     className: attrs.class || '',
     isConnected: true,
     attributes: { ...attrs },
@@ -206,6 +212,12 @@ function matchesSelector(el: MockNode, sel: string): boolean {
   if (sel === 'table tbody tr') {
     return el.tagName === 'TR' && el.parent?.tagName === 'TBODY' && Boolean(el.closest('table'));
   }
+  if (sel === 'table tbody td') {
+    return el.tagName === 'TD' && Boolean(el.closest('tbody'));
+  }
+  if (sel === '.ng-value .ng-value-icon') {
+    return el.classList.contains('ng-value-icon') && Boolean(el.parent?.classList.contains('ng-value'));
+  }
   if (sel === 'button[type="submit"]') {
     return el.tagName === 'BUTTON' && el.type === 'submit';
   }
@@ -233,8 +245,14 @@ function createMockNgSelect(
   const searchInput = makeMockNode('input', { type: 'text', role: 'combobox' });
   inputWrap.appendChild(searchInput);
   valueContainer.appendChild(inputWrap);
+  const clearWrapper = makeMockNode('span', { class: 'ng-clear-wrapper', title: 'Clear all' });
+  clearWrapper.addEventListener('click', () => {
+    valueContainer.children = valueContainer.children.filter((c) => !c.classList.contains('ng-value'));
+    ngSelect.dispatchEvent({ type: 'change', target: ngSelect });
+  });
   const arrow = makeMockNode('span', { class: 'ng-arrow-wrapper' });
   container.appendChild(valueContainer);
+  container.appendChild(clearWrapper);
   container.appendChild(arrow);
   ngSelect.appendChild(container);
 
@@ -256,7 +274,13 @@ function createMockNgSelect(
           );
         }
         const valChip = makeMockNode('div', { class: 'ng-value' });
+        const removeIcon = makeMockNode('span', { class: 'ng-value-icon left' }, '×');
+        removeIcon.addEventListener('click', () => {
+          valueContainer.children = valueContainer.children.filter((c) => c !== valChip);
+          ngSelect.dispatchEvent({ type: 'change', target: ngSelect });
+        });
         const valLbl = makeMockNode('span', { class: 'ng-value-label' }, label);
+        valChip.appendChild(removeIcon);
         valChip.appendChild(valLbl);
         valueContainer.appendChild(valChip);
         if (!opts.multiple) {
@@ -683,9 +707,25 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     const dcTbody = makeMockNode('tbody');
     const dcTable = makeMockNode('table');
     dcTable.appendChild(dcTbody);
-    dcKilla.addEventListener('change', () => {
+    const renderDcRow = (sq: string, killa = '14;16;18;24-25') => {
+      const tr = makeMockNode('tr');
+      tr.appendChild(makeMockNode('td', {}, sq));
+      tr.appendChild(makeMockNode('td', {}, killa));
+      return tr;
+    };
+    dcSquare.addEventListener('change', () => {
+      const sqTxt = HiptPropertyRunner.readNgSelectDisplayText(dcSquare);
       dcTbody.children.length = 0;
-      dcTbody.appendChild(makeMockNode('tr', {}, '64 | 14;16;18;24-25'));
+      if (sqTxt) {
+        for (const sq of sqTxt.split('|').map((s) => s.trim()).filter(Boolean)) {
+          dcTbody.appendChild(renderDcRow(sq));
+        }
+      }
+    });
+    dcKilla.addEventListener('change', () => {
+      const sqTxt = HiptPropertyRunner.readNgSelectDisplayText(dcSquare) || '64';
+      dcTbody.children.length = 0;
+      dcTbody.appendChild(renderDcRow(sqTxt, '14;16;18;24-25'));
     });
     dcCard.appendChild(dcHdr);
     [dcTehsil, dcTown, dcCircle, dcMauza, dcSquare, dcKilla, dcKhasra, dcTable].forEach((n) =>
@@ -1393,6 +1433,88 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     expect((runner as any).completedLedger['v-8-1']).toBeUndefined();
     expect((runner as any).autonomousActive).toBe(false);
     expect((runner as any).phase).toBe('error');
+  }, 15000);
+
+  it('fails verification when "No occupier added yet." or "No owner added yet." placeholder remains in table', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+    };
+
+    const records = parseRowsToHiptUnits([
+      ['Serial No', 'Property No', 'Total Land Area', 'Construction Type', 'Owner Name', 'Occupier Name', 'Cover Area', 'Known For', 'Killa No'],
+      ['101', '201', '120', 'RCC', 'Muhammad Ali', 'Usman Traders', '450', 'Ali Store', '14;16;18;24-25'],
+    ]);
+    records[0].unit.dcRateKhasraNo = '';
+
+    // Expand Owner panel (collapsed by default) so its empty "No owner added yet." table is present
+    await runner.ensurePanelExpanded('owner');
+
+    const occCard = HiptPropertyRunner.getSectionCard('occupier')!;
+    const occTbody = occCard.querySelector('tbody')!;
+    const badTr = makeMockNode('tr');
+    badTr.appendChild(makeMockNode('td', {}, 'No occupier added yet.'));
+    occTbody.children.length = 0;
+    occTbody.appendChild(badTr);
+
+    const audit = runner.verifyFilledUnit(records[0].unit, { checkTables: true });
+    expect(audit.passed).toBe(false);
+    expect(audit.mismatches.some((m) => m.field === 'Owner Table Placeholder')).toBe(true);
+    expect(audit.mismatches.some((m) => m.field === 'Occupier Table Placeholder')).toBe(true);
+  });
+
+  it('detects extra foreign squares in DC Rate table, clears Square No, re-selects, and leaves single square row', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 10,
+      dropdownReadyDelayMs: 40,
+      gapMs: 10,
+      waitTimeoutMs: 2000,
+    };
+
+    const dcCard = HiptPropertyRunner.getSectionCard('dcRate')!;
+    const dcSquare = HiptPropertyRunner.findFormControl('dcRateSquareNo', dcCard)!;
+    const dcTbody = dcCard.querySelector('tbody')!;
+
+    let pollutedOnce = false;
+    dcSquare.addEventListener('change', () => {
+      const sqTxt = HiptPropertyRunner.readNgSelectDisplayText(dcSquare);
+      if (!pollutedOnce && sqTxt === '64') {
+        pollutedOnce = true;
+        // Simulate slow Mauza getDcRateValueForProperty overwriting table with all squares (2, 64, 78)
+        setTimeout(() => {
+          dcTbody.children.length = 0;
+          for (const sq of ['2', '64', '78']) {
+            const tr = makeMockNode('tr');
+            tr.appendChild(makeMockNode('td', {}, sq));
+            tr.appendChild(makeMockNode('td', {}, 'Rate'));
+            dcTbody.appendChild(tr);
+          }
+        }, 15);
+      }
+    });
+
+    await (runner as any).fillDcRateSection(
+      {
+        dcRateTehsil: 'Vehari',
+        dcRateTown: 'Vehari',
+        dcRateCircle: '3-R',
+        dcRateMauza: DEFAULT_HIPT_STATIC_CONFIG.dcRateMauza,
+        dcRateSquareNo: '64',
+        dcRateKillaNo: '',
+        dcRateKhasraNo: '',
+      },
+      undefined
+    );
+
+    expect(pollutedOnce).toBe(true);
+    const info = (runner as any).inspectDcRateTableSquares(dcCard, '64');
+    expect(info.ok).toBe(true);
+    expect(info.squares).toEqual(['64']);
+    expect(info.rowCount).toBe(1);
   }, 15000);
 
   it('contains zero innerHTML / outerHTML / insertAdjacentHTML assignments in HIPT modules', () => {

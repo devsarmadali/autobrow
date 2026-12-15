@@ -1855,7 +1855,9 @@ export class HiptPropertyRunner {
       HiptPropertyRunner.realClick(addBtn);
 
       const added = await this.waitForCondition(
-        () => this.countFilledTableRows(card, emptyPhrase) > prevCount,
+        () =>
+          this.countFilledTableRows(card, emptyPhrase) > prevCount &&
+          !this.hasEmptyTablePlaceholder(card, emptyPhrase),
         2500,
         120,
         runId
@@ -2071,6 +2073,104 @@ export class HiptPropertyRunner {
     return rows.filter((tr) => !(tr.textContent || '').toLowerCase().includes(emptyPhrase.toLowerCase())).length;
   }
 
+  private hasEmptyTablePlaceholder(card: HTMLElement, emptyPhrase: string): boolean {
+    const phrase = emptyPhrase.toLowerCase();
+    const nodes = Array.from(card.querySelectorAll('table tbody tr, table tbody td')) as HTMLElement[];
+    return nodes.some(
+      (n) => HiptPropertyRunner.isVisible(n) && (n.textContent || '').toLowerCase().includes(phrase)
+    );
+  }
+
+  private async clearNgSelectSelection(el: HTMLElement): Promise<void> {
+    const clearWrapper = el.querySelector('.ng-clear-wrapper') as HTMLElement | null;
+    if (clearWrapper) {
+      HiptPropertyRunner.realClick(clearWrapper);
+    } else {
+      const icons = Array.from(el.querySelectorAll('.ng-value .ng-value-icon')) as HTMLElement[];
+      for (const icon of icons) {
+        HiptPropertyRunner.realClick(icon);
+        await this.sleep(60);
+      }
+    }
+    await this.sleep(250);
+  }
+
+  private inspectDcRateTableSquares(
+    dcCard: ParentNode,
+    wantedSquareExpr: string
+  ): { rowCount: number; squares: string[]; foreignSquares: string[]; ok: boolean } {
+    const wanted = new Set(splitPipeValues(wantedSquareExpr).map((s) => normalizeCollapsedText(s)).filter(Boolean));
+    const rows = Array.from(dcCard.querySelectorAll('table tbody tr')) as HTMLElement[];
+    const dataRows = rows.filter((tr) => {
+      const txt = normalizeCompareText(tr.textContent || '');
+      return txt !== '' && !/^no\s+.*found/i.test(txt);
+    });
+
+    const squares: string[] = [];
+    const foreignSquares: string[] = [];
+    for (const tr of dataRows) {
+      const firstCell = tr.querySelector('td') as HTMLElement | null;
+      const rawSq = firstCell
+        ? (firstCell.textContent || '').trim()
+        : (tr.textContent || '').split('|')[0].trim();
+      if (rawSq) squares.push(rawSq);
+      if (wanted.size > 0 && !wanted.has(normalizeCollapsedText(rawSq))) {
+        foreignSquares.push(rawSq || 'empty');
+      }
+    }
+
+    return {
+      rowCount: dataRows.length,
+      squares: Array.from(new Set(squares)),
+      foreignSquares: Array.from(new Set(foreignSquares)),
+      ok: dataRows.length > 0 && foreignSquares.length === 0,
+    };
+  }
+
+  private async ensureDcRateSquareFiltered(
+    dcCard: ParentNode,
+    squareEl: HTMLElement,
+    wantedSquareExpr: string,
+    runId?: number
+  ): Promise<void> {
+    if (!String(wantedSquareExpr || '').trim()) return;
+    const maxPasses = 3;
+
+    for (let pass = 0; pass < maxPasses; pass++) {
+      await this.waitForCondition(
+        () => this.inspectDcRateTableSquares(dcCard, wantedSquareExpr).ok,
+        3000,
+        120,
+        runId
+      );
+      // Settle briefly so any delayed Mauza XHR overwrite is caught immediately
+      await this.sleep(Math.max(Math.min(this.config.dropdownReadyDelayMs, 500), 20));
+
+      const info = this.inspectDcRateTableSquares(dcCard, wantedSquareExpr);
+      if (info.ok) {
+        this.addLog(
+          `[DC Rate] Verified ${info.rowCount} rate row(s) strictly for Square ${wantedSquareExpr}.`,
+          'success'
+        );
+        return;
+      }
+
+      if (pass < maxPasses - 1) {
+        this.addLog(
+          `[DC Rate] Detected unfiltered/extra squares (${info.squares.join(', ') || 'none'}); clearing and re-selecting Square "${wantedSquareExpr}"...`,
+          'warn'
+        );
+        await this.clearNgSelectSelection(squareEl);
+        await this.sleep(Math.max(Math.min(this.config.settleMs, 350), 20));
+        await this.selectNgSelect(squareEl, wantedSquareExpr, {
+          label: 'Square No',
+          multiple: true,
+          runId,
+        });
+      }
+    }
+  }
+
   // =========================================================================
   // FILL ORCHESTRATION (SINGLE + BULK)
   // =========================================================================
@@ -2193,11 +2293,15 @@ export class HiptPropertyRunner {
     ];
 
     for (const [ctrlName, val, label] of cascade) {
-      this.checkRunActive(runId);
+      if (runId !== undefined) this.checkRunActive(runId);
       if (!val) continue;
       const el = await this.waitForControl(ctrlName, dcCard, label, runId);
       await this.selectNgSelect(el, val, { label, runId });
       await this.sleep(this.config.gapMs);
+      if (ctrlName === 'dcRatePropertyAreaLocation') {
+        // Let slow Mauza getDcRateValueForProperty response settle before picking Square No
+        await this.sleep(Math.max(Math.min(this.config.dropdownReadyDelayMs, 500), 20));
+      }
     }
 
     // Wait briefly for dynamic Square/Killa/Khasra ng-select-multiple fields after Mauza
@@ -2217,7 +2321,7 @@ export class HiptPropertyRunner {
     ];
 
     for (const [ctrlName, val, label, allowEmptySkip] of dynFields) {
-      this.checkRunActive(runId);
+      if (runId !== undefined) this.checkRunActive(runId);
       if (!val) continue;
       const el = HiptPropertyRunner.findFormControl(ctrlName, dcCard);
       if (!el) continue;
@@ -2227,6 +2331,9 @@ export class HiptPropertyRunner {
         allowEmptySkip,
         runId,
       });
+      if (ctrlName === 'dcRateSquareNo') {
+        await this.ensureDcRateSquareFiltered(dcCard, el, val, runId);
+      }
       await this.sleep(this.config.gapMs);
     }
 
@@ -2809,6 +2916,15 @@ export class HiptPropertyRunner {
     if (unit.owners.length > 0) {
       if (checkOwnerTable && ownerCard) {
         const filledCount = this.countFilledTableRows(ownerCard, 'No owner added yet');
+        const hasPlaceholder = this.hasEmptyTablePlaceholder(ownerCard, 'No owner added yet');
+        items.push({
+          section: 'Owners',
+          field: 'Owner Table Placeholder',
+          expected: 'Absent ("No owner added yet.")',
+          actual: hasPlaceholder ? 'No owner added yet.' : 'Cleared',
+          matched: !hasPlaceholder,
+          kind: 'table',
+        });
         items.push({
           section: 'Owners',
           field: 'Owner Table Rows',
@@ -2849,6 +2965,15 @@ export class HiptPropertyRunner {
     if (unit.occupiers.length > 0) {
       if (checkOccTable && occCard) {
         const filledCount = this.countFilledTableRows(occCard, 'No occupier added yet');
+        const hasPlaceholder = this.hasEmptyTablePlaceholder(occCard, 'No occupier added yet');
+        items.push({
+          section: 'Occupiers',
+          field: 'Occupier Table Placeholder',
+          expected: 'Absent ("No occupier added yet.")',
+          actual: hasPlaceholder ? 'No occupier added yet.' : 'Cleared',
+          matched: !hasPlaceholder,
+          kind: 'table',
+        });
         items.push({
           section: 'Occupiers',
           field: 'Occupier Table Rows',
@@ -2900,6 +3025,19 @@ export class HiptPropertyRunner {
         dcCard
       )
     );
+
+    if (String(unit.dcRateSquareNo || '').trim()) {
+      const sqInfo = this.inspectDcRateTableSquares(dcCard, unit.dcRateSquareNo);
+      items.push({
+        section: 'DC Rate',
+        field: 'DC Rate Table (Square Filter)',
+        controlName: 'dcRateSquareNo',
+        expected: `Square ${unit.dcRateSquareNo} only`,
+        actual: sqInfo.rowCount > 0 ? sqInfo.squares.join(', ') : 'empty',
+        matched: sqInfo.ok,
+        kind: 'table',
+      });
+    }
 
     const mismatches = items.filter((i) => !i.matched);
     return {
@@ -2965,6 +3103,29 @@ export class HiptPropertyRunner {
         await this.fillDcRateSection(unit, runId);
       } else {
         for (const m of dcMismatches) {
+          if (m.field === 'DC Rate Table (Square Filter)' && unit.dcRateSquareNo) {
+            const sqEl = HiptPropertyRunner.findFormControl('dcRateSquareNo', dcCard);
+            if (sqEl) {
+              await this.clearNgSelectSelection(sqEl);
+              await this.selectNgSelect(sqEl, unit.dcRateSquareNo, {
+                label: 'Square No',
+                multiple: true,
+                runId,
+              });
+              await this.ensureDcRateSquareFiltered(dcCard, sqEl, unit.dcRateSquareNo, runId);
+              if (unit.dcRateKillaNo) {
+                const kEl = HiptPropertyRunner.findFormControl('dcRateKillaNo', dcCard);
+                if (kEl) {
+                  await this.selectNgSelect(kEl, unit.dcRateKillaNo, {
+                    label: 'Killa No',
+                    multiple: true,
+                    runId,
+                  });
+                }
+              }
+            }
+            continue;
+          }
           if (!m.controlName) continue;
           const el = HiptPropertyRunner.findFormControl(m.controlName, dcCard);
           if (!el) continue;
