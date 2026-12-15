@@ -691,6 +691,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     (runner as any).config = {
       ...DEFAULT_HIPT_STATIC_CONFIG,
       settleMs: 5,
+      dropdownReadyDelayMs: 5,
       gapMs: 5,
       waitTimeoutMs: 1500,
       autoSaveInBulk: false,
@@ -778,7 +779,12 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
 
   it('toggles Organization mode (#customSwitch1) when owner.isOrganization is true', async () => {
     const runner = HiptPropertyRunner.getInstance();
-    (runner as any).config = { ...DEFAULT_HIPT_STATIC_CONFIG, settleMs: 5, gapMs: 5 };
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+    };
 
     await runner.addOwnerEntry(
       {
@@ -796,6 +802,125 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     expect((HiptPropertyRunner.findFormControl('ownerName', ownerCard) as any).value).toBe('Punjab Agro Corp');
     expect((HiptPropertyRunner.findFormControl('cnic', ownerCard) as any).value).toBe('12345671');
   });
+
+  it('waits dropdownReadyDelayMs and re-queries live option nodes when an Angular dropdown refreshes after opening', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 10,
+      dropdownReadyDelayMs: 60,
+      gapMs: 5,
+    };
+
+    const constEl = HiptPropertyRunner.findFormControl('constructionTypeId') as any;
+    const container = constEl.querySelector('.ng-select-container');
+    // Pre-populate stale options that include 'Non-RCC', then replace DOM nodes 25ms after opening
+    const staleOpt = makeMockNode('div', { class: 'ng-option' }, 'Non-RCC');
+    const panel = constEl.querySelector('.ng-dropdown-panel');
+    panel.children.length = 0;
+    panel.appendChild(staleOpt);
+
+    let staleClicked = false;
+    staleOpt.addEventListener('click', () => {
+      staleClicked = true;
+    });
+
+    container.addEventListener('click', () => {
+      setTimeout(() => {
+        constEl.__setOptions(['RCC', 'Non-RCC']);
+      }, 25);
+    });
+
+    const result = await runner.selectNgSelect(constEl, 'Non-RCC', {
+      label: 'Construction Type',
+      readyDelayMs: 60,
+      settleMs: 10,
+    });
+
+    expect(staleClicked).toBe(false);
+    expect(result.selectedText).toBe('Non-RCC');
+    expect(HiptPropertyRunner.readNgSelectDisplayText(constEl)).toBe('Non-RCC');
+  });
+
+  it('detects a late dropdown regression in post-fill mathematical cross-check and auto-repairs it before completion', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      autoSaveInBulk: false,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+    };
+
+    const constEl = HiptPropertyRunner.findFormControl('constructionTypeId')!;
+    const dcKilla = HiptPropertyRunner.findFormControl('dcRateKillaNo')!;
+    let corruptedOnce = false;
+    dcKilla.addEventListener('change', () => {
+      if (corruptedOnce) return;
+      corruptedOnce = true;
+      // Simulate another control's refresh wiping constructionTypeId back to empty
+      const vc = constEl.querySelector('.ng-value-container')!;
+      vc.children = vc.children.filter((c: any) => !c.classList.contains('ng-value'));
+    });
+
+    const records = parseRowsToHiptUnits(
+      [
+        ['Serial No', 'Property No', 'Total Land Area', 'Construction Type', 'Owner Name', 'Occupier Name', 'Cover Area', 'Known For', 'Killa No'],
+        ['101', '201', '120', 'RCC', 'Muhammad Ali', 'Usman Traders', '450', 'Ali Store', '14;16;18;24-25'],
+      ],
+      (runner as any).config
+    );
+    records[0].unit.dcRateKhasraNo = '';
+
+    await runner.fillBulkUnit(records[0]);
+
+    expect(corruptedOnce).toBe(true);
+    expect(records[0].status).toBe('filled');
+    expect(HiptPropertyRunner.readNgSelectDisplayText(constEl)).toBe('RCC');
+    expect(runner.verifyFilledUnit(records[0].unit).passed).toBe(true);
+  }, 15000);
+
+  it('hard-blocks Auto-Save and marks error when a field stays mismatched after repair', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      autoSaveInBulk: true,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+    };
+
+    const constEl = HiptPropertyRunner.findFormControl('constructionTypeId')!;
+    // Simulate a stuck dropdown that clears every time 'RCC' is picked
+    constEl.addEventListener('change', () => {
+      if (HiptPropertyRunner.readNgSelectDisplayText(constEl) === 'RCC') {
+        const vc = constEl.querySelector('.ng-value-container')!;
+        vc.children = vc.children.filter((c: any) => !c.classList.contains('ng-value'));
+      }
+    });
+
+    const records = parseRowsToHiptUnits(
+      [
+        ['Serial No', 'Property No', 'Total Land Area', 'Construction Type', 'Owner Name', 'Occupier Name', 'Cover Area', 'Known For', 'Killa No'],
+        ['101', '201', '120', 'RCC', 'Muhammad Ali', 'Usman Traders', '450', 'Ali Store', '14;16;18;24-25'],
+      ],
+      (runner as any).config
+    );
+    records[0].unit.dcRateKhasraNo = '';
+
+    await runner.fillBulkUnit(records[0]);
+
+    expect(globalSaveClicked).toBe(false);
+    expect(records[0].status).toBe('error');
+    expect(records[0].error).toContain('Construction Type');
+    expect(records[0].error).toContain('expected "RCC"');
+  }, 15000);
 
   it('persists completed PINs permanently across restarts and blocks accidental double-feed', async () => {
     const origLocalStorage = (globalThis as any).localStorage;
@@ -885,11 +1010,11 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
 
   it('contains zero innerHTML / outerHTML / insertAdjacentHTML assignments in HIPT modules', () => {
     const runnerSrc = fs.readFileSync(
-      path.resolve('d:/Projects/autobrow/src/utils/automation-modules/hipt-property-runner.ts'),
+      path.resolve(process.cwd(), 'src/utils/automation-modules/hipt-property-runner.ts'),
       'utf8'
     );
     const schemaSrc = fs.readFileSync(
-      path.resolve('d:/Projects/autobrow/src/utils/automation-modules/hipt-schema.ts'),
+      path.resolve(process.cwd(), 'src/utils/automation-modules/hipt-schema.ts'),
       'utf8'
     );
     for (const src of [runnerSrc, schemaSrc]) {

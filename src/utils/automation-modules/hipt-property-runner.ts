@@ -17,10 +17,13 @@ import {
   formatCnicDashed,
   HIPT_DROPDOWN_CATALOG,
   HiptBulkUnitRecord,
+  HiptFieldAuditItem,
   HiptOccupierEntry,
   HiptOwnerEntry,
+  HiptPropertyUnit,
   HiptScannedCatalog,
   HiptStaticDefaults,
+  HiptUnitAuditReport,
   normalizeCnicDigits,
   normalizeCollapsedText,
   normalizeCompareText,
@@ -399,6 +402,7 @@ export class HiptPropertyRunner {
   private routeTimer: ReturnType<typeof setInterval> | null = null;
   private lastCheckedUrl = '';
   private saveListenerAttachedTo: WeakSet<HTMLElement> = new WeakSet();
+  private skippedControls: Set<string> = new Set();
 
   private logLines: Array<{ text: string; level: 'info' | 'success' | 'warn' | 'error' }> = [];
   private statusText = 'Ready.';
@@ -1110,6 +1114,7 @@ export class HiptPropertyRunner {
     options?: {
       timeoutMs?: number;
       settleMs?: number;
+      readyDelayMs?: number;
       multiple?: boolean;
       allowEmptySkip?: boolean;
       label?: string;
@@ -1123,9 +1128,14 @@ export class HiptPropertyRunner {
 
     const timeoutMs = options?.timeoutMs ?? this.config.waitTimeoutMs;
     const settleMs = options?.settleMs ?? this.config.settleMs;
+    const readyDelayMs =
+      options?.readyDelayMs ??
+      this.config.dropdownReadyDelayMs ??
+      DEFAULT_HIPT_STATIC_CONFIG.dropdownReadyDelayMs;
     const isMultiple = Boolean(options?.multiple || el.classList.contains('ng-select-multiple'));
     const targets = isMultiple ? splitPipeValues(trimmed) : [trimmed];
-    const label = options?.label || el.getAttribute('formcontrolname') || 'dropdown';
+    const ctrlName = (el.getAttribute('formcontrolname') || el.getAttribute('formControlName') || '').toLowerCase();
+    const label = options?.label || ctrlName || 'dropdown';
 
     // Wait for control to be enabled and not loading
     const ready = await this.waitForCondition(
@@ -1140,89 +1150,185 @@ export class HiptPropertyRunner {
       throw new Error(`${label} stayed disabled or loading for ${Math.round(timeoutMs / 1000)}s.`);
     }
 
+    // Safeguard 1A: Wait once dropdown control becomes active/loaded so Angular finishes binding options
+    if (readyDelayMs > 0) {
+      await this.sleep(readyDelayMs);
+      const stillReady = await this.waitForCondition(
+        () =>
+          !el.classList.contains('ng-select-disabled') &&
+          !el.querySelector('.ng-spinner-loader'),
+        timeoutMs,
+        120,
+        options?.runId
+      );
+      if (!stillReady) {
+        throw new Error(`${label} stayed disabled or loading while settling.`);
+      }
+    }
+
     const selectedTexts: string[] = [];
     let anyPartial = false;
 
     for (const target of targets) {
-      const currentSelected = HiptPropertyRunner.readNgSelectDisplayText(el);
-      if (
-        !isMultiple &&
-        normalizeCollapsedText(currentSelected) === normalizeCollapsedText(target)
-      ) {
-        selectedTexts.push(currentSelected);
-        continue;
-      }
-      if (
-        isMultiple &&
-        splitPipeValues(currentSelected).some(
-          (s) => normalizeCollapsedText(s) === normalizeCollapsedText(target)
-        )
-      ) {
-        selectedTexts.push(target);
-        continue;
-      }
+      let pickedText = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const currentSelected = HiptPropertyRunner.readNgSelectDisplayText(el);
+        if (
+          !isMultiple &&
+          normalizeCollapsedText(currentSelected) === normalizeCollapsedText(target)
+        ) {
+          pickedText = currentSelected;
+          break;
+        }
+        if (
+          isMultiple &&
+          splitPipeValues(currentSelected).some(
+            (s) => normalizeCollapsedText(s) === normalizeCollapsedText(target)
+          )
+        ) {
+          pickedText = target;
+          break;
+        }
 
-      if (!el.classList.contains('ng-select-opened')) {
+        if (!el.classList.contains('ng-select-opened')) {
+          const opener =
+            (el.querySelector('.ng-select-container') as HTMLElement | null) ||
+            (el.querySelector('.ng-arrow-wrapper') as HTMLElement | null) ||
+            el;
+          HiptPropertyRunner.realClick(opener);
+          await this.sleep(Math.max(140, Math.min(readyDelayMs || 140, 450)));
+        }
+
+        let matched = await this.waitForCondition(
+          () => {
+            const opts = HiptPropertyRunner.getNgSelectOptions(el);
+            return HiptPropertyRunner.matchNgOption(opts, target);
+          },
+          Math.min(timeoutMs, 8000),
+          120,
+          options?.runId
+        );
+
+        // If not found yet and searchable input exists, try typing into .ng-input input
+        if (!matched) {
+          const searchBox = el.querySelector('.ng-input input') as HTMLInputElement | null;
+          if (searchBox && !searchBox.readOnly && !searchBox.disabled) {
+            this.writeNativeInputValue(searchBox, target.slice(0, 18), false);
+            matched = await this.waitForCondition(
+              () => {
+                const opts = HiptPropertyRunner.getNgSelectOptions(el);
+                return HiptPropertyRunner.matchNgOption(opts, target);
+              },
+              3500,
+              120,
+              options?.runId
+            );
+            if (!matched) {
+              this.writeNativeInputValue(searchBox, '', false);
+            }
+          }
+        }
+
+        // Safeguard 1B: Wait readyDelayMs after list becomes visible, then re-query live option nodes before clicking
+        if (matched && readyDelayMs > 0) {
+          await this.sleep(readyDelayMs);
+          const refreshedOpts = HiptPropertyRunner.getNgSelectOptions(el);
+          const freshMatched = HiptPropertyRunner.matchNgOption(refreshedOpts, target);
+          if (freshMatched) {
+            matched = freshMatched;
+          } else if (!matched.el.isConnected) {
+            matched = await this.waitForCondition(
+              () => HiptPropertyRunner.matchNgOption(HiptPropertyRunner.getNgSelectOptions(el), target),
+              Math.min(timeoutMs, 3000),
+              120,
+              options?.runId
+            );
+          }
+        }
+
+        if (!matched) {
+          const available = HiptPropertyRunner.getNgSelectOptions(el)
+            .map((o) => (o.textContent || '').trim())
+            .filter((t) => t && !PLACEHOLDER_REGEX.test(t));
+          HiptPropertyRunner.closeNgSelect(el);
+
+          if (options?.allowEmptySkip && available.length === 0) {
+            if (ctrlName) this.skippedControls.add(ctrlName);
+            return { selectedText: '', partial: false, skipped: true };
+          }
+          const preview = available.slice(0, 10).join(' | ') || 'none';
+          throw new Error(`Option "${target}" not found in ${label}. Available: ${preview}`);
+        }
+
+        if (matched.partial) anyPartial = true;
+        matched.el.scrollIntoView?.({ block: 'nearest' });
+        HiptPropertyRunner.realClick(matched.el);
+        await this.sleep(Math.min(Math.max(settleMs, 10), 260));
+
+        // Safeguard 1C: Verify selection immediately took hold in the dropdown
+        const readBack = HiptPropertyRunner.readNgSelectDisplayText(el);
+        const expectedNorm = normalizeCollapsedText(matched.text);
+        const targetNorm = normalizeCollapsedText(target);
+        const verified = isMultiple
+          ? splitPipeValues(readBack).some((s) => {
+              const sn = normalizeCollapsedText(s);
+              return sn === expectedNorm || sn === targetNorm;
+            })
+          : (() => {
+              const rn = normalizeCollapsedText(readBack);
+              return rn === expectedNorm || rn === targetNorm;
+            })();
+
+        if (verified) {
+          pickedText = matched.text;
+          break;
+        }
+
+        if (attempt === 0) {
+          this.addLog(
+            `${label}: dropdown read-back "${readBack || 'empty'}" != "${matched.text}"; retrying selection...`,
+            'warn'
+          );
+          HiptPropertyRunner.closeNgSelect(el);
+          await this.sleep(Math.max(readyDelayMs, 200));
+        } else {
+          pickedText = matched.text;
+        }
+      }
+      selectedTexts.push(pickedText);
+    }
+
+    HiptPropertyRunner.closeNgSelect(el);
+    await this.sleep(settleMs);
+
+    // Final single-select post-close confirmation in case blur triggered an Angular list reset
+    if (!isMultiple && selectedTexts.length === 1) {
+      const afterClose = HiptPropertyRunner.readNgSelectDisplayText(el);
+      const targetNorm = normalizeCollapsedText(targets[0]);
+      const pickedNorm = normalizeCollapsedText(selectedTexts[0]);
+      const afterNorm = normalizeCollapsedText(afterClose);
+      if (afterNorm !== pickedNorm && afterNorm !== targetNorm) {
+        this.addLog(
+          `${label}: value drifted after close ("${afterClose || 'empty'}"); re-selecting "${targets[0]}".`,
+          'warn'
+        );
         const opener =
           (el.querySelector('.ng-select-container') as HTMLElement | null) ||
           (el.querySelector('.ng-arrow-wrapper') as HTMLElement | null) ||
           el;
         HiptPropertyRunner.realClick(opener);
-        await this.sleep(160);
-      }
-
-      let matched = await this.waitForCondition(
-        () => {
-          const opts = HiptPropertyRunner.getNgSelectOptions(el);
-          return HiptPropertyRunner.matchNgOption(opts, target);
-        },
-        Math.min(timeoutMs, 8000),
-        120,
-        options?.runId
-      );
-
-      // If not found yet and searchable input exists, try typing into .ng-input input
-      if (!matched) {
-        const searchBox = el.querySelector('.ng-input input') as HTMLInputElement | null;
-        if (searchBox && !searchBox.readOnly && !searchBox.disabled) {
-          this.writeNativeInputValue(searchBox, target.slice(0, 18), false);
-          matched = await this.waitForCondition(
-            () => {
-              const opts = HiptPropertyRunner.getNgSelectOptions(el);
-              return HiptPropertyRunner.matchNgOption(opts, target);
-            },
-            3500,
-            120,
-            options?.runId
-          );
-          if (!matched) {
-            this.writeNativeInputValue(searchBox, '', false);
-          }
+        await this.sleep(Math.max(readyDelayMs, 150));
+        const opt = HiptPropertyRunner.matchNgOption(HiptPropertyRunner.getNgSelectOptions(el), targets[0]);
+        if (opt) {
+          HiptPropertyRunner.realClick(opt.el);
+          await this.sleep(Math.min(Math.max(settleMs, 10), 260));
+          selectedTexts[0] = opt.text;
         }
-      }
-
-      if (!matched) {
-        const available = HiptPropertyRunner.getNgSelectOptions(el)
-          .map((o) => (o.textContent || '').trim())
-          .filter((t) => t && !PLACEHOLDER_REGEX.test(t));
         HiptPropertyRunner.closeNgSelect(el);
-
-        if (options?.allowEmptySkip && available.length === 0) {
-          return { selectedText: '', partial: false, skipped: true };
-        }
-        const preview = available.slice(0, 10).join(' | ') || 'none';
-        throw new Error(`Option "${target}" not found in ${label}. Available: ${preview}`);
+        await this.sleep(settleMs);
       }
-
-      if (matched.partial) anyPartial = true;
-      matched.el.scrollIntoView?.({ block: 'nearest' });
-      HiptPropertyRunner.realClick(matched.el);
-      selectedTexts.push(matched.text);
-      await this.sleep(Math.min(settleMs, 260));
     }
 
-    HiptPropertyRunner.closeNgSelect(el);
-    await this.sleep(settleMs);
     return { selectedText: selectedTexts.join(' | '), partial: anyPartial };
   }
 
@@ -1437,6 +1543,15 @@ export class HiptPropertyRunner {
       }
     }
 
+    // Verify Owner card fields before clicking Add (repair once if needed)
+    const ownerMismatches = await this.verifyAndRepairOwnerCard(owner, card, runId);
+    if (ownerMismatches.length > 0 && clickAdd) {
+      const msg = ownerMismatches
+        .map((m) => `${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`)
+        .join('; ');
+      throw new Error(`Owner verification failed before Add: ${msg}`);
+    }
+
     if (clickAdd) {
       const addBtn = this.findSectionAddButton(card);
       if (!addBtn) {
@@ -1556,6 +1671,15 @@ export class HiptPropertyRunner {
       if (phoneEl) {
         await this.setInputValue(phoneEl, occupier.phone, { label: 'Occupier Phone', runId });
       }
+    }
+
+    // Verify Occupier card fields before clicking Add (repair once if needed)
+    const occMismatches = await this.verifyAndRepairOccupierCard(occupier, card, runId);
+    if (occMismatches.length > 0 && clickAdd) {
+      const msg = occMismatches
+        .map((m) => `${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`)
+        .join('; ');
+      throw new Error(`Occupier verification failed before Add: ${msg}`);
     }
 
     if (clickAdd) {
@@ -1757,6 +1881,7 @@ export class HiptPropertyRunner {
 
   public async fillStaticOnly(runId?: number): Promise<void> {
     const id = runId ?? this.beginRun();
+    this.skippedControls.clear();
     try {
       this.setStatus('Filling static Location, Property & DC Rate defaults...', 'neutral');
       await this.fillLocationAndPropertySection(
@@ -1800,9 +1925,75 @@ export class HiptPropertyRunner {
       }
 
       const dcRows = await this.fillDcRateSection(this.config, id);
+
+      const staticUnit: HiptPropertyUnit = {
+        division: this.config.division,
+        district: this.config.district,
+        tehsil: this.config.tehsil,
+        circle: this.config.circle,
+        serialNo: '',
+        highway: this.config.highway,
+        propertyNo: '',
+        propertyType: this.config.propertyType,
+        totalLandAreaUnit: this.config.totalLandAreaUnit,
+        totalLandArea: '',
+        propertyAddress: '',
+        constructionType: this.config.constructionType,
+        owners: this.config.singleIncludeOwnerOccupier
+          ? [
+              {
+                isOrganization: this.config.ownerIsOrg,
+                name: '',
+                ownerType: this.config.ownerType,
+                gender: this.config.ownerGender,
+              },
+            ]
+          : [],
+        occupiers: this.config.singleIncludeOwnerOccupier
+          ? [
+              {
+                portionPrefix: this.config.portionPrefix,
+                portionNo: this.config.portionNo,
+                name: '',
+                coverAreaUnit: this.config.coverAreaUnit,
+                classification: this.config.classification,
+                buildingType: this.config.buildingType,
+                occupancyStatus: this.config.occupancyStatus,
+              },
+            ]
+          : [],
+        dcRateTehsil: this.config.dcRateTehsil,
+        dcRateTown: this.config.dcRateTown,
+        dcRateCircle: this.config.dcRateCircle,
+        dcRateMauza: this.config.dcRateMauza,
+        dcRateSquareNo: this.config.dcRateSquareNo,
+        dcRateKillaNo: this.config.dcRateKillaNo,
+        dcRateKhasraNo: this.config.dcRateKhasraNo,
+      };
+
+      await this.sleep(Math.max(Math.min(this.config.settleMs, 500), 10));
+      let audit = this.verifyFilledUnit(staticUnit, { checkTables: false });
+      if (!audit.passed) {
+        this.addLog(
+          `[Verify] Found ${audit.mismatches.length} mismatch(es) after static fill; repairing...`,
+          'warn'
+        );
+        await this.repairMismatchedFields(staticUnit, audit.mismatches, id);
+        await this.sleep(Math.max(Math.min(this.config.settleMs, 500), 10));
+        audit = this.verifyFilledUnit(staticUnit, { checkTables: false });
+      }
+      if (!audit.passed) {
+        const summary = audit.mismatches
+          .map((m) => `${m.section} -> ${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`)
+          .join('; ');
+        this.endRun('error', `Verification failed (${audit.mismatches.length} mismatch(es)): ${summary}`, 'error');
+        return;
+      }
+
+      this.addLog(`[Verify PASS] ${audit.passedCount}/${audit.totalChecked} static fields verified.`, 'success');
       this.endRun(
         'done',
-        `Static defaults filled (${dcRows} DC rate row${dcRows === 1 ? '' : 's'}). Enter property-specific fields and press Save.`,
+        `Static defaults filled & verified (${audit.passedCount}/${audit.totalChecked} checks, ${dcRows} DC row${dcRows === 1 ? '' : 's'}). Enter property-specific fields and press Save.`,
         'ok'
       );
     } catch (err: any) {
@@ -1812,6 +2003,7 @@ export class HiptPropertyRunner {
 
   public async fillBulkUnit(record: HiptBulkUnitRecord, runId?: number): Promise<void> {
     const id = runId ?? this.beginRun();
+    this.skippedControls.clear();
     try {
       const u = record.unit;
       const unitLabel = record.unitKey || `Row #${record.rowNumbers.join(',')}`;
@@ -1848,7 +2040,51 @@ export class HiptPropertyRunner {
       }
 
       const dcRows = await this.fillDcRateSection(u, id);
-      record.notes = `${u.owners.length} owner(s), ${u.occupiers.length} occupier(s), ${dcRows} DC row(s)`;
+
+      // Safeguard 2: Full mathematical post-fill cross-check before Save
+      this.setStatus(`Cross-checking ${unitLabel} against row data...`, 'neutral');
+      await this.sleep(Math.max(Math.min(this.config.settleMs, 600), 10));
+
+      let audit = this.verifyFilledUnit(u);
+      if (!audit.passed) {
+        const initialList = audit.mismatches
+          .map((m) => `${m.field} ("${m.actual || 'empty'}" != "${m.expected}")`)
+          .join(', ');
+        this.addLog(`[Verify] ${unitLabel} had ${audit.mismatches.length} mismatch(es): ${initialList}. Repairing...`, 'warn');
+        await this.repairMismatchedFields(u, audit.mismatches, id);
+        await this.sleep(Math.max(Math.min(this.config.settleMs, 600), 10));
+        audit = this.verifyFilledUnit(u);
+      }
+
+      if (!audit.passed) {
+        const mismatchSummary = audit.mismatches
+          .map((m) => `${m.section} -> ${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`)
+          .join('; ');
+        for (const m of audit.mismatches) {
+          this.addLog(
+            `[Verify FAIL] ${m.section} -> ${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`,
+            'error'
+          );
+        }
+        record.status = 'error';
+        record.error = mismatchSummary;
+        record.updatedAt = Date.now();
+        this.saveBulkState();
+        this.renderBulkQueue();
+        this.setOpen(true);
+        this.endRun(
+          'error',
+          `${unitLabel} verification failed (${audit.mismatches.length} mismatch${audit.mismatches.length === 1 ? '' : 'es'}) — Save blocked: ${mismatchSummary}`,
+          'error'
+        );
+        return;
+      }
+
+      this.addLog(
+        `[Verify PASS] ${unitLabel}: ${audit.passedCount}/${audit.totalChecked} fields mathematically matched.`,
+        'success'
+      );
+      record.notes = `${u.owners.length}O, ${u.occupiers.length}Occ, ${dcRows} DC, Verified ${audit.passedCount}/${audit.totalChecked}`;
       record.error = '';
       record.updatedAt = Date.now();
 
@@ -1860,7 +2096,7 @@ export class HiptPropertyRunner {
           this.renderBulkQueue();
           this.endRun(
             'done',
-            `Row #${record.rowNumbers.join(',')} filled, but ${invalidCount} required field(s) look incomplete. Review before saving.`,
+            `${unitLabel} verified (${audit.passedCount}/${audit.totalChecked}), but ${invalidCount} required field(s) look incomplete. Review before saving.`,
             'warn'
           );
           return;
@@ -1868,11 +2104,15 @@ export class HiptPropertyRunner {
         const saveBtn = this.findGlobalSaveButton();
         if (saveBtn) {
           HiptPropertyRunner.realClick(saveBtn);
-          this.markRecordDone(record, 'Auto-Save clicked');
+          this.markRecordDone(record, 'Verified & Auto-Save clicked');
           this.advanceToNextPending();
           this.saveBulkState();
           this.renderBulkQueue();
-          this.endRun('done', `${record.unitKey || `Row #${record.rowNumbers.join(',')}`} filled and Save clicked.`, 'ok');
+          this.endRun(
+            'done',
+            `${unitLabel} verified (${audit.passedCount}/${audit.totalChecked}) and Save clicked.`,
+            'ok'
+          );
           return;
         }
       }
@@ -1882,7 +2122,7 @@ export class HiptPropertyRunner {
       this.renderBulkQueue();
       this.endRun(
         'done',
-        `${record.unitKey || `Row #${record.rowNumbers.join(',')}`} filled (${record.notes}). Review & click Save!`,
+        `${unitLabel} filled & verified (${audit.passedCount}/${audit.totalChecked} matched). Safe to Save!`,
         'ok'
       );
     } catch (err: any) {
@@ -1892,6 +2132,399 @@ export class HiptPropertyRunner {
       this.saveBulkState();
       this.renderBulkQueue();
       this.handleRunError(id, err);
+    }
+  }
+
+  // =========================================================================
+  // MATHEMATICAL FIELD VERIFICATION & AUTO-REPAIR
+  // =========================================================================
+
+  public static valuesMatchMathematically(
+    expected: string,
+    actual: string,
+    kind: HiptFieldAuditItem['kind']
+  ): boolean {
+    const expStr = String(expected ?? '').trim();
+    const actStr = String(actual ?? '').trim();
+    if (!expStr) return true;
+    if (!actStr) return false;
+
+    if (kind === 'number') {
+      const n1 = Number(expStr.replace(/,/g, ''));
+      const n2 = Number(actStr.replace(/,/g, ''));
+      if (Number.isFinite(n1) && Number.isFinite(n2)) {
+        return Math.abs(n1 - n2) < 1e-6;
+      }
+      return normalizeCompareText(expStr) === normalizeCompareText(actStr);
+    }
+
+    if (kind === 'cnic') {
+      const d1 = normalizeCnicDigits(expStr);
+      const d2 = normalizeCnicDigits(actStr);
+      if (d1) return d1 === d2;
+      return normalizeCompareText(expStr) === normalizeCompareText(actStr);
+    }
+
+    if (kind === 'dropdown') {
+      if (expStr.includes('|')) {
+        const expParts = splitPipeValues(expStr).filter(Boolean);
+        const actParts = splitPipeValues(actStr).map((p) => normalizeCollapsedText(p));
+        return expParts.every((p) => actParts.includes(normalizeCollapsedText(p)));
+      }
+      return normalizeCollapsedText(expStr) === normalizeCollapsedText(actStr);
+    }
+
+    return normalizeCompareText(expStr) === normalizeCompareText(actStr);
+  }
+
+  private readControlValue(
+    controlName: string,
+    kind: HiptFieldAuditItem['kind'],
+    scope: ParentNode = document
+  ): string {
+    const el = HiptPropertyRunner.findFormControl(controlName, scope);
+    if (!el) return '';
+    if (kind === 'dropdown') {
+      return HiptPropertyRunner.readNgSelectDisplayText(el);
+    }
+    return String((el as HTMLInputElement | HTMLTextAreaElement).value ?? '').trim();
+  }
+
+  private collectCardChecks(
+    section: HiptFieldAuditItem['section'],
+    specs: Array<{ controlName: string; field: string; expected: string; kind: HiptFieldAuditItem['kind'] }>,
+    scope: ParentNode
+  ): HiptFieldAuditItem[] {
+    const out: HiptFieldAuditItem[] = [];
+    for (const s of specs) {
+      if (!String(s.expected || '').trim()) continue;
+      if (this.skippedControls.has(s.controlName.toLowerCase())) continue;
+      const actual = this.readControlValue(s.controlName, s.kind, scope);
+      out.push({
+        section,
+        field: s.field,
+        controlName: s.controlName,
+        expected: String(s.expected).trim(),
+        actual,
+        matched: HiptPropertyRunner.valuesMatchMathematically(s.expected, actual, s.kind),
+        kind: s.kind,
+      });
+    }
+    return out;
+  }
+
+  private buildOwnerCardSpecs(owner: HiptOwnerEntry): Array<{
+    controlName: string;
+    field: string;
+    expected: string;
+    kind: HiptFieldAuditItem['kind'];
+  }> {
+    const isOrg = Boolean(owner.isOrganization);
+    const [h1, h2] = !isOrg && owner.share ? parseShareFraction(owner.share) : ['', ''];
+    return [
+      { controlName: 'ownerName', field: isOrg ? 'Organization Name' : 'Owner Name', expected: owner.name || '', kind: 'input' },
+      { controlName: 'fatherHusbandName', field: 'Owner Father/Husband', expected: !isOrg ? owner.fatherHusbandName || '' : '', kind: 'input' },
+      { controlName: 'cnic', field: isOrg ? 'NTN Number' : 'Owner CNIC', expected: owner.cnic || '', kind: isOrg ? 'input' : 'cnic' },
+      { controlName: 'ownerTypeId', field: 'Owner Type', expected: owner.ownerType || '', kind: 'dropdown' },
+      { controlName: 'email', field: 'Owner Email', expected: owner.email || '', kind: 'input' },
+      { controlName: 'cellNo', field: 'Owner Phone', expected: owner.phone || '', kind: 'input' },
+      { controlName: 'gender', field: 'Gender', expected: !isOrg ? owner.gender || '' : '', kind: 'dropdown' },
+      { controlName: 'holding1', field: 'Share Numerator', expected: h1, kind: 'number' },
+      { controlName: 'holding2', field: 'Share Denominator', expected: h2, kind: 'number' },
+    ];
+  }
+
+  private buildOccupierCardSpecs(occ: HiptOccupierEntry): Array<{
+    controlName: string;
+    field: string;
+    expected: string;
+    kind: HiptFieldAuditItem['kind'];
+  }> {
+    return [
+      { controlName: 'portionPrefix', field: 'Portion Prefix', expected: occ.portionPrefix || '', kind: 'dropdown' },
+      { controlName: 'portionId', field: 'Portion No', expected: occ.portionNo || '', kind: 'dropdown' },
+      { controlName: 'occupierName', field: 'Occupier Name', expected: occ.name || '', kind: 'input' },
+      { controlName: 'fatherHusbandName', field: 'Occupier Father/Husband', expected: occ.fatherHusbandName || '', kind: 'input' },
+      { controlName: 'cnic', field: 'Occupier CNIC', expected: occ.cnic || '', kind: 'cnic' },
+      { controlName: 'coverAreaUnit', field: 'Cover Area Unit', expected: occ.coverAreaUnit || '', kind: 'dropdown' },
+      { controlName: 'coveredAreaInSqFt', field: 'Cover Area', expected: occ.coverArea || '', kind: 'number' },
+      { controlName: 'classificationOfPropertyId', field: 'Classification Of Property', expected: occ.classification || '', kind: 'dropdown' },
+      { controlName: 'buildingTypeId', field: 'Type Of Building', expected: occ.buildingType || '', kind: 'dropdown' },
+      { controlName: 'knownFor', field: 'Known For', expected: occ.knownFor || '', kind: 'input' },
+      { controlName: 'selfRented', field: 'Occupancy Status', expected: occ.occupancyStatus || '', kind: 'dropdown' },
+      { controlName: 'cellNo', field: 'Occupier Phone', expected: occ.phone || '', kind: 'input' },
+    ];
+  }
+
+  private async verifyAndRepairOwnerCard(
+    owner: HiptOwnerEntry,
+    card: HTMLElement,
+    runId?: number
+  ): Promise<HiptFieldAuditItem[]> {
+    const specs = this.buildOwnerCardSpecs(owner);
+    let items = this.collectCardChecks('Owners', specs, card);
+    let mismatches = items.filter((i) => !i.matched);
+    if (mismatches.length === 0) return [];
+
+    for (const m of mismatches) {
+      if (!m.controlName) continue;
+      const el = HiptPropertyRunner.findFormControl(m.controlName, card);
+      if (!el) continue;
+      if (m.kind === 'dropdown') {
+        await this.selectNgSelect(el, m.expected, { label: m.field, runId });
+      } else {
+        await this.setInputValue(el as HTMLInputElement, m.expected, {
+          isCnic: m.kind === 'cnic',
+          label: m.field,
+          runId,
+        });
+      }
+    }
+    items = this.collectCardChecks('Owners', specs, card);
+    return items.filter((i) => !i.matched);
+  }
+
+  private async verifyAndRepairOccupierCard(
+    occ: HiptOccupierEntry,
+    card: HTMLElement,
+    runId?: number
+  ): Promise<HiptFieldAuditItem[]> {
+    const specs = this.buildOccupierCardSpecs(occ);
+    let items = this.collectCardChecks('Occupiers', specs, card);
+    let mismatches = items.filter((i) => !i.matched);
+    if (mismatches.length === 0) return [];
+
+    for (const m of mismatches) {
+      if (!m.controlName) continue;
+      const el = HiptPropertyRunner.findFormControl(m.controlName, card);
+      if (!el) continue;
+      if (m.kind === 'dropdown') {
+        await this.selectNgSelect(el, m.expected, { label: m.field, runId });
+      } else {
+        await this.setInputValue(el as HTMLInputElement, m.expected, {
+          isCnic: m.kind === 'cnic',
+          label: m.field,
+          runId,
+        });
+      }
+    }
+    items = this.collectCardChecks('Occupiers', specs, card);
+    return items.filter((i) => !i.matched);
+  }
+
+  public verifyFilledUnit(
+    unit: HiptPropertyUnit,
+    options?: { checkTables?: boolean }
+  ): HiptUnitAuditReport {
+    if (typeof document === 'undefined') {
+      return { passed: true, totalChecked: 0, passedCount: 0, mismatches: [], items: [] };
+    }
+
+    const items: HiptFieldAuditItem[] = [];
+
+    items.push(
+      ...this.collectCardChecks(
+        'Location',
+        [
+          { controlName: 'divisionId', field: 'Division', expected: unit.division, kind: 'dropdown' },
+          { controlName: 'districtId', field: 'District', expected: unit.district, kind: 'dropdown' },
+          { controlName: 'tehsilId', field: 'Tehsil', expected: unit.tehsil, kind: 'dropdown' },
+          { controlName: 'circleId', field: 'Circle', expected: unit.circle, kind: 'dropdown' },
+          { controlName: 'serialNo', field: 'Serial No', expected: unit.serialNo, kind: 'number' },
+          { controlName: 'highwayId', field: 'Highway / Landmark', expected: unit.highway, kind: 'dropdown' },
+        ],
+        document
+      )
+    );
+
+    items.push(
+      ...this.collectCardChecks(
+        'Property',
+        [
+          { controlName: 'propertyNo', field: 'Property Number', expected: unit.propertyNo, kind: 'number' },
+          { controlName: 'propertyTypeId', field: 'Property Type', expected: unit.propertyType, kind: 'dropdown' },
+          { controlName: 'totalLandAreaUnit', field: 'Land Area Unit', expected: unit.totalLandAreaUnit, kind: 'dropdown' },
+          { controlName: 'totalLandArea', field: 'Total Land Area', expected: unit.totalLandArea, kind: 'number' },
+          { controlName: 'propertyAddress', field: 'Property Address', expected: unit.propertyAddress, kind: 'input' },
+          { controlName: 'constructionTypeId', field: 'Construction Type', expected: unit.constructionType, kind: 'dropdown' },
+        ],
+        document
+      )
+    );
+
+    // Owners verification
+    const checkOwnerTable = Boolean(options?.checkTables ?? this.config.clickAddOwner);
+    const ownerCard = HiptPropertyRunner.getSectionCard('owner');
+    if (unit.owners.length > 0) {
+      if (checkOwnerTable && ownerCard) {
+        const filledCount = this.countFilledTableRows(ownerCard, 'No owner added yet');
+        items.push({
+          section: 'Owners',
+          field: 'Owner Table Rows',
+          expected: `>= ${unit.owners.length}`,
+          actual: String(filledCount),
+          matched: filledCount >= unit.owners.length,
+          kind: 'table',
+        });
+        const rowTexts = Array.from(ownerCard.querySelectorAll('table tbody tr'))
+          .map((tr) => normalizeCompareText(tr.textContent || ''))
+          .filter((t) => t && !t.includes('no owner added yet'));
+        for (const own of unit.owners) {
+          if (!own.name) continue;
+          const target = normalizeCompareText(own.name);
+          const found = rowTexts.some((rt) => rt.includes(target));
+          items.push({
+            section: 'Owners',
+            field: `Owner Row (${own.name})`,
+            expected: own.name,
+            actual: found ? own.name : rowTexts.join(' | '),
+            matched: found,
+            kind: 'table',
+          });
+        }
+      } else if (ownerCard) {
+        items.push(
+          ...this.collectCardChecks(
+            'Owners',
+            this.buildOwnerCardSpecs(unit.owners[unit.owners.length - 1]),
+            ownerCard
+          )
+        );
+      }
+    }
+
+    // Occupiers verification
+    const checkOccTable = Boolean(options?.checkTables ?? this.config.clickAddOccupier);
+    const occCard = HiptPropertyRunner.getSectionCard('occupier');
+    if (unit.occupiers.length > 0) {
+      if (checkOccTable && occCard) {
+        const filledCount = this.countFilledTableRows(occCard, 'No occupier added yet');
+        items.push({
+          section: 'Occupiers',
+          field: 'Occupier Table Rows',
+          expected: `>= ${unit.occupiers.length}`,
+          actual: String(filledCount),
+          matched: filledCount >= unit.occupiers.length,
+          kind: 'table',
+        });
+        const rowTexts = Array.from(occCard.querySelectorAll('table tbody tr'))
+          .map((tr) => normalizeCompareText(tr.textContent || ''))
+          .filter((t) => t && !t.includes('no occupier added yet'));
+        for (const occ of unit.occupiers) {
+          if (!occ.name) continue;
+          const target = normalizeCompareText(occ.name);
+          const found = rowTexts.some((rt) => rt.includes(target));
+          items.push({
+            section: 'Occupiers',
+            field: `Occupier Row (${occ.name})`,
+            expected: occ.name,
+            actual: found ? occ.name : rowTexts.join(' | '),
+            matched: found,
+            kind: 'table',
+          });
+        }
+      } else if (occCard) {
+        items.push(
+          ...this.collectCardChecks(
+            'Occupiers',
+            this.buildOccupierCardSpecs(unit.occupiers[unit.occupiers.length - 1]),
+            occCard
+          )
+        );
+      }
+    }
+
+    const dcCard = HiptPropertyRunner.getSectionCard('dcRate') || document;
+    items.push(
+      ...this.collectCardChecks(
+        'DC Rate',
+        [
+          { controlName: 'dcRateTehsil', field: 'DC Tehsil', expected: unit.dcRateTehsil, kind: 'dropdown' },
+          { controlName: 'dcRateTown', field: 'DC Town', expected: unit.dcRateTown, kind: 'dropdown' },
+          { controlName: 'dcRateCircle', field: 'DC Revenue Circle', expected: unit.dcRateCircle, kind: 'dropdown' },
+          { controlName: 'dcRatePropertyAreaLocation', field: 'DC Mauza', expected: unit.dcRateMauza, kind: 'dropdown' },
+          { controlName: 'dcRateSquareNo', field: 'Square No', expected: unit.dcRateSquareNo, kind: 'dropdown' },
+          { controlName: 'dcRateKillaNo', field: 'Killa No', expected: unit.dcRateKillaNo, kind: 'dropdown' },
+          { controlName: 'dcRateKhasraNo', field: 'Khasra No', expected: unit.dcRateKhasraNo, kind: 'dropdown' },
+        ],
+        dcCard
+      )
+    );
+
+    const mismatches = items.filter((i) => !i.matched);
+    return {
+      passed: mismatches.length === 0,
+      totalChecked: items.length,
+      passedCount: items.length - mismatches.length,
+      mismatches,
+      items,
+    };
+  }
+
+  private async repairMismatchedFields(
+    unit: HiptPropertyUnit,
+    mismatches: HiptFieldAuditItem[],
+    runId: number
+  ): Promise<void> {
+    const badNames = new Set(mismatches.map((m) => (m.controlName || '').toLowerCase()).filter(Boolean));
+    const hasLocationOrPropMismatch = mismatches.some(
+      (m) => m.section === 'Location' || m.section === 'Property'
+    );
+    const cascadeLoc = ['divisionid', 'districtid', 'tehsilid', 'circleid', 'highwayid'];
+    const cascadeLocTriggered = cascadeLoc.some((k) => badNames.has(k));
+
+    if (hasLocationOrPropMismatch) {
+      if (cascadeLocTriggered) {
+        await this.fillLocationAndPropertySection(
+          {
+            division: unit.division,
+            district: unit.district,
+            tehsil: unit.tehsil,
+            circle: unit.circle,
+            serialNo: unit.serialNo,
+            highway: unit.highway,
+            propertyNo: unit.propertyNo,
+            propertyType: unit.propertyType,
+            totalLandAreaUnit: unit.totalLandAreaUnit,
+            totalLandArea: unit.totalLandArea,
+            propertyAddress: unit.propertyAddress,
+            constructionType: unit.constructionType,
+          },
+          runId
+        );
+      } else {
+        for (const m of mismatches) {
+          if ((m.section !== 'Location' && m.section !== 'Property') || !m.controlName) continue;
+          const el = HiptPropertyRunner.findFormControl(m.controlName, document);
+          if (!el) continue;
+          if (m.kind === 'dropdown') {
+            await this.selectNgSelect(el, m.expected, { label: m.field, runId });
+          } else {
+            await this.setInputValue(el as HTMLInputElement, m.expected, { label: m.field, runId });
+          }
+        }
+      }
+    }
+
+    const dcMismatches = mismatches.filter((m) => m.section === 'DC Rate');
+    if (dcMismatches.length > 0) {
+      const dcCard = HiptPropertyRunner.getSectionCard('dcRate') || document;
+      const dcCascade = ['dcratetehsil', 'dcratetown', 'dcratecircle', 'dcratepropertyarealocation'];
+      if (dcCascade.some((k) => badNames.has(k))) {
+        await this.fillDcRateSection(unit, runId);
+      } else {
+        for (const m of dcMismatches) {
+          if (!m.controlName) continue;
+          const el = HiptPropertyRunner.findFormControl(m.controlName, dcCard);
+          if (!el) continue;
+          await this.selectNgSelect(el, m.expected, {
+            label: m.field,
+            multiple: el.classList.contains('ng-select-multiple'),
+            allowEmptySkip: m.controlName.toLowerCase() === 'dcratekhasrano',
+            runId,
+          });
+        }
+      }
     }
   }
 
@@ -2491,6 +3124,7 @@ export class HiptPropertyRunner {
         this.makeTextField('delayMs', 'Auto delay', undefined, 'number'),
         this.makeTextField('waitTimeoutMs', 'Timeout', undefined, 'number'),
         this.makeTextField('settleMs', 'Settle time', undefined, 'number'),
+        this.makeTextField('dropdownReadyDelayMs', 'Dropdown settle', undefined, 'number'),
         this.makeTextField('gapMs', 'Step gap', undefined, 'number')
       )
     );
@@ -2597,11 +3231,33 @@ export class HiptPropertyRunner {
 
     this.queueListEl = this.el('div', { className: 'queue-list' });
 
+    const verifyBtn = this.el('button', { className: 'btn secondary sm', text: 'Verify Row', type: 'button' });
     const markSavedBtn = this.el('button', { className: 'btn secondary sm', text: 'Mark Done & Next', type: 'button' });
     const exportCsvBtn = this.el('button', { className: 'btn secondary sm', text: 'Export CSV', type: 'button' });
     const exportBtn = this.el('button', { className: 'btn secondary sm', text: 'Export XLSX', type: 'button' });
     const clearBtn = this.el('button', { className: 'btn secondary sm', text: 'Clear Queue', type: 'button' });
 
+    verifyBtn.addEventListener('click', () => {
+      const rec = this.getActiveRecord();
+      if (!rec) {
+        this.setStatus('Select or upload a unit first.', 'warn');
+        return;
+      }
+      const report = this.verifyFilledUnit(rec.unit);
+      if (report.passed) {
+        this.addLog(
+          `[Verify PASS] ${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`}: ${report.passedCount}/${report.totalChecked} matched.`,
+          'success'
+        );
+        this.setStatus(`Verified ${report.passedCount}/${report.totalChecked} fields match ${rec.unitKey || 'row'}. Safe to Save!`, 'ok');
+      } else {
+        const msg = report.mismatches
+          .map((m) => `${m.section} -> ${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`)
+          .join('; ');
+        this.addLog(`[Verify FAIL] ${msg}`, 'error');
+        this.setStatus(`Mismatch (${report.mismatches.length}): ${msg}`, 'error');
+      }
+    });
     markSavedBtn.addEventListener('click', () => this.handleMarkSavedAndNext());
     exportCsvBtn.addEventListener('click', () => {
       if (this.bulkState.records.length === 0) {
@@ -2643,7 +3299,7 @@ export class HiptPropertyRunner {
       this.makeCheckboxField('autoSaveInBulk', 'Auto-click Save after filling (use with caution)'),
       statsGrid,
       this.queueListEl,
-      this.el('div', { className: 'btn-row' }, markSavedBtn, exportCsvBtn, exportBtn, clearBtn)
+      this.el('div', { className: 'btn-row' }, verifyBtn, markSavedBtn, exportCsvBtn, exportBtn, clearBtn)
     );
     return pane;
   }

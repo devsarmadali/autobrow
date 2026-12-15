@@ -51,7 +51,26 @@ export interface HiptStaticDefaults {
   delayMs: number;
   waitTimeoutMs: number;
   settleMs: number;
+  dropdownReadyDelayMs: number;
   gapMs: number;
+}
+
+export interface HiptFieldAuditItem {
+  section: 'Location' | 'Property' | 'Owners' | 'Occupiers' | 'DC Rate';
+  field: string;
+  controlName?: string;
+  expected: string;
+  actual: string;
+  matched: boolean;
+  kind: 'dropdown' | 'input' | 'cnic' | 'number' | 'table';
+}
+
+export interface HiptUnitAuditReport {
+  passed: boolean;
+  totalChecked: number;
+  passedCount: number;
+  mismatches: HiptFieldAuditItem[];
+  items: HiptFieldAuditItem[];
 }
 
 export interface HiptOwnerEntry {
@@ -190,6 +209,7 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   delayMs: 1000,
   waitTimeoutMs: 20000,
   settleMs: 500,
+  dropdownReadyDelayMs: 350,
   gapMs: 350,
 };
 
