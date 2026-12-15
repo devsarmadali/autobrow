@@ -6,6 +6,7 @@ import {
   isHiptTargetUrl,
   isHiptAddEditPropertyUrl,
   isHiptNewPropertyUrl,
+  isHiptPropertySearchUrl,
 } from '../src/utils/matcher';
 import {
   buildHiptStatusExportWorkbook,
@@ -16,6 +17,7 @@ import {
   formatStatusForSheet,
   HIPT_DROPDOWN_CATALOG,
   normalizeCnicDigits,
+  normalizePositiveAreaValue,
   parseRowsToHiptUnits,
   parseShareFraction,
   parseWorkbookToTable,
@@ -502,6 +504,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
   let globalSaveClicked: boolean;
 
   beforeEach(() => {
+    HiptPropertyRunner.resetForTests();
     origDocument = (globalThis as any).document;
     origWindow = (globalThis as any).window;
     globalSaveClicked = false;
@@ -682,6 +685,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
   });
 
   afterEach(() => {
+    HiptPropertyRunner.resetForTests();
     (globalThis as any).document = origDocument;
     (globalThis as any).window = origWindow;
   });
@@ -1007,6 +1011,217 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       (globalThis as any).chrome = origChrome;
     }
   });
+
+  it('recognizes HIPT propertySearch URLs and coerces 0 Cover Area / Total Land Area to 1', async () => {
+    expect(isHiptPropertySearchUrl('http://116.0.52.43:90/PunjabHighway/main/property/propertySearch')).toBe(true);
+    expect(isHiptPropertySearchUrl('http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/null/null')).toBe(false);
+    expect(isHiptPropertySearchUrl('https://example.com/main/property/propertySearch')).toBe(false);
+
+    expect(normalizePositiveAreaValue('0')).toEqual({ value: '1', coercedFromZero: true });
+    expect(normalizePositiveAreaValue('0.0')).toEqual({ value: '1', coercedFromZero: true });
+    expect(normalizePositiveAreaValue('450')).toEqual({ value: '450', coercedFromZero: false });
+    expect(normalizePositiveAreaValue('')).toEqual({ value: '', coercedFromZero: false });
+
+    const records = parseRowsToHiptUnits([
+      ['PIN', 'Serial No', 'Property No', 'Total Land Area', 'Owner Name', 'Occupier Name', 'Cover Area', 'Known For'],
+      ['V-8-1', '1', '1', '0', 'Ali', 'Ali | Bilal', '0 | 450', 'Shop 1 | Shop 2'],
+    ]);
+    expect(records[0].unit.totalLandArea).toBe('1');
+    expect(records[0].unit.occupiers[0].coverArea).toBe('1');
+    expect(records[0].unit.occupiers[1].coverArea).toBe('450');
+
+    // Runtime normalization when an un-normalized unit object has coverArea: "0"
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+    };
+    const runtimeUnit = records[0].unit;
+    runtimeUnit.occupiers[0].coverArea = '0';
+    await runner.addOccupierEntry(runtimeUnit.occupiers[0], true);
+
+    const occCard = HiptPropertyRunner.getSectionCard('occupier')!;
+    expect((HiptPropertyRunner.findFormControl('coveredAreaInSqFt', occCard) as any).value).toBe('1');
+    expect(
+      HiptPropertyRunner.valuesMatchMathematically(
+        normalizePositiveAreaValue(runtimeUnit.occupiers[0].coverArea || '').value,
+        '1',
+        'number'
+      )
+    ).toBe(true);
+  });
+
+  it('runs autonomous 2-unit batch from propertySearch -> + Add New Property -> verified Save -> next unit', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      interUnitDelayMs: 10,
+      waitTimeoutMs: 2500,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+      autoSaveInBulk: true,
+      autonomousBulkMode: true,
+    };
+
+    const doc = (globalThis as any).document;
+    const win = (globalThis as any).window;
+    const body = doc.body as MockNode;
+    const savedAddEditChildren = [...body.children];
+
+    // Mount toast container
+    const toastContainer = makeMockNode('div', { id: 'toast-container' });
+    // Build Save button listener & propertySearch view
+    const saveBtn = body.querySelectorAll('button[type="submit"], button.btn-success').find((b: MockNode) =>
+      b.textContent.trim() === 'Save'
+    )!;
+    const savedSerials: string[] = [];
+
+    const switchToSearchPage = () => {
+      win.location.href = 'http://116.0.52.43:90/PunjabHighway/main/property/propertySearch';
+      body.children.length = 0;
+      const rightBar = makeMockNode('div', { class: 'page-title-right' });
+      const filterLink = makeMockNode('a', { class: 'd-sm-flex text-navy px-1' }, 'Show Search Options');
+      const addPropLink = makeMockNode('a', { class: 'd-sm-flex text-navy px-1' }, ' Add New Property ');
+      addPropLink.addEventListener('click', () => {
+        setTimeout(() => switchToAddEditPage(), 10);
+      });
+      rightBar.appendChild(filterLink);
+      rightBar.appendChild(addPropLink);
+      body.appendChild(rightBar);
+      body.appendChild(toastContainer);
+    };
+
+    const resetAddEditForm = () => {
+      (['serialNo', 'propertyNo', 'totalLandArea', 'propertyAddress'] as const).forEach((name) => {
+        const el = HiptPropertyRunner.findFormControl(name) as any;
+        if (el) el.value = '';
+      });
+      const ownerCard = HiptPropertyRunner.getSectionCard('owner');
+      const ownerTbody = ownerCard?.querySelector('tbody');
+      if (ownerTbody) {
+        ownerTbody.children.length = 0;
+        ownerTbody.appendChild(makeMockNode('tr', {}, 'No owner added yet.'));
+      }
+
+      const occCard = HiptPropertyRunner.getSectionCard('occupier');
+      const occTbody = occCard?.querySelector('tbody');
+      if (occTbody) {
+        occTbody.children.length = 0;
+        occTbody.appendChild(makeMockNode('tr', {}, 'No occupier added yet.'));
+      }
+    };
+
+    const switchToAddEditPage = () => {
+      win.location.href = 'http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/null/null';
+      body.children.length = 0;
+      savedAddEditChildren.forEach((c) => body.appendChild(c));
+      if (!body.children.includes(toastContainer)) body.appendChild(toastContainer);
+      resetAddEditForm();
+    };
+
+    let saveCallCount = 0;
+    saveBtn.addEventListener('click', () => {
+      saveCallCount++;
+      const sVal = (HiptPropertyRunner.findFormControl('serialNo') as any).value;
+      savedSerials.push(sVal);
+      setTimeout(() => {
+        const toast = makeMockNode('div', { class: 'toast toast-success' }, 'Property added successfully');
+        toastContainer.appendChild(toast);
+        if (saveCallCount === 1) {
+          resetAddEditForm();
+        } else {
+          switchToSearchPage();
+        }
+      }, 15);
+    });
+
+    // Start on propertySearch page
+    switchToSearchPage();
+
+    const csv = [
+      'PIN,Status,Serial No,Property No,Total Land Area,Construction Type,Owner Name,Owner Share,Owner CNIC/NTN,Occupier Name,Cover Area,Known For,Killa No',
+      'V-8-1,Pending,101,201,120,RCC,Muhammad Ali,1/1,3660312345671,Muhammad Ali,0,Shop 1,14;16;18;24-25',
+      'V-8-2,Pending,102,202,240,RCC,Sumreen Kamran,1/1,3660368343146,Sumreen Kamran,8364,College 2,14;16;18;24-25',
+    ].join('\n');
+    await (runner as any).handleWorkbookUpload({
+      name: 'two_units.csv',
+      arrayBuffer: async () => new TextEncoder().encode(csv).buffer,
+    });
+    (runner as any).bulkState.records.forEach((r: any) => {
+      r.unit.dcRateKhasraNo = '';
+    });
+
+    await runner.startAutonomousBulkRun();
+
+    expect(saveCallCount).toBe(2);
+    expect(savedSerials).toEqual(['101', '102']);
+    expect((runner as any).bulkState.records[0].status).toBe('saved');
+    expect((runner as any).bulkState.records[1].status).toBe('saved');
+    expect((runner as any).completedLedger['v-8-1']).toBeTruthy();
+    expect((runner as any).completedLedger['v-8-2']).toBeTruthy();
+    expect((runner as any).autonomousActive).toBe(false);
+    expect((runner as any).phase).toBe('done');
+  }, 20000);
+
+  it('halts autonomous batch and avoids marking Done when server returns duplicate PIN warning toast', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      interUnitDelayMs: 10,
+      waitTimeoutMs: 2000,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+      autoSaveInBulk: true,
+      autonomousBulkMode: true,
+    };
+
+    const doc = (globalThis as any).document;
+    const body = doc.body as MockNode;
+    const toastContainer = makeMockNode('div', { id: 'toast-container' });
+    body.appendChild(toastContainer);
+
+    const saveBtn = body.querySelectorAll('button[type="submit"], button.btn-success').find((b: MockNode) =>
+      b.textContent.trim() === 'Save'
+    )!;
+    let saveCalls = 0;
+    saveBtn.addEventListener('click', () => {
+      saveCalls++;
+      setTimeout(() => {
+        toastContainer.appendChild(makeMockNode('div', { class: 'toast toast-warning' }, 'Pin Already Exist'));
+      }, 10);
+    });
+
+    const csv = [
+      'PIN,Status,Serial No,Property No,Total Land Area,Construction Type,Owner Name,Owner Share,Owner CNIC/NTN,Occupier Name,Cover Area,Known For,Killa No',
+      'V-8-1,Pending,101,201,120,RCC,Muhammad Ali,1/1,3660312345671,Muhammad Ali,450,Shop 1,14;16;18;24-25',
+      'V-8-2,Pending,102,202,240,RCC,Sumreen Kamran,1/1,3660368343146,Sumreen Kamran,8364,College 2,14;16;18;24-25',
+    ].join('\n');
+    await (runner as any).handleWorkbookUpload({
+      name: 'dup_pin.csv',
+      arrayBuffer: async () => new TextEncoder().encode(csv).buffer,
+    });
+    (runner as any).bulkState.records.forEach((r: any) => {
+      r.unit.dcRateKhasraNo = '';
+    });
+
+    await runner.startAutonomousBulkRun();
+
+    expect(saveCalls).toBe(1);
+    expect((runner as any).bulkState.records[0].status).toBe('error');
+    expect((runner as any).bulkState.records[0].error).toContain('PIN Already Exists');
+    expect((runner as any).bulkState.records[1].status).toBe('pending');
+    expect((runner as any).completedLedger['v-8-1']).toBeUndefined();
+    expect((runner as any).autonomousActive).toBe(false);
+    expect((runner as any).phase).toBe('error');
+  }, 15000);
 
   it('contains zero innerHTML / outerHTML / insertAdjacentHTML assignments in HIPT modules', () => {
     const runnerSrc = fs.readFileSync(

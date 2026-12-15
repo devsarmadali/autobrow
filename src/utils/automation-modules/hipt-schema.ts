@@ -46,6 +46,7 @@ export interface HiptStaticDefaults {
   clickAddOwner: boolean;
   clickAddOccupier: boolean;
   autoSaveInBulk: boolean;
+  autonomousBulkMode: boolean;
   autoCueNextOnNewForm: boolean;
   groupByPropertyNo: boolean;
   delayMs: number;
@@ -53,6 +54,7 @@ export interface HiptStaticDefaults {
   settleMs: number;
   dropdownReadyDelayMs: number;
   gapMs: number;
+  interUnitDelayMs: number;
 }
 
 export interface HiptFieldAuditItem {
@@ -204,6 +206,7 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   clickAddOwner: true,
   clickAddOccupier: true,
   autoSaveInBulk: false,
+  autonomousBulkMode: false,
   autoCueNextOnNewForm: true,
   groupByPropertyNo: true,
   delayMs: 1000,
@@ -211,6 +214,7 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   settleMs: 500,
   dropdownReadyDelayMs: 350,
   gapMs: 350,
+  interUnitDelayMs: 1500,
 };
 
 const PORTION_NUMBERS_1_TO_50 = Array.from({ length: 50 }, (_, idx) => String(idx + 1));
@@ -659,6 +663,20 @@ export function normalizeCnicDigits(raw: string): string {
   return String(raw || '').replace(/\D/g, '');
 }
 
+/**
+ * HIPT rejects 0 / <= 0 values for Occupier Cover Area and Total Land Area (`Validators.min(1)`).
+ * Any numeric value <= 0 is coerced to "1" while blank strings remain empty.
+ */
+export function normalizePositiveAreaValue(raw: string): { value: string; coercedFromZero: boolean } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { value: '', coercedFromZero: false };
+  const numeric = Number(trimmed.replace(/,/g, ''));
+  if (Number.isFinite(numeric) && numeric <= 0) {
+    return { value: '1', coercedFromZero: true };
+  }
+  return { value: trimmed, coercedFromZero: false };
+}
+
 export function formatCnicDashed(raw: string): string {
   const d = normalizeCnicDigits(raw);
   if (d.length !== 13) return String(raw || '').trim();
@@ -811,7 +829,7 @@ function buildOccupiersFromRow(
   for (let i = 0; i < count; i++) {
     const name = pickPart(names, i, '');
     const cnic = pickPart(cnics, i, '');
-    const coverArea = pickPart(coverAreas, i, '');
+    const coverArea = normalizePositiveAreaValue(pickPart(coverAreas, i, '')).value;
     const knownFor = pickPart(knownFors, i, '');
     if (!name && !cnic && !coverArea && !knownFor) continue;
 
@@ -944,7 +962,7 @@ export function parseRowsToHiptUnits(
       propertyNo,
       propertyType: getFieldCell(row, colMap, 'propertyType') || defaults.propertyType,
       totalLandAreaUnit: getFieldCell(row, colMap, 'totalLandAreaUnit') || defaults.totalLandAreaUnit,
-      totalLandArea: getFieldCell(row, colMap, 'totalLandArea'),
+      totalLandArea: normalizePositiveAreaValue(getFieldCell(row, colMap, 'totalLandArea')).value,
       propertyAddress: getFieldCell(row, colMap, 'propertyAddress'),
       constructionType: getFieldCell(row, colMap, 'constructionType') || defaults.constructionType,
 

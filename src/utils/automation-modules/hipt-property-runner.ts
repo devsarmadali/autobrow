@@ -7,6 +7,7 @@ import { clearElement } from '../dom-safe';
 import {
   isHiptAddEditPropertyUrl,
   isHiptNewPropertyUrl,
+  isHiptPropertySearchUrl,
   isHiptTargetUrl,
 } from '../matcher';
 import {
@@ -27,6 +28,7 @@ import {
   normalizeCnicDigits,
   normalizeCollapsedText,
   normalizeCompareText,
+  normalizePositiveAreaValue,
   normalizeUnitKey,
   parseRowsToHiptUnits,
   parseShareFraction,
@@ -68,6 +70,7 @@ const STORAGE_KEYS = {
   CATALOG: 'autobrow_hipt_scanned_catalog_v1',
   MODE: 'autobrow_hipt_mode_v1',
   LEDGER: 'autobrow_hipt_completed_ledger_v1',
+  AUTO_RUN: 'autobrow_hipt_autonomous_active_v1',
 };
 
 const PLACEHOLDER_REGEX = /^(please\s*select|--|choose)/i;
@@ -403,6 +406,8 @@ export class HiptPropertyRunner {
   private lastCheckedUrl = '';
   private saveListenerAttachedTo: WeakSet<HTMLElement> = new WeakSet();
   private skippedControls: Set<string> = new Set();
+  private autonomousActive = false;
+  private autonomousResumeTimer: ReturnType<typeof setTimeout> | null = null;
 
   private logLines: Array<{ text: string; level: 'info' | 'success' | 'warn' | 'error' }> = [];
   private statusText = 'Ready.';
@@ -447,6 +452,9 @@ export class HiptPropertyRunner {
     }
     if (HiptPropertyRunner.instance?.stopTimer) {
       clearTimeout(HiptPropertyRunner.instance.stopTimer);
+    }
+    if (HiptPropertyRunner.instance?.autonomousResumeTimer) {
+      clearTimeout(HiptPropertyRunner.instance.autonomousResumeTimer);
     }
     HiptPropertyRunner.instance = null;
   }
@@ -555,9 +563,46 @@ export class HiptPropertyRunner {
       if (rawCatalog) {
         this.scannedCatalog = JSON.parse(rawCatalog) || {};
       }
+      if (typeof sessionStorage !== 'undefined') {
+        this.autonomousActive = sessionStorage.getItem(STORAGE_KEYS.AUTO_RUN) === '1';
+      }
     } catch {
       // Ignore storage failures
     }
+  }
+
+  private setAutonomousActive(active: boolean): void {
+    this.autonomousActive = active;
+    if (!active && this.autonomousResumeTimer) {
+      clearTimeout(this.autonomousResumeTimer);
+      this.autonomousResumeTimer = null;
+    }
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        if (active) {
+          sessionStorage.setItem(STORAGE_KEYS.AUTO_RUN, '1');
+        } else {
+          sessionStorage.removeItem(STORAGE_KEYS.AUTO_RUN);
+        }
+      }
+    } catch {}
+  }
+
+  private scheduleAutonomousResume(): void {
+    if (!this.autonomousActive || this.mode !== 'bulk' || this.activeRunId || this.autonomousResumeTimer) {
+      return;
+    }
+    if (this.findNextPendingIndex() < 0) {
+      this.setAutonomousActive(false);
+      return;
+    }
+    const waitMs = Math.max(this.config.interUnitDelayMs ?? DEFAULT_HIPT_STATIC_CONFIG.interUnitDelayMs, 150);
+    this.autonomousResumeTimer = setTimeout(() => {
+      this.autonomousResumeTimer = null;
+      if (this.autonomousActive && this.mode === 'bulk' && !this.activeRunId) {
+        void this.startAutonomousBulkRun();
+      }
+    }, waitMs);
   }
 
   public async hydrateFromExtensionStorage(): Promise<void> {
@@ -819,6 +864,13 @@ export class HiptPropertyRunner {
 
     if (!manualLaunch && isHiptNewPropertyUrl(url) && this.mode === 'single' && this.config.singleAutoRun) {
       this.maybeTriggerAutoSingleFill();
+    } else if (
+      !manualLaunch &&
+      this.autonomousActive &&
+      this.mode === 'bulk' &&
+      (isHiptPropertySearchUrl(url) || isHiptNewPropertyUrl(url))
+    ) {
+      this.scheduleAutonomousResume();
     }
   }
 
@@ -840,23 +892,30 @@ export class HiptPropertyRunner {
   private onRouteUpdate(url: string): void {
     if (!this.host) return;
     const onAddEdit = isHiptAddEditPropertyUrl(url);
-    if (!onAddEdit && !this.manualLaunch && this.phase !== 'running') {
+    const onSearch = isHiptPropertySearchUrl(url);
+    const onActivePage = onAddEdit || onSearch;
+
+    if (!onActivePage && !this.manualLaunch && this.phase !== 'running' && !this.autonomousActive) {
       if (this.host.isConnected) {
         this.host.style.display = 'none';
       }
       return;
     }
 
-    if (onAddEdit) {
+    if (onActivePage) {
       if (url !== this.closedForUrl) {
         if (!this.host.isConnected && document.body) {
           document.body.appendChild(this.host);
         }
         this.host.style.display = 'block';
       }
-      this.attachSaveButtonWatcher();
+      if (onAddEdit) {
+        this.attachSaveButtonWatcher();
+      }
 
-      if (isHiptNewPropertyUrl(url) && this.phase !== 'running') {
+      if (this.autonomousActive && this.mode === 'bulk' && !this.activeRunId && (onSearch || isHiptNewPropertyUrl(url))) {
+        this.scheduleAutonomousResume();
+      } else if (isHiptNewPropertyUrl(url) && this.phase !== 'running') {
         if (this.mode === 'single' && this.config.singleAutoRun) {
           this.maybeTriggerAutoSingleFill();
         } else if (this.mode === 'bulk' && this.config.autoCueNextOnNewForm) {
@@ -873,7 +932,7 @@ export class HiptPropertyRunner {
           }
         }
       }
-    } else if (isHiptTargetUrl(url) && this.manualLaunch) {
+    } else if (isHiptTargetUrl(url) && (this.manualLaunch || this.autonomousActive)) {
       this.host.style.display = 'block';
     }
   }
@@ -1628,7 +1687,14 @@ export class HiptPropertyRunner {
     if (occupier.coverArea) {
       const areaEl = HiptPropertyRunner.findFormControl('coveredAreaInSqFt', card) as HTMLInputElement | null;
       if (areaEl) {
-        await this.setInputValue(areaEl, occupier.coverArea, { label: 'Cover Area', runId });
+        const normArea = normalizePositiveAreaValue(occupier.coverArea);
+        if (normArea.coercedFromZero) {
+          this.addLog(
+            `[Area] Cover Area "${occupier.coverArea}" normalized to "1" (HIPT requires >= 1).`,
+            'warn'
+          );
+        }
+        await this.setInputValue(areaEl, normArea.value, { label: 'Cover Area', runId });
       }
     }
 
@@ -1720,6 +1786,158 @@ export class HiptPropertyRunner {
     );
   }
 
+  public findAddNewPropertyButton(): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    const isAddLink = (el: Element | null | undefined): el is HTMLElement => {
+      if (!el || !HiptPropertyRunner.isVisible(el)) return false;
+      return /\badd\s+new\s+property\b/i.test(normalizeCompareText(el.textContent || ''));
+    };
+
+    const headerLinks = Array.from(document.querySelectorAll('.page-title-right a, .page-title-right button'));
+    const inHeader = headerLinks.find(isAddLink);
+    if (inHeader) return inHeader;
+
+    const allLinks = Array.from(document.querySelectorAll('a, button'));
+    const byText = allLinks.find(isAddLink);
+    if (byText) return byText;
+
+    const fallback = document.querySelector('div:nth-of-type(1) > div > a:nth-of-type(2)');
+    return isAddLink(fallback) ? fallback : null;
+  }
+
+  private async navigateToNewPropertyFromSearch(runId: number): Promise<void> {
+    const addBtn = await this.waitForCondition(
+      () => this.findAddNewPropertyButton(),
+      this.config.waitTimeoutMs,
+      150,
+      runId
+    );
+    if (!addBtn) {
+      throw new Error('"+ Add New Property" button was not found on the Property Search page.');
+    }
+    this.addLog('Clicking "+ Add New Property" to open a blank property form.', 'info');
+    HiptPropertyRunner.realClick(addBtn);
+
+    const formReady = await this.waitForCondition(
+      () =>
+        typeof window !== 'undefined' &&
+        isHiptAddEditPropertyUrl(window.location.href) &&
+        Boolean(HiptPropertyRunner.findFormControl('divisionId')),
+      this.config.waitTimeoutMs,
+      150,
+      runId
+    );
+    if (!formReady) {
+      throw new Error('Add Property form did not load after clicking "+ Add New Property".');
+    }
+    await this.sleep(Math.max(Math.min(this.config.settleMs, 400), 10));
+  }
+
+  private getToastElements(): HTMLElement[] {
+    if (typeof document === 'undefined') return [];
+    return Array.from(document.querySelectorAll('.toast, .toast-success, .toast-warning, .toast-error')) as HTMLElement[];
+  }
+
+  private isFormResetToBlank(): boolean {
+    const serialEl = HiptPropertyRunner.findFormControl('serialNo') as HTMLInputElement | null;
+    const propEl = HiptPropertyRunner.findFormControl('propertyNo') as HTMLInputElement | null;
+    const ownerCard = HiptPropertyRunner.getSectionCard('owner');
+    const occCard = HiptPropertyRunner.getSectionCard('occupier');
+    const ownerCount = ownerCard ? this.countFilledTableRows(ownerCard, 'No owner added yet') : 0;
+    const occCount = occCard ? this.countFilledTableRows(occCard, 'No occupier added yet') : 0;
+    const serialEmpty = !serialEl || String(serialEl.value || '').trim() === '';
+    const propEmpty = !propEl || String(propEl.value || '').trim() === '';
+    return serialEmpty && propEmpty && ownerCount === 0 && occCount === 0;
+  }
+
+  private async clickSaveAndWaitForOutcome(
+    saveBtn: HTMLButtonElement,
+    runId: number
+  ): Promise<{
+    ok: boolean;
+    reason:
+      | 'toast-success'
+      | 'navigated-search'
+      | 'form-reset'
+      | 'duplicate-pin'
+      | 'toast-error'
+      | 'validation-blocked'
+      | 'timeout';
+    message: string;
+  }> {
+    const preToasts = new Set<HTMLElement>(this.getToastElements());
+    const serialBefore = String((HiptPropertyRunner.findFormControl('serialNo') as HTMLInputElement | null)?.value || '').trim();
+    const propBefore = String((HiptPropertyRunner.findFormControl('propertyNo') as HTMLInputElement | null)?.value || '').trim();
+    const hadIdentifyingData = Boolean(serialBefore || propBefore);
+
+    HiptPropertyRunner.realClick(saveBtn);
+
+    const timeoutMs = Math.max(this.config.waitTimeoutMs, 20000);
+    const startMs = Date.now();
+    let sawSubmitting = false;
+
+    while (Date.now() - startMs < timeoutMs) {
+      this.checkRunActive(runId);
+
+      // 1. Check newly appeared ngx-toastr toast notifications
+      const freshToasts = this.getToastElements().filter((t) => !preToasts.has(t));
+      for (const toast of freshToasts) {
+        const text = normalizeCompareText(toast.textContent || '');
+        if (toast.classList.contains('toast-success') || /property\s+(added|updated)\s+successfully/i.test(text)) {
+          // Wait briefly for resetProperty() / router navigation triggered inside next()
+          await this.waitForCondition(
+            () =>
+              (typeof window !== 'undefined' && isHiptPropertySearchUrl(window.location.href)) ||
+              this.isFormResetToBlank(),
+            3500,
+            100,
+            runId
+          );
+          await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 300));
+          return { ok: true, reason: 'toast-success', message: (toast.textContent || 'Property added successfully').trim() };
+        }
+        if (/pin\s+already\s+exist/i.test(text)) {
+          return { ok: false, reason: 'duplicate-pin', message: 'PIN Already Exists (HTTP 409)' };
+        }
+        if (toast.classList.contains('toast-error') || toast.classList.contains('toast-warning')) {
+          return { ok: false, reason: 'toast-error', message: (toast.textContent || 'Save rejected by HIPT server').trim() };
+        }
+      }
+
+      // 2. Check redirect to Property Search
+      if (typeof window !== 'undefined' && isHiptPropertySearchUrl(window.location.href)) {
+        return { ok: true, reason: 'navigated-search', message: 'Saved and navigated to Property Search' };
+      }
+
+      // 3. Observe Saving... spinner state & post-save resetProperty()
+      const btnText = normalizeCompareText(saveBtn.textContent || '');
+      const currentlySubmitting = btnText.includes('saving') || Boolean(saveBtn.querySelector('.spinner-border'));
+      if (currentlySubmitting) sawSubmitting = true;
+
+      if (hadIdentifyingData && !currentlySubmitting && this.isFormResetToBlank()) {
+        await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 300));
+        return { ok: true, reason: 'form-reset', message: 'Saved and form reset for next property' };
+      }
+
+      // 4. If Save was blocked purely client-side without submitting
+      if (Date.now() - startMs > 1500 && !sawSubmitting && this.countMainFormInvalidControls() > 0) {
+        return {
+          ok: false,
+          reason: 'validation-blocked',
+          message: 'HIPT Angular validation blocked Save (check required fields).',
+        };
+      }
+
+      await this.sleep(120);
+    }
+
+    return {
+      ok: false,
+      reason: 'timeout',
+      message: 'Timed out waiting for Save confirmation toast or form reset.',
+    };
+  }
+
   private countFilledTableRows(card: HTMLElement, emptyPhrase: string): number {
     const rows = Array.from(card.querySelectorAll('table tbody tr')) as HTMLTableRowElement[];
     return rows.filter((tr) => !(tr.textContent || '').toLowerCase().includes(emptyPhrase.toLowerCase())).length;
@@ -1798,7 +2016,14 @@ export class HiptPropertyRunner {
     if (values.totalLandArea) {
       const areaEl = HiptPropertyRunner.findFormControl('totalLandArea') as HTMLInputElement | null;
       if (areaEl) {
-        await this.setInputValue(areaEl, values.totalLandArea, { label: 'Total Land Area', runId });
+        const normLand = normalizePositiveAreaValue(values.totalLandArea);
+        if (normLand.coercedFromZero) {
+          this.addLog(
+            `[Area] Total Land Area "${values.totalLandArea}" normalized to "1" (HIPT requires >= 1).`,
+            'warn'
+          );
+        }
+        await this.setInputValue(areaEl, normLand.value, { label: 'Total Land Area', runId });
       }
     }
 
@@ -2001,9 +2226,14 @@ export class HiptPropertyRunner {
     }
   }
 
-  public async fillBulkUnit(record: HiptBulkUnitRecord, runId?: number): Promise<void> {
+  public async fillBulkUnit(
+    record: HiptBulkUnitRecord,
+    runId?: number,
+    options?: { forceAutoSave?: boolean; keepRunOpen?: boolean }
+  ): Promise<'saved' | 'filled' | 'error' | 'stopped'> {
     const id = runId ?? this.beginRun();
     this.skippedControls.clear();
+    const shouldAutoSave = Boolean(options?.forceAutoSave ?? this.config.autoSaveInBulk);
     try {
       const u = record.unit;
       const unitLabel = record.unitKey || `Row #${record.rowNumbers.join(',')}`;
@@ -2071,13 +2301,14 @@ export class HiptPropertyRunner {
         record.updatedAt = Date.now();
         this.saveBulkState();
         this.renderBulkQueue();
+        this.setAutonomousActive(false);
         this.setOpen(true);
         this.endRun(
           'error',
           `${unitLabel} verification failed (${audit.mismatches.length} mismatch${audit.mismatches.length === 1 ? '' : 'es'}) — Save blocked: ${mismatchSummary}`,
           'error'
         );
-        return;
+        return 'error';
       }
 
       this.addLog(
@@ -2088,50 +2319,83 @@ export class HiptPropertyRunner {
       record.error = '';
       record.updatedAt = Date.now();
 
-      if (this.config.autoSaveInBulk) {
+      if (shouldAutoSave) {
         const invalidCount = this.countMainFormInvalidControls();
         if (invalidCount > 0) {
           record.status = 'filled';
+          record.error = `${invalidCount} required field(s) invalid before Save.`;
           this.saveBulkState();
           this.renderBulkQueue();
+          this.setAutonomousActive(false);
           this.endRun(
-            'done',
-            `${unitLabel} verified (${audit.passedCount}/${audit.totalChecked}), but ${invalidCount} required field(s) look incomplete. Review before saving.`,
-            'warn'
+            'error',
+            `${unitLabel} verified (${audit.passedCount}/${audit.totalChecked}), but ${invalidCount} required field(s) look incomplete. Auto-Save paused.`,
+            'error'
           );
-          return;
+          return 'error';
         }
         const saveBtn = this.findGlobalSaveButton();
-        if (saveBtn) {
-          HiptPropertyRunner.realClick(saveBtn);
-          this.markRecordDone(record, 'Verified & Auto-Save clicked');
-          this.advanceToNextPending();
+        if (!saveBtn) {
+          record.status = 'error';
+          record.error = 'Global Save button not found.';
           this.saveBulkState();
           this.renderBulkQueue();
+          this.setAutonomousActive(false);
+          this.endRun('error', `${unitLabel}: Global Save button not found.`, 'error');
+          return 'error';
+        }
+
+        this.setStatus(`Saving ${unitLabel} and waiting for HIPT confirmation...`, 'neutral');
+        const outcome = await this.clickSaveAndWaitForOutcome(saveBtn, id);
+        if (!outcome.ok) {
+          record.status = 'error';
+          record.error = outcome.message;
+          record.updatedAt = Date.now();
+          this.saveBulkState();
+          this.renderBulkQueue();
+          this.setAutonomousActive(false);
+          this.setOpen(true);
+          this.endRun('error', `${unitLabel} Save failed: ${outcome.message}`, 'error');
+          return 'error';
+        }
+
+        this.markRecordDone(record, outcome.message);
+        this.advanceToNextPending();
+        this.saveBulkState();
+        this.renderBulkQueue();
+        if (!options?.keepRunOpen) {
           this.endRun(
             'done',
-            `${unitLabel} verified (${audit.passedCount}/${audit.totalChecked}) and Save clicked.`,
+            `${unitLabel} verified (${audit.passedCount}/${audit.totalChecked}) & saved (${outcome.message}).`,
             'ok'
           );
-          return;
         }
+        return 'saved';
       }
 
       record.status = 'filled';
       this.saveBulkState();
       this.renderBulkQueue();
-      this.endRun(
-        'done',
-        `${unitLabel} filled & verified (${audit.passedCount}/${audit.totalChecked} matched). Safe to Save!`,
-        'ok'
-      );
+      if (!options?.keepRunOpen) {
+        this.endRun(
+          'done',
+          `${unitLabel} filled & verified (${audit.passedCount}/${audit.totalChecked} matched). Safe to Save!`,
+          'ok'
+        );
+      }
+      return 'filled';
     } catch (err: any) {
+      if (err instanceof HiptAbortedError || this.activeRunId !== id) {
+        return 'stopped';
+      }
       record.status = 'error';
       record.error = err?.message || String(err);
       record.updatedAt = Date.now();
       this.saveBulkState();
       this.renderBulkQueue();
+      this.setAutonomousActive(false);
       this.handleRunError(id, err);
+      return 'error';
     }
   }
 
@@ -2247,7 +2511,12 @@ export class HiptPropertyRunner {
       { controlName: 'fatherHusbandName', field: 'Occupier Father/Husband', expected: occ.fatherHusbandName || '', kind: 'input' },
       { controlName: 'cnic', field: 'Occupier CNIC', expected: occ.cnic || '', kind: 'cnic' },
       { controlName: 'coverAreaUnit', field: 'Cover Area Unit', expected: occ.coverAreaUnit || '', kind: 'dropdown' },
-      { controlName: 'coveredAreaInSqFt', field: 'Cover Area', expected: occ.coverArea || '', kind: 'number' },
+      {
+        controlName: 'coveredAreaInSqFt',
+        field: 'Cover Area',
+        expected: normalizePositiveAreaValue(occ.coverArea || '').value,
+        kind: 'number',
+      },
       { controlName: 'classificationOfPropertyId', field: 'Classification Of Property', expected: occ.classification || '', kind: 'dropdown' },
       { controlName: 'buildingTypeId', field: 'Type Of Building', expected: occ.buildingType || '', kind: 'dropdown' },
       { controlName: 'knownFor', field: 'Known For', expected: occ.knownFor || '', kind: 'input' },
@@ -2344,7 +2613,12 @@ export class HiptPropertyRunner {
           { controlName: 'propertyNo', field: 'Property Number', expected: unit.propertyNo, kind: 'number' },
           { controlName: 'propertyTypeId', field: 'Property Type', expected: unit.propertyType, kind: 'dropdown' },
           { controlName: 'totalLandAreaUnit', field: 'Land Area Unit', expected: unit.totalLandAreaUnit, kind: 'dropdown' },
-          { controlName: 'totalLandArea', field: 'Total Land Area', expected: unit.totalLandArea, kind: 'number' },
+          {
+            controlName: 'totalLandArea',
+            field: 'Total Land Area',
+            expected: normalizePositiveAreaValue(unit.totalLandArea).value,
+            kind: 'number',
+          },
           { controlName: 'propertyAddress', field: 'Property Address', expected: unit.propertyAddress, kind: 'input' },
           { controlName: 'constructionTypeId', field: 'Construction Type', expected: unit.constructionType, kind: 'dropdown' },
         ],
@@ -2718,6 +2992,10 @@ export class HiptPropertyRunner {
 
   private async startBulkFillCurrent(): Promise<void> {
     if (this.activeRunId) return;
+    if (this.config.autonomousBulkMode) {
+      await this.startAutonomousBulkRun();
+      return;
+    }
     const rec = this.getActiveRecord();
     if (!rec) {
       this.setStatus('Upload an Excel/CSV file first.', 'warn');
@@ -2740,7 +3018,106 @@ export class HiptPropertyRunner {
     }
     this.readStaticInputsIntoConfig();
     this.saveConfig();
+
+    const curUrl = typeof window !== 'undefined' ? window.location.href : '';
+    if (isHiptPropertySearchUrl(curUrl)) {
+      const id = this.beginRun();
+      try {
+        await this.navigateToNewPropertyFromSearch(id);
+        await this.fillBulkUnit(rec, id);
+      } catch (err: any) {
+        this.handleRunError(id, err);
+      }
+      return;
+    }
+
     await this.fillBulkUnit(rec);
+  }
+
+  public async startAutonomousBulkRun(): Promise<void> {
+    if (this.activeRunId) return;
+    if (this.bulkState.records.length === 0) {
+      this.setStatus('Upload an Excel/CSV file first.', 'warn');
+      return;
+    }
+    this.readStaticInputsIntoConfig();
+    if (this.findNextPendingIndex() < 0) {
+      this.setAutonomousActive(false);
+      this.setStatus('All units in this spreadsheet are already marked Done.', 'ok');
+      return;
+    }
+
+    // Autonomous batch mode requires Owner/Occupier Add clicks and Auto-Save enabled
+    this.config.clickAddOwner = true;
+    this.config.clickAddOccupier = true;
+    this.config.autoSaveInBulk = true;
+    this.syncInputsFromConfig();
+    this.saveConfig();
+
+    this.setAutonomousActive(true);
+    const id = this.beginRun();
+    let processedCount = 0;
+
+    try {
+      while (this.activeRunId === id && this.autonomousActive) {
+        this.checkRunActive(id);
+        const nextIdx = this.findNextPendingIndex();
+        if (nextIdx < 0) {
+          break;
+        }
+
+        this.bulkState.activeIndex = nextIdx;
+        const rec = this.bulkState.records[nextIdx];
+        const ledgerKey = normalizeUnitKey(rec.unitKey);
+        if (ledgerKey && this.completedLedger[ledgerKey] && rec.status !== 'error') {
+          rec.status = 'saved';
+          rec.updatedAt = this.completedLedger[ledgerKey].savedAt;
+          this.saveBulkState();
+          this.renderBulkQueue();
+          continue;
+        }
+
+        this.saveBulkState();
+        this.renderBulkQueue();
+
+        const curUrl = typeof window !== 'undefined' ? window.location.href : '';
+        if (isHiptPropertySearchUrl(curUrl)) {
+          this.setStatus(`On Property Search — opening form for ${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`}...`, 'neutral');
+          await this.navigateToNewPropertyFromSearch(id);
+        } else if (!isHiptAddEditPropertyUrl(curUrl)) {
+          this.setAutonomousActive(false);
+          this.endRun('error', 'Open HIPT Property Search or Add Property page to run Autonomous mode.', 'error');
+          return;
+        }
+
+        const result = await this.fillBulkUnit(rec, id, { forceAutoSave: true, keepRunOpen: true });
+        if (result !== 'saved') {
+          this.setAutonomousActive(false);
+          return;
+        }
+
+        processedCount++;
+        if (this.findNextPendingIndex() >= 0) {
+          const delayMs = Math.max(this.config.interUnitDelayMs ?? DEFAULT_HIPT_STATIC_CONFIG.interUnitDelayMs, 100);
+          this.setStatus(`Saved ${rec.unitKey || `unit #${processedCount}`}. Preparing next unit...`, 'ok');
+          await this.sleep(delayMs);
+          this.checkRunActive(id);
+        }
+      }
+
+      if (this.activeRunId === id) {
+        this.setAutonomousActive(false);
+        this.endRun(
+          'done',
+          `Autonomous batch finished (${processedCount} unit${processedCount === 1 ? '' : 's'} saved in this run).`,
+          'ok'
+        );
+      }
+    } catch (err: any) {
+      if (err instanceof HiptAbortedError || this.activeRunId !== id) return;
+      this.setAutonomousActive(false);
+      this.handleRunError(id, err);
+    }
   }
 
   private handleMarkSavedAndNext(): void {
@@ -2917,6 +3294,7 @@ export class HiptPropertyRunner {
     toggleBtn.addEventListener('click', () => this.setOpen(!this.isOpen));
     closeBtn.addEventListener('click', () => {
       this.closedForUrl = typeof window !== 'undefined' ? window.location.href : '';
+      this.setAutonomousActive(false);
       this.activeRunId = 0;
       if (this.host) this.host.style.display = 'none';
     });
@@ -3125,7 +3503,8 @@ export class HiptPropertyRunner {
         this.makeTextField('waitTimeoutMs', 'Timeout', undefined, 'number'),
         this.makeTextField('settleMs', 'Settle time', undefined, 'number'),
         this.makeTextField('dropdownReadyDelayMs', 'Dropdown settle', undefined, 'number'),
-        this.makeTextField('gapMs', 'Step gap', undefined, 'number')
+        this.makeTextField('gapMs', 'Step gap', undefined, 'number'),
+        this.makeTextField('interUnitDelayMs', 'Between units', undefined, 'number')
       )
     );
 
@@ -3231,11 +3610,16 @@ export class HiptPropertyRunner {
 
     this.queueListEl = this.el('div', { className: 'queue-list' });
 
+    const runAllBtn = this.el('button', { className: 'btn primary sm', text: 'Run All Pending', type: 'button' });
     const verifyBtn = this.el('button', { className: 'btn secondary sm', text: 'Verify Row', type: 'button' });
     const markSavedBtn = this.el('button', { className: 'btn secondary sm', text: 'Mark Done & Next', type: 'button' });
     const exportCsvBtn = this.el('button', { className: 'btn secondary sm', text: 'Export CSV', type: 'button' });
     const exportBtn = this.el('button', { className: 'btn secondary sm', text: 'Export XLSX', type: 'button' });
     const clearBtn = this.el('button', { className: 'btn secondary sm', text: 'Clear Queue', type: 'button' });
+
+    runAllBtn.addEventListener('click', () => {
+      void this.startAutonomousBulkRun();
+    });
 
     verifyBtn.addEventListener('click', () => {
       const rec = this.getActiveRecord();
@@ -3297,9 +3681,27 @@ export class HiptPropertyRunner {
       this.makeCheckboxField('clickAddOwner', 'Click Owner "Add" button automatically'),
       this.makeCheckboxField('clickAddOccupier', 'Click Occupier "Add" button automatically'),
       this.makeCheckboxField('autoSaveInBulk', 'Auto-click Save after filling (use with caution)'),
+      (() => {
+        const autoRow = this.makeCheckboxField(
+          'autonomousBulkMode',
+          'Autonomous batch mode (auto-save & continue all pending rows)'
+        );
+        const cb = autoRow.querySelector('input') as HTMLInputElement | null;
+        cb?.addEventListener('change', () => {
+          if (cb.checked) {
+            this.config.autoSaveInBulk = true;
+            this.config.clickAddOwner = true;
+            this.config.clickAddOccupier = true;
+            this.syncInputsFromConfig();
+            this.saveConfig();
+          }
+          this.renderMode();
+        });
+        return autoRow;
+      })(),
       statsGrid,
       this.queueListEl,
-      this.el('div', { className: 'btn-row' }, verifyBtn, markSavedBtn, exportCsvBtn, exportBtn, clearBtn)
+      this.el('div', { className: 'btn-row' }, runAllBtn, verifyBtn, markSavedBtn, exportCsvBtn, exportBtn, clearBtn)
     );
     return pane;
   }
@@ -3438,6 +3840,7 @@ export class HiptPropertyRunner {
       this.stopTimer = setTimeout(() => this.disarmStop(), 3000);
       return;
     }
+    this.setAutonomousActive(false);
     this.endRun('stopped', 'Stopped by user.', 'warn');
   }
 
@@ -3460,7 +3863,11 @@ export class HiptPropertyRunner {
     if (this.singlePaneEl) this.singlePaneEl.hidden = !isSingle;
     if (this.bulkPaneEl) this.bulkPaneEl.hidden = isSingle;
     if (this.primaryActionBtn) {
-      this.primaryActionBtn.textContent = isSingle ? 'Fill Static' : 'Fill Current Row';
+      this.primaryActionBtn.textContent = isSingle
+        ? 'Fill Static'
+        : this.config.autonomousBulkMode
+        ? 'Run All Pending'
+        : 'Fill Current Row';
     }
   }
 

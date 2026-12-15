@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.6.0';
+export const EXTENSION_VERSION = '1.6.1';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.6.1',
+    date: '2026-12-15',
+    title: 'HIPT Autonomous Multi-Unit Mode, PropertySearch Loop & 0→1 Area Safeguard',
+    tag: 'Latest',
+    highlights: [
+      'Added full Autonomous Batch Mode in Bulk Excel: automatically clicks "+ Add New Property" from Property Search, fills, cross-checks, clicks Save, waits for confirmed ngx-toastr / resetProperty() / redirect outcomes, marks Done, and continues across all pending units.',
+      'Normalized 0 or non-positive Occupier Cover Area and Total Land Area values to "1" at both CSV/Excel parse time and form-fill runtime to satisfy HIPT Angular Validators.min(1).',
+      'Added portable CI test paths and automatic stop-on-error / duplicate-PIN (HTTP 409) protection so failed saves never mark a unit Done.',
+    ],
+  },
+  {
     version: '1.6.0',
     date: '2026-12-15',
     title: 'HIPT Property HUD: Single & Bulk Excel/CSV Automation with Permanent Done Tracking',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added dedicated HIPT Property HUD (hipt-hud.js) supporting Single Mode (static defaults) and Bulk Excel/CSV Mode with multi-owner, multi-occupier, DC Rate multi-select, and Organization toggle automation.',
       'Embedded the verified live Angular dropdown catalog (7 Residential + 171 Commercial building types, 66 DC Rate towns, Mauzas, portions) plus a read-only Scan Live Dropdowns inspector and 1-click template download.',

@@ -227,6 +227,16 @@ export function isHiptNewPropertyUrl(url: string): boolean {
   }
 }
 
+export function isHiptPropertySearchUrl(url: string): boolean {
+  if (!isHiptTargetUrl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return /\/property\/propertySearch/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Determines if a given script's match, include, and exclude patterns match a target URL.
  */
