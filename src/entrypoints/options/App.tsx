@@ -485,6 +485,20 @@ export default function OptionsApp() {
     await syncAndRefreshUserScriptsStatus();
   };
 
+  const handleToggleScriptsBulk = async (ids: string[], enabled: boolean) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    await storage.toggleScriptsBulk(ids, enabled);
+    setScripts((prev) =>
+      prev.map((s) => (idSet.has(s.id) ? { ...s, enabled, updatedAt: Date.now() } : s))
+    );
+    await syncAndRefreshUserScriptsStatus();
+    setImportNotice({
+      type: 'success',
+      message: `${enabled ? 'Enabled' : 'Disabled'} ${ids.length} selected script${ids.length === 1 ? '' : 's'}.`,
+    });
+  };
+
   const handleDeleteScript = async (id: string) => {
     if (confirm('Are you sure you want to delete this script?')) {
       await storage.deleteScript(id);
@@ -495,6 +509,29 @@ export default function OptionsApp() {
         setActiveTab('scripts');
       }
     }
+  };
+
+  const handleDeleteScriptsBulk = async (ids: string[]): Promise<boolean> => {
+    if (ids.length === 0) return false;
+    if (
+      !confirm(
+        `Are you sure you want to delete ${ids.length} selected script${ids.length === 1 ? '' : 's'}?`
+      )
+    ) {
+      return false;
+    }
+    await storage.deleteScriptsBulk(ids);
+    await loadData();
+    await syncAndRefreshUserScriptsStatus();
+    if (currentScript && ids.includes(currentScript.id)) {
+      setCurrentScript(null);
+      setActiveTab('scripts');
+    }
+    setImportNotice({
+      type: 'success',
+      message: `Deleted ${ids.length} script${ids.length === 1 ? '' : 's'}.`,
+    });
+    return true;
   };
 
   const handleDuplicateScript = async (script: UserScript) => {
@@ -996,7 +1033,9 @@ export default function OptionsApp() {
                 onEditScript={handleEditScript}
                 onNewScript={() => handleNewScript()}
                 onToggleScript={handleToggleScript}
+                onToggleScriptsBulk={handleToggleScriptsBulk}
                 onDeleteScript={handleDeleteScript}
+                onDeleteScriptsBulk={handleDeleteScriptsBulk}
                 onDuplicateScript={handleDuplicateScript}
                 onRemixScript={handleRemixStarterScript}
                 onOpenSettings={() => navigateTo('settings')}

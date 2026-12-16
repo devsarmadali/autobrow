@@ -133,6 +133,10 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       if (entry.code.includes("addEventListener('load'")) {
         expect(entry.code).toContain("document.readyState === 'complete'");
       }
+
+      expect(entry.script.namespace).toBe('autobrow');
+      expect(entry.script.author).toBe('Autobrow');
+      expect(entry.code).not.toMatch(/tampermonkey|violentmonkey/i);
     }
   });
 
@@ -183,5 +187,57 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
         code: `${sample.code}\n// custom user tweak`,
       })
     ).toBe(false);
+  });
+
+  it('refreshes existing built-in scripts with legacy third-party namespaces to autobrow while preserving enabled state', async () => {
+    await storage.set('autobrow_scripts', [
+      {
+        ...BUILTIN_PORTAL_SCRIPTS[0],
+        namespace: 'http://tampermonkey.net/',
+        enabled: false,
+        code: BUILTIN_PORTAL_SCRIPTS[0].code.replace(
+          '// @namespace    autobrow',
+          '// @namespace    http://tampermonkey.net/'
+        ),
+      },
+    ]);
+
+    const refreshed = await storage.getScripts();
+    const target = refreshed.find((s) => s.id === BUILTIN_PORTAL_SCRIPTS[0].id)!;
+    expect(target.namespace).toBe('autobrow');
+    expect(target.author).toBe('Autobrow');
+    expect(target.enabled).toBe(false);
+    expect(target.code).not.toMatch(/tampermonkey|violentmonkey/i);
+  });
+
+  it('supports bulk toggling and bulk deleting scripts with persistent deletion tombstones', async () => {
+    const initial = await storage.getScripts();
+    const targetIds = [
+      BUILTIN_PORTAL_SCRIPTS[0].id,
+      BUILTIN_PORTAL_SCRIPTS[1].id,
+    ];
+
+    await storage.toggleScriptsBulk(targetIds, false);
+    const afterToggle = await storage.getScripts();
+    for (const id of targetIds) {
+      expect(afterToggle.find((s) => s.id === id)?.enabled).toBe(false);
+    }
+
+    await storage.deleteScriptsBulk(targetIds);
+    const afterDelete = await storage.getScripts();
+    expect(afterDelete.length).toBe(initial.length - targetIds.length);
+    for (const id of targetIds) {
+      expect(afterDelete.some((s) => s.id === id)).toBe(false);
+    }
+
+    // Deleted built-in scripts remain deleted on subsequent loads (tombstones honored)
+    const deletedMap = await storage.getDeletedScriptIds();
+    for (const id of targetIds) {
+      expect(deletedMap[id]).toBeTypeOf('number');
+    }
+    const reloaded = await storage.getScripts();
+    for (const id of targetIds) {
+      expect(reloaded.some((s) => s.id === id)).toBe(false);
+    }
   });
 });

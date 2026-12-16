@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         UIPT: Issue PT5 Challan Bulk + PIN-wise
-// @namespace    http://tampermonkey.net/
-// @version      2.0.1
+// @namespace    autobrow
+// @version      2.0.2
+// @author       Autobrow
 // @description  One panel, two modes: generate bulk bills page by page, or run PT5 Challan PIN by PIN. Live countdown, resume support, activity log.
 // @match        http://116.0.52.52:82/Property/SearchPropertyETI*
 // @run-at       document-idle

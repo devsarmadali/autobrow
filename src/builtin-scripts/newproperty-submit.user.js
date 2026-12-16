@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         NewProperty: Submit by PIN (Manual / Auto)
-// @namespace    http://tampermonkey.net/
-// @version      1.0.1
+// @namespace    autobrow
+// @version      1.0.2
+// @author       Autobrow
 // @description  Newly Added Properties Search: extract PINs, then search each PIN, open the row Action menu and Submit. Manual (first PIN in table) or Auto (all PINs, resumes after reload).
 // @match        http://116.0.52.52:82/Property/NewProperty*
 // @run-at       document-idle

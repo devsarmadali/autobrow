@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         Auto Issue Combined PT10 Challan, Handle Prompts, & Close Window
-// @namespace    Violentmonkey Scripts
+// @namespace    autobrow
 // @match        http://116.0.52.52:82/TaxReports/PaymentDetails?PropertyId*
 // @run-at       document-idle
 // @grant        none
-// @version      1.8
-// @author       -
+// @version      1.8.1
+// @author       Autobrow
 // @description  Automates the process of issuing PT10, handles any prompts, and closes the window after completion
 // ==/UserScript==
 

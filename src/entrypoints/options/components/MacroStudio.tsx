@@ -56,151 +56,12 @@ interface WebTabInfo {
 }
 
 const STORAGE_MACRO_KEY = 'autobrow_workflows';
-
-const PRESET_WORKFLOWS: MacroWorkflow[] = [
-  {
-    id: 'wf_chatgpt_knowsights',
-    name: 'ChatGPT KnowSights Image Batch Loop',
-    description: 'Enters prompts into ChatGPT composer, sends message, waits for KnowSights illustration to generate, and triggers download.',
-    targetUrl: 'https://chatgpt.com/g/g-p-6a9c121b54988191b27415dc250b5444/project',
-    runAtUrlMatch: 'https://chatgpt.com/g/g-p-6a9c121b54988191b27415dc250b5444/project*',
-    createdAt: Date.now() - 50000,
-    updatedAt: Date.now() - 50000,
-    steps: [
-      {
-        id: 'step_ks_1',
-        type: 'wait',
-        label: 'Wait for ChatGPT prompt composer',
-        selector: '#pending-conversation-input, #prompt-textarea, [contenteditable="true"], .ProseMirror',
-        timeoutMs: 15000,
-        delayMs: 300,
-      },
-      {
-        id: 'step_ks_2',
-        type: 'type',
-        label: 'Enter high-detail illustration prompt',
-        selector: '#pending-conversation-input, #prompt-textarea, [contenteditable="true"], .ProseMirror',
-        value: 'Create high quality illustration: cinematic lighting, vibrant colors',
-        delayMs: 400,
-        options: { clearFirst: true },
-      },
-      {
-        id: 'step_ks_3',
-        type: 'click',
-        label: 'Click Send button',
-        selector: 'button[data-testid="send-button"], button[aria-label="Send"], [data-composer-trailing-controls] button',
-        delayMs: 1500,
-        options: { clickType: 'left' },
-      },
-      {
-        id: 'step_ks_4',
-        type: 'wait',
-        label: 'Wait for generated artwork image',
-        selector: 'img[alt*="Generated"], img[alt*="KnowSights"], div[data-message-author-role="assistant"] img, main img',
-        timeoutMs: 90000,
-        delayMs: 1000,
-      },
-      {
-        id: 'step_ks_5',
-        type: 'click',
-        label: 'Click image download button',
-        selector: 'button[aria-label*="Download"], button[title*="Download"], a[download]',
-        delayMs: 2000,
-        options: { clickType: 'left' },
-      },
-      {
-        id: 'step_ks_6',
-        type: 'sleep',
-        label: 'Cooldown delay before next batch item',
-        delayMs: 4000,
-      },
-    ],
-  },
-  {
-    id: 'wf_job_apply',
-    name: 'Job Application Fast Autofill & Submit',
-    description: 'Waits for application form modal, autofills CV profile details, checks terms agreement checkbox, and scrolls to submit button.',
-    targetUrl: 'https://example.com/apply',
-    runAtUrlMatch: '*://*.example.com/*',
-    createdAt: Date.now() - 100000,
-    updatedAt: Date.now() - 100000,
-    steps: [
-      {
-        id: 'step_1',
-        type: 'wait',
-        label: 'Wait for job application modal',
-        selector: 'form.application-form, #job-application',
-        timeoutMs: 10000,
-        delayMs: 500,
-      },
-      {
-        id: 'step_2',
-        type: 'autofillCV',
-        label: 'Smart Autofill CV Profile Data',
-        delayMs: 800,
-      },
-      {
-        id: 'step_3',
-        type: 'click',
-        label: 'Check Terms & Agreements checkbox',
-        selector: 'input[type="checkbox"][name*="terms"], #agree-check',
-        delayMs: 500,
-        options: { clickType: 'left' },
-      },
-      {
-        id: 'step_4',
-        type: 'scroll',
-        label: 'Scroll to Submit application button',
-        selector: 'button[type="submit"]',
-        delayMs: 500,
-      },
-      {
-        id: 'step_5',
-        type: 'toast',
-        label: 'Notify readiness to submit',
-        value: 'Application ready for review! 🚀',
-      },
-    ],
-  },
-  {
-    id: 'wf_morning_routine',
-    name: 'Daily Morning Browser Routine',
-    description: 'Dismisses cookie banners, refreshes dashboard analytics, extracts summary metrics, and notifies completion.',
-    targetUrl: 'https://example.com/dashboard',
-    runAtUrlMatch: '*://*/*',
-    createdAt: Date.now() - 200000,
-    updatedAt: Date.now() - 200000,
-    steps: [
-      {
-        id: 'step_m1',
-        type: 'dismissOverlays',
-        label: 'Auto-dismiss cookie & GDPR consent banners',
-        delayMs: 600,
-      },
-      {
-        id: 'step_m2',
-        type: 'click',
-        label: 'Click Refresh Analytics Data button',
-        selector: 'button[aria-label*="Refresh"], button.btn-refresh, #refresh-data',
-        delayMs: 1200,
-      },
-      {
-        id: 'step_m3',
-        type: 'extract',
-        label: 'Extract active user count metric',
-        selector: '.metric-value, [data-metric="users"], #active-users',
-        value: 'active_users',
-        delayMs: 500,
-      },
-      {
-        id: 'step_m4',
-        type: 'toast',
-        label: 'Show morning status toast',
-        value: 'Morning dashboard synchronized! ☀️',
-      },
-    ],
-  },
-];
+const MACRO_CLEANUP_KEY = 'autobrow_macro_presets_cleaned_v1';
+const REDUNDANT_PRESET_WORKFLOW_IDS = new Set([
+  'wf_chatgpt_knowsights',
+  'wf_job_apply',
+  'wf_morning_routine',
+]);
 
 const ACTION_TYPES: { type: MacroActionType; label: string; icon: any; badgeColor: string; description: string }[] = [
   { type: 'click', label: 'Click', icon: MousePointer, badgeColor: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30', description: 'Left, Right, or Double Click with coordinates' },
@@ -221,7 +82,7 @@ const ACTION_TYPES: { type: MacroActionType; label: string; icon: any; badgeColo
 
 export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) => {
   const [workflows, setWorkflows] = useState<MacroWorkflow[]>([]);
-  const [activeWorkflow, setActiveWorkflow] = useState<MacroWorkflow>(PRESET_WORKFLOWS[0]);
+  const [activeWorkflow, setActiveWorkflow] = useState<MacroWorkflow | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [testingStepId, setTestingStepId] = useState<string | null>(null);
   const [pickingStepId, setPickingStepId] = useState<string | null>(null);
@@ -229,7 +90,6 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   const [isRunningWorkflow, setIsRunningWorkflow] = useState(false);
   const [runProgress, setRunProgress] = useState<string | null>(null);
   const [expandedFingerprints, setExpandedFingerprints] = useState<Record<string, boolean>>({});
-  const [searchFilter, setSearchFilter] = useState('');
   const [webTabs, setWebTabs] = useState<WebTabInfo[]>([]);
   const [selectedTabId, setSelectedTabId] = useState<number | null>(null);
   const [isRecordingOnTab, setIsRecordingOnTab] = useState(false);
@@ -248,6 +108,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           const picked = changes.autobrow_picked_macro_element.newValue;
           if (picked?.stepId && picked?.selector) {
             setActiveWorkflow((prev) => {
+              if (!prev) return prev;
               if (picked.workflowId && prev.id !== picked.workflowId) return prev;
               return {
                 ...prev,
@@ -350,19 +211,22 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   };
 
   const loadWorkflows = async (selectDefault: boolean = true) => {
-    const stored = await storage.get<MacroWorkflow[]>(STORAGE_MACRO_KEY, []);
-    const merged = [...stored];
-    for (const preset of PRESET_WORKFLOWS) {
-      if (!merged.some((w) => w.id === preset.id)) {
-        merged.push(preset);
+    let stored = await storage.get<MacroWorkflow[]>(STORAGE_MACRO_KEY, []);
+    const cleanupDone = await storage.get<boolean>(MACRO_CLEANUP_KEY, false);
+    if (!cleanupDone) {
+      await storage.set(MACRO_CLEANUP_KEY, true);
+      const cleaned = stored.filter((w) => !REDUNDANT_PRESET_WORKFLOW_IDS.has(w.id));
+      if (cleaned.length !== stored.length) {
+        stored = cleaned;
+        await storage.set(STORAGE_MACRO_KEY, cleaned);
       }
     }
-    setWorkflows(merged);
+    setWorkflows(stored);
 
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       const res = await storageLocalGet(['autobrow_open_workflow_id']);
       if (res?.autobrow_open_workflow_id) {
-        const target = merged.find((w) => w.id === res.autobrow_open_workflow_id);
+        const target = stored.find((w) => w.id === res.autobrow_open_workflow_id);
         storageLocalRemove(['autobrow_open_workflow_id']);
         if (target) {
           setActiveWorkflow(target);
@@ -371,12 +235,17 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
       }
     }
 
-    if (selectDefault && merged.length > 0) {
-      setActiveWorkflow((prev) => merged.find((w) => w.id === prev?.id) || merged[0]);
+    if (selectDefault) {
+      if (stored.length === 0) {
+        setActiveWorkflow(null);
+      } else {
+        setActiveWorkflow((prev) => stored.find((w) => w.id === prev?.id) || stored[0]);
+      }
     }
   };
 
   const handleSaveWorkflow = async () => {
+    if (!activeWorkflow) return;
     const updatedList = workflows.some((w) => w.id === activeWorkflow.id)
       ? workflows.map((w) => (w.id === activeWorkflow.id ? { ...activeWorkflow, updatedAt: Date.now() } : w))
       : [...workflows, { ...activeWorkflow, updatedAt: Date.now() }];
@@ -390,8 +259,8 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   const handleCreateNewWorkflow = () => {
     const newWf: MacroWorkflow = {
       id: 'wf_' + Date.now(),
-      name: 'New Custom Automation Flow',
-      description: 'Enterprise step-by-step browser workflow',
+      name: 'New Automation Flow',
+      description: 'Step-by-step Autobrow browser workflow',
       targetUrl: 'https://example.com',
       runAtUrlMatch: '*://*/*',
       createdAt: Date.now(),
@@ -414,6 +283,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   };
 
   const handleDuplicateWorkflow = () => {
+    if (!activeWorkflow) return;
     const duplicated: MacroWorkflow = {
       ...activeWorkflow,
       id: 'wf_' + Date.now(),
@@ -429,13 +299,10 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   };
 
   const handleDeleteWorkflow = async (id: string) => {
-    if (workflows.length <= 1) {
-      alert('You must keep at least one workflow.');
-      return;
-    }
+    if (!confirm('Delete this workflow?')) return;
     const filtered = workflows.filter((w) => w.id !== id);
     setWorkflows(filtered);
-    setActiveWorkflow(filtered[0]);
+    setActiveWorkflow(filtered[0] ?? null);
     await storage.set(STORAGE_MACRO_KEY, filtered);
   };
 
@@ -469,20 +336,29 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
       options: type === 'click' ? { clickType: 'left' } : type === 'keypress' ? { ctrlKey: false } : {},
     };
 
-    setActiveWorkflow((prev) => ({
-      ...prev,
-      steps: [...prev.steps, newStep],
-    }));
+    setActiveWorkflow((prev) =>
+      prev
+        ? {
+            ...prev,
+            steps: [...prev.steps, newStep],
+          }
+        : prev
+    );
   };
 
   const handleUpdateStep = (id: string, updates: Partial<MacroStep>) => {
-    setActiveWorkflow((prev) => ({
-      ...prev,
-      steps: prev.steps.map((s) => (s.id === id ? { ...s, ...updates } : s)),
-    }));
+    setActiveWorkflow((prev) =>
+      prev
+        ? {
+            ...prev,
+            steps: prev.steps.map((s) => (s.id === id ? { ...s, ...updates } : s)),
+          }
+        : prev
+    );
   };
 
   const handleDuplicateStep = (index: number) => {
+    if (!activeWorkflow) return;
     const target = activeWorkflow.steps[index];
     if (!target) return;
     const cloned: MacroStep = {
@@ -492,17 +368,22 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
     };
     const nextSteps = [...activeWorkflow.steps];
     nextSteps.splice(index + 1, 0, cloned);
-    setActiveWorkflow((prev) => ({ ...prev, steps: nextSteps }));
+    setActiveWorkflow((prev) => (prev ? { ...prev, steps: nextSteps } : prev));
   };
 
   const handleDeleteStep = (id: string) => {
-    setActiveWorkflow((prev) => ({
-      ...prev,
-      steps: prev.steps.filter((s) => s.id !== id),
-    }));
+    setActiveWorkflow((prev) =>
+      prev
+        ? {
+            ...prev,
+            steps: prev.steps.filter((s) => s.id !== id),
+          }
+        : prev
+    );
   };
 
   const handleMoveStep = (index: number, direction: 'up' | 'down') => {
+    if (!activeWorkflow) return;
     const steps = [...activeWorkflow.steps];
     const targetIdx = direction === 'up' ? index - 1 : index + 1;
     if (targetIdx < 0 || targetIdx >= steps.length) return;
@@ -511,7 +392,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
     steps[index] = steps[targetIdx];
     steps[targetIdx] = temp;
 
-    setActiveWorkflow((prev) => ({ ...prev, steps }));
+    setActiveWorkflow((prev) => (prev ? { ...prev, steps } : prev));
   };
 
   const handleTestStepOnTab = async (step: MacroStep) => {
@@ -581,7 +462,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
 
     chrome.tabs.sendMessage(
       tab.id,
-      { type: 'PICK_ELEMENT_FOR_MACRO', stepId: step.id, workflowId: activeWorkflow.id },
+      { type: 'PICK_ELEMENT_FOR_MACRO', stepId: step.id, workflowId: activeWorkflow?.id },
       () => {
         if (chrome.runtime.lastError) {
           setPickingStepId(null);
@@ -648,6 +529,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   };
 
   const handleRunFullWorkflowOnTab = async () => {
+    if (!activeWorkflow) return;
     setIsRunningWorkflow(true);
     setRunProgress('Connecting to target web tab...');
 
@@ -685,6 +567,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   };
 
   const handleExportJSON = () => {
+    if (!activeWorkflow) return;
     const jsonStr = JSON.stringify(activeWorkflow, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -726,6 +609,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
   };
 
   const handleConvert = () => {
+    if (!activeWorkflow) return;
     const userScriptCode = MacroEngine.convertToUserScript(activeWorkflow);
     onConvertToScript(userScriptCode);
   };
@@ -814,7 +698,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <button
             type="button"
             onClick={handleRunFullWorkflowOnTab}
-            disabled={isRunningWorkflow}
+            disabled={isRunningWorkflow || !activeWorkflow}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-medium shadow-xs transition-colors cursor-pointer"
             title="Execute entire workflow on the selected target browser tab"
           >
@@ -825,7 +709,8 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <button
             type="button"
             onClick={handleConvert}
-            className="ui-btn-secondary"
+            disabled={!activeWorkflow}
+            className="ui-btn-secondary disabled:opacity-50"
             title="Convert visual workflow to clean userscript code"
           >
             <Code2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
@@ -844,7 +729,8 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <button
             type="button"
             onClick={handleDuplicateWorkflow}
-            className="ui-btn-secondary"
+            disabled={!activeWorkflow}
+            className="ui-btn-secondary disabled:opacity-50"
           >
             <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
             <span>Copy</span>
@@ -853,7 +739,8 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <button
             type="button"
             onClick={handleExportJSON}
-            className="ui-btn-secondary"
+            disabled={!activeWorkflow}
+            className="ui-btn-secondary disabled:opacity-50"
             title="Export workflow definition as JSON"
           >
             <Share2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
@@ -869,7 +756,8 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <button
             type="button"
             onClick={handleSaveWorkflow}
-            className="ui-btn-primary"
+            disabled={!activeWorkflow}
+            className="ui-btn-primary disabled:opacity-50"
           >
             <Save className="w-3.5 h-3.5" />
             <span>Save</span>
@@ -877,6 +765,43 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
         </div>
       </div>
 
+      {!activeWorkflow ? (
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-md w-full text-center space-y-3 border border-dashed border-slate-300 dark:border-slate-800 rounded-2xl p-8 bg-white dark:bg-slate-900/50">
+            <Workflow className="w-8 h-8 text-indigo-500 mx-auto" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              No saved workflows yet
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Record live clicks and keystrokes on an open browser tab, create a blank workflow, or import a JSON flow.
+            </p>
+            <div className="pt-2 flex items-center justify-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleCreateNewWorkflow}
+                className="ui-btn-primary"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Workflow</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleRecordingOnTab}
+                className="ui-btn-secondary"
+              >
+                <CircleDot className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                <span>{isRecordingOnTab ? 'Stop & Import' : 'Record Tab'}</span>
+              </button>
+              <label className="ui-btn-secondary">
+                <Upload className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>Import JSON</span>
+                <input type="file" accept=".json" onChange={handleImportJSON} className="hidden" />
+              </label>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Workflow Meta Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 py-3.5 border-b border-slate-200 dark:border-slate-800 text-xs flex-shrink-0 min-w-0">
         <div className="min-w-0">
@@ -896,16 +821,14 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
                 </option>
               ))}
             </select>
-            {workflows.length > 1 && (
-              <button
-                type="button"
-                onClick={() => handleDeleteWorkflow(activeWorkflow.id)}
-                title="Delete this workflow"
-                className="ui-btn-secondary !p-1.5 hover:!text-rose-600 dark:hover:!text-rose-400"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => handleDeleteWorkflow(activeWorkflow.id)}
+              title="Delete this workflow"
+              className="ui-btn-secondary !p-1.5 hover:!text-rose-600 dark:hover:!text-rose-400"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
@@ -914,7 +837,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <input
             type="text"
             value={activeWorkflow.name}
-            onChange={(e) => setActiveWorkflow((w) => ({ ...w, name: e.target.value }))}
+            onChange={(e) => setActiveWorkflow((w) => (w ? { ...w, name: e.target.value } : w))}
             className="ui-input font-medium"
           />
         </div>
@@ -924,7 +847,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <input
             type="text"
             value={activeWorkflow.runAtUrlMatch}
-            onChange={(e) => setActiveWorkflow((w) => ({ ...w, runAtUrlMatch: e.target.value }))}
+            onChange={(e) => setActiveWorkflow((w) => (w ? { ...w, runAtUrlMatch: e.target.value } : w))}
             className="ui-input font-mono"
           />
         </div>
@@ -934,7 +857,7 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           <input
             type="text"
             value={activeWorkflow.description}
-            onChange={(e) => setActiveWorkflow((w) => ({ ...w, description: e.target.value }))}
+            onChange={(e) => setActiveWorkflow((w) => (w ? { ...w, description: e.target.value } : w))}
             className="ui-input"
           />
         </div>
@@ -1329,6 +1252,8 @@ export const MacroStudio: React.FC<MacroStudioProps> = ({ onConvertToScript }) =
           );
         })}
       </div>
+        </>
+      )}
     </div>
   );
 };

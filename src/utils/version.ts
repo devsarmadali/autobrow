@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.6.4';
+export const EXTENSION_VERSION = '1.6.5';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.6.5',
+    date: '2026-12-16',
+    title: 'Multi-Select Scripts, Cleaned Macros & Autobrow Script Branding',
+    tag: 'Latest',
+    highlights: [
+      'Removed the redundant Tags filter strip from Scripts and added multi-select checkboxes (including Shift+Click range select and Select all) with a bulk toolbar to Enable, Disable, Export ZIP, or Delete multiple scripts in one action.',
+      'Removed redundant demo preset workflows from Macros & Flows with one-time auto-cleanup, support for deleting the final workflow, and a clean empty state for recording or creating new flows.',
+      'Tailored all 11 built-in portal scripts and duplicate notices to @namespace autobrow and @author Autobrow with automatic in-place upgrade of previously stored third-party namespace headers.',
+    ],
+  },
+  {
     version: '1.6.4',
     date: '2026-12-16',
     title: 'Pre-Loaded Cross-Browser Portal Scripts & Bulk Import/Export',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Pre-loaded all 11 refined Excise / SF / Punjab Highway portal userscripts as native cross-browser built-in modules executing in the page MAIN world on both Firefox MV2 and Chrome MV3, upgrading legacy imports in-place with zero eval() or dynamic innerHTML.',
       'Fixed Chrome MV3 custom userscript registration for :port, ?query, and @include URLs and routed @grant none scripts to native MAIN world without Document.prototype.querySelector wrapping so jQuery, Kendo, and Angular selectors work reliably.',

@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         UIPT: DC Value Section#1 Auto-Fill
-// @namespace    http://tampermonkey.net/
-// @version      1.9.1
+// @namespace    autobrow
+// @version      1.9.2
+// @author       Autobrow
 // @description  Fills Property Revenue Information, Section#1 (Tehsil, Revenue Circle, Property Area, Square, Qila) on the DC Value page, clicks Submit after a short countdown, confirms the YES dialog, clicks OK on the success dialog, then (after the page refreshes) goes back 5 seconds later. Auto mode fills on every page load; Manual mode fills only on click (Residential / Commercial). Qila is required in both modes. Property Area gets an extra wait before it is picked, and after filling, both the dropdowns AND the rates table (road type) are re-verified; if the page changes them, the script goes back, re-inserts and checks again. Stop needs a second click to confirm. Live countdown, activity log.
 // @match        http://116.0.52.52:82/DCValue/ViewDCPropertyValueNew*
 // @run-at       document-idle
@@ -11,7 +12,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.9.1';
+    const VERSION = '1.9.2';
     if (window.top !== window.self) return;
     if (!document.body) return;
 
@@ -22,7 +23,7 @@
         const other = already.dataset.version || 'an older version';
         console.warn(`[DCV] v${VERSION} did not start: another DC Value script (${other}) is already running on this page.`);
         const note = document.createElement('div');
-        note.textContent = `DC Value v${VERSION} did NOT start: another DC Value script (v${other.replace(/^v/, '')}) is already running. Open Tampermonkey and disable or delete the duplicate. (click to dismiss)`;
+        note.textContent = `DC Value v${VERSION} did NOT start: another DC Value script (v${other.replace(/^v/, '')}) is already running. Open Autobrow Scripts and disable or delete the duplicate. (click to dismiss)`;
         note.style.cssText = 'position:fixed;left:20px;bottom:20px;width:272px;max-width:calc(100vw - 24px);padding:10px 12px;background:#fde7e4;color:#b42318;border:1px solid #b42318;border-radius:12px;font:12px/1.4 system-ui,Segoe UI,Arial,sans-serif;z-index:2147483647;cursor:pointer;box-shadow:0 8px 24px rgba(16,24,40,.25)';
         note.addEventListener('click', () => note.remove());
         document.body.appendChild(note);

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { UserScript } from '../../../types/script';
 import { isStarterTemplateScript } from '../../../utils/storage';
 import {
@@ -37,7 +37,9 @@ interface ScriptListProps {
   onEditScript: (script: UserScript) => void;
   onNewScript: () => void;
   onToggleScript: (script: UserScript) => void;
+  onToggleScriptsBulk?: (ids: string[], enabled: boolean) => Promise<void> | void;
   onDeleteScript: (id: string) => void;
+  onDeleteScriptsBulk?: (ids: string[]) => Promise<boolean> | boolean | Promise<void> | void;
   onDuplicateScript: (script: UserScript) => void;
   onRemixScript?: (script: UserScript) => void;
   onOpenSettings?: () => void;
@@ -85,7 +87,9 @@ export const ScriptList: React.FC<ScriptListProps> = ({
   onEditScript,
   onNewScript,
   onToggleScript,
+  onToggleScriptsBulk,
   onDeleteScript,
+  onDeleteScriptsBulk,
   onDuplicateScript,
   onRemixScript,
   onOpenSettings,
@@ -95,9 +99,11 @@ export const ScriptList: React.FC<ScriptListProps> = ({
   onImportFile,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedTag, setSelectedTag] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [showDisabledStarters, setShowDisabledStarters] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
+  const selectAllRef = useRef<HTMLInputElement>(null);
 
   const visiblePool = useMemo(
     () =>
@@ -120,20 +126,25 @@ export const ScriptList: React.FC<ScriptListProps> = ({
     [visiblePool]
   );
 
-  const allTags = useMemo(
-    () => Array.from(new Set(visiblePool.flatMap((s) => s.tags || []).filter(Boolean))),
-    [visiblePool]
-  );
+  useEffect(() => {
+    const validIds = new Set(visiblePool.map((s) => s.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visiblePool]);
 
   const filteredScripts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return visiblePool.filter((s) => {
       if (statusFilter === 'active' && !s.enabled) return false;
       if (statusFilter === 'off' && s.enabled) return false;
-
-      if (selectedTag !== 'all' && !(s.tags && s.tags.includes(selectedTag))) {
-        return false;
-      }
 
       if (!query) return true;
       return (
@@ -143,7 +154,84 @@ export const ScriptList: React.FC<ScriptListProps> = ({
         (s.includes || []).some((m) => m.toLowerCase().includes(query))
       );
     });
-  }, [visiblePool, searchQuery, selectedTag, statusFilter]);
+  }, [visiblePool, searchQuery, statusFilter]);
+
+  const selectedVisibleCount = useMemo(
+    () => filteredScripts.filter((s) => selectedIds.has(s.id)).length,
+    [filteredScripts, selectedIds]
+  );
+
+  const allFilteredSelected =
+    filteredScripts.length > 0 && selectedVisibleCount === filteredScripts.length;
+  const someFilteredSelected =
+    selectedVisibleCount > 0 && selectedVisibleCount < filteredScripts.length;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someFilteredSelected;
+    }
+  }, [someFilteredSelected]);
+
+  const selectedScripts = useMemo(
+    () => visiblePool.filter((s) => selectedIds.has(s.id)),
+    [visiblePool, selectedIds]
+  );
+
+  const selectedIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
+
+  const handleToggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const s of filteredScripts) next.delete(s.id);
+      } else {
+        for (const s of filteredScripts) next.add(s.id);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleRowSelection = (scriptId: string, shiftKey: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedId) {
+        const startIdx = filteredScripts.findIndex((s) => s.id === lastSelectedId);
+        const endIdx = filteredScripts.findIndex((s) => s.id === scriptId);
+        if (startIdx >= 0 && endIdx >= 0) {
+          const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+          const shouldSelect = !prev.has(scriptId);
+          for (let i = lo; i <= hi; i++) {
+            if (shouldSelect) next.add(filteredScripts[i].id);
+            else next.delete(filteredScripts[i].id);
+          }
+          return next;
+        }
+      }
+      if (next.has(scriptId)) next.delete(scriptId);
+      else next.add(scriptId);
+      return next;
+    });
+    setLastSelectedId(scriptId);
+  };
+
+  const handleBulkDeleteClick = async () => {
+    if (selectedIdList.length === 0) return;
+    if (onDeleteScriptsBulk) {
+      const deleted = await onDeleteScriptsBulk(selectedIdList);
+      if (deleted !== false) {
+        setSelectedIds(new Set());
+        setLastSelectedId(null);
+      }
+    } else if (
+      confirm(`Are you sure you want to delete ${selectedIdList.length} selected scripts?`)
+    ) {
+      for (const id of selectedIdList) {
+        onDeleteScript(id);
+      }
+      setSelectedIds(new Set());
+      setLastSelectedId(null);
+    }
+  };
 
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-900 dark:text-slate-100 min-w-0 max-w-5xl mx-auto">
@@ -153,7 +241,7 @@ export const ScriptList: React.FC<ScriptListProps> = ({
           <div className="flex items-baseline gap-2.5">
             <h1 className="ui-view-title">Scripts</h1>
             <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              {activeCount} active · {visiblePool.length} custom
+              {activeCount} active · {visiblePool.length} total
             </span>
           </div>
 
@@ -195,7 +283,7 @@ export const ScriptList: React.FC<ScriptListProps> = ({
 
             <label
               className="ui-btn-secondary"
-              title="Bulk import one or more .user.js, .json, or .zip files (Violentmonkey/Tampermonkey supported)"
+              title="Bulk import one or more .user.js, .json, or .zip script bundles"
             >
               <Upload className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
               <span>Import</span>
@@ -212,7 +300,7 @@ export const ScriptList: React.FC<ScriptListProps> = ({
               <button
                 type="button"
                 onClick={() => onExportAllJson(visiblePool)}
-                title="Bulk export all custom scripts as JSON"
+                title="Bulk export all scripts as JSON"
                 className="ui-btn-secondary"
               >
                 <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
@@ -224,7 +312,7 @@ export const ScriptList: React.FC<ScriptListProps> = ({
               <button
                 type="button"
                 onClick={() => onExportAllZip(visiblePool)}
-                title="Bulk export all custom scripts as a ZIP archive of .user.js files + JSON"
+                title="Bulk export all scripts as a ZIP archive of .user.js files + JSON"
                 className="ui-btn-secondary"
               >
                 <FileArchive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
@@ -238,37 +326,6 @@ export const ScriptList: React.FC<ScriptListProps> = ({
             </button>
           </div>
         </div>
-
-        {/* Slim Tag Filter Strip */}
-        {allTags.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto text-[11px] pb-0.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setSelectedTag('all')}
-              className={`px-2.5 py-0.5 rounded-full font-medium transition-colors flex-shrink-0 cursor-pointer ${
-                selectedTag === 'all'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800'
-              }`}
-            >
-              All tags
-            </button>
-            {allTags.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setSelectedTag(tag === selectedTag ? 'all' : tag)}
-                className={`px-2.5 py-0.5 rounded-full font-medium transition-colors flex-shrink-0 whitespace-nowrap cursor-pointer ${
-                  selectedTag === tag
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800'
-                }`}
-              >
-                #{tag}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* Inline Status / Sync Warnings */}
@@ -349,21 +406,115 @@ export const ScriptList: React.FC<ScriptListProps> = ({
             </div>
           ) : (
           <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+            {/* Multi-select & Bulk Actions Bar */}
+            <div
+              className={`px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs border-b border-slate-100 dark:border-slate-800 ${
+                selectedIdList.length > 0
+                  ? 'bg-indigo-50/80 dark:bg-indigo-500/10'
+                  : 'bg-slate-50/70 dark:bg-slate-900/50'
+              }`}
+            >
+              <label className="inline-flex items-center gap-2.5 cursor-pointer select-none text-slate-700 dark:text-slate-200 font-medium">
+                <input
+                  ref={selectAllRef}
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={handleToggleSelectAll}
+                  aria-label="Select all visible scripts"
+                  className="w-3.5 h-3.5 rounded accent-indigo-600 cursor-pointer"
+                />
+                <span>
+                  {selectedIdList.length > 0
+                    ? `${selectedIdList.length} selected`
+                    : `Select scripts (${filteredScripts.length})`}
+                </span>
+              </label>
+
+              {selectedIdList.length > 0 ? (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {onToggleScriptsBulk && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onToggleScriptsBulk(selectedIdList, true)}
+                        className="ui-btn-secondary !py-1 !px-2 text-[11px]"
+                      >
+                        Enable
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleScriptsBulk(selectedIdList, false)}
+                        className="ui-btn-secondary !py-1 !px-2 text-[11px]"
+                      >
+                        Disable
+                      </button>
+                    </>
+                  )}
+                  {onExportAllZip && selectedScripts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onExportAllZip(selectedScripts)}
+                      className="ui-btn-secondary !py-1 !px-2 text-[11px]"
+                    >
+                      <FileArchive className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                      <span>Export ZIP</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleBulkDeleteClick}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Delete ({selectedIdList.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedIds(new Set());
+                      setLastSelectedId(null);
+                    }}
+                    className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              ) : (
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  Tip: Shift+Click checkboxes to select a range
+                </span>
+              )}
+            </div>
+
             {filteredScripts.map((script) => {
               const kind = getScriptKind(script);
               const isBuiltin = isBuiltinPortalScript(script);
               const isBuiltinClean = isBuiltin && isBuiltinPortalScriptUnmodified(script);
+              const isSelected = selectedIds.has(script.id);
               const RowIcon = kind === 'HUD' ? FileSpreadsheet : kind === 'CV' ? Sparkles : Code;
 
               return (
                 <div
                   key={script.id}
-                  className={`group px-4 py-3 flex items-center justify-between gap-4 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850 ${
-                    !script.enabled ? 'opacity-70 hover:opacity-100' : ''
-                  }`}
+                  className={`group px-4 py-3 flex items-center justify-between gap-4 transition-colors ${
+                    isSelected
+                      ? 'bg-indigo-50/55 dark:bg-indigo-500/10'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-850'
+                  } ${!script.enabled ? 'opacity-70 hover:opacity-100' : ''}`}
                 >
                   {/* Left & Center Info */}
                   <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => {}}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleRowSelection(script.id, e.shiftKey);
+                      }}
+                      aria-label={`Select ${script.name}`}
+                      className="w-3.5 h-3.5 rounded accent-indigo-600 flex-shrink-0 cursor-pointer"
+                    />
                     <span
                       className={`w-2 h-2 rounded-full flex-shrink-0 ${
                         script.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'

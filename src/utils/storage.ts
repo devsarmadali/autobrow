@@ -509,10 +509,25 @@ class ExtensionStorage {
       }
     }
 
-    // Seed or upgrade pre-loaded cross-browser portal scripts (upgrading legacy Violentmonkey copies in-place)
+    // Seed or upgrade pre-loaded cross-browser portal scripts (upgrading legacy copies in-place)
     const missingBuiltins: UserScript[] = [];
     for (const builtin of BUILTIN_PORTAL_SCRIPTS) {
-      if (sanitized.some((s) => s.id === builtin.id)) {
+      const existingIdx = sanitized.findIndex((s) => s.id === builtin.id);
+      if (existingIdx >= 0) {
+        const existing = sanitized[existingIdx];
+        const hasLegacyNamespace =
+          existing.namespace === 'http://tampermonkey.net/' ||
+          existing.namespace === 'Violentmonkey Scripts' ||
+          /@namespace\s+(?:http:\/\/tampermonkey\.net\/|Violentmonkey Scripts)/i.test(
+            existing.code || ''
+          );
+        if (hasLegacyNamespace) {
+          sanitized[existingIdx] = {
+            ...builtin,
+            enabled: existing.enabled,
+          };
+          modified = true;
+        }
         continue;
       }
       if (builtin.id in deletedMap) {
@@ -639,25 +654,51 @@ class ExtensionStorage {
   }
 
   async deleteScript(id: string): Promise<void> {
+    await this.deleteScriptsBulk([id]);
+  }
+
+  async deleteScriptsBulk(ids: string[]): Promise<void> {
+    const idSet = new Set(ids.filter(Boolean));
+    if (idSet.size === 0) return;
+
     const scripts = await this.getScripts();
-    const filtered = scripts.filter((s) => s.id !== id);
+    const filtered = scripts.filter((s) => !idSet.has(s.id));
     await this.set(STORAGE_KEYS.SCRIPTS, filtered);
     this.scriptsCache = filtered;
+
     const deletedMap = await this.getDeletedScriptIds();
-    deletedMap[id] = Date.now();
+    const deletedAt = Date.now();
+    for (const id of idSet) {
+      deletedMap[id] = deletedAt;
+    }
     await this.set(STORAGE_KEYS.DELETED_SCRIPTS, deletedMap);
-    await this.remove(`${STORAGE_KEYS.SCRIPT_STORAGE_PREFIX}${id}`);
+
+    for (const id of idSet) {
+      await this.remove(`${STORAGE_KEYS.SCRIPT_STORAGE_PREFIX}${id}`);
+    }
     this.notifyCloudSync();
   }
 
   async toggleScript(id: string, enabled: boolean): Promise<void> {
+    await this.toggleScriptsBulk([id], enabled);
+  }
+
+  async toggleScriptsBulk(ids: string[], enabled: boolean): Promise<void> {
+    const idSet = new Set(ids.filter(Boolean));
+    if (idSet.size === 0) return;
+
     const scripts = await this.getScripts();
-    const target = scripts.find((s) => s.id === id);
-    if (target) {
-      target.enabled = enabled;
-      target.updatedAt = Date.now();
-      await this.set(STORAGE_KEYS.SCRIPTS, scripts);
-      this.scriptsCache = scripts;
+    const now = Date.now();
+    let changed = false;
+    const updated = scripts.map((s) => {
+      if (!idSet.has(s.id)) return s;
+      changed = true;
+      return { ...s, enabled, updatedAt: now };
+    });
+
+    if (changed) {
+      await this.set(STORAGE_KEYS.SCRIPTS, updated);
+      this.scriptsCache = updated;
       this.notifyCloudSync();
     }
   }

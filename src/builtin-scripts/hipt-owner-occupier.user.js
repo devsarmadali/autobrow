@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Punjab Highway: Owner & Occupier Quick Fill
-// @namespace    http://tampermonkey.net/
-// @version      1.0.1
+// @namespace    autobrow
+// @version      1.0.2
+// @author       Autobrow
 // @description  On the Punjab Highway Add Property form: opens the Owner and Occupier panels and fills their fields from the panel settings. Manual by default (names and CNICs change per property), Auto optional. You press Save.
 // @match        http://116.0.52.43:90/PunjabHighway/*
 // @run-at       document-idle

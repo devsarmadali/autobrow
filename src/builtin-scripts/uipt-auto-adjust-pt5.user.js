@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         UIPT: Auto Adjust Balance & Download PT5 Challan
-// @namespace    Violentmonkey Scripts
+// @namespace    autobrow
 // @match        http://116.0.52.52:82/TaxReports/PaymentDetails?PropertyId*
 // @grant        none
-// @version      2.4.1
-// @author       -
+// @version      2.4.2
+// @author       Autobrow
 // @description  Select Current Year or Combined based on previous FY closing balance, issue PT5, handle blocked/already-issued messages, and close window
 // ==/UserScript==
 

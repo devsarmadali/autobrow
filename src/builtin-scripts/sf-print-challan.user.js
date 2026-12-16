@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         SF: Print Challan (PIN + Page modes)
-// @namespace    http://tampermonkey.net/
-// @version      2.0.1
+// @namespace    autobrow
+// @version      2.0.2
+// @author       Autobrow
 // @description  One panel, two modes: print challans PIN by PIN, or page by page. Live step countdown, resume support, skip-on-error.
 // @match        http://116.0.52.43:7925/sfPt5Search*
 // @run-at       document-idle

@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         SF Search: Un Issued Challan (By page + By PIN)
-// @namespace    http://tampermonkey.net/
-// @version      11.0.1
+// @namespace    autobrow
+// @version      11.0.2
+// @author       Autobrow
 // @description  One panel, two modes: issue bulk SF challans round by round, or PIN by PIN, on Un Issued. Live countdown, resume, activity log.
 // @match        http://116.0.52.43:7925/sfSearch*
 // @run-at       document-idle

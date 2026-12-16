@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         UIPT: Add Property Quick Fill
-// @namespace    http://tampermonkey.net/
-// @version      1.1.1
+// @namespace    autobrow
+// @version      1.1.2
+// @author       Autobrow
 // @description  On the Add Property form: fills District to Block, opens the owner and occupier panels with real mouse clicks, sets owner DOB / share / CNIC, year of construction and remarks. Auto on page load or manual. You press Save.
 // @match        http://116.0.52.52:82/Property/AddProperty*
 // @include      http://116.0.52.52:82/Property/AddProperty*
