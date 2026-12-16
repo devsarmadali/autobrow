@@ -2,6 +2,11 @@ import { UserScript, CVProfile, ScriptLog, ScrapedDataset } from '../types/scrip
 import { sanitizeScriptCode } from './security';
 import { EXCEL_BATCH_MATCH_PATTERNS, EXCEL_BATCH_TARGET_URL, normalizeExcelUrlPatterns } from './matcher';
 import { sendRuntimeMessage } from './webext';
+import {
+  BUILTIN_PORTAL_SCRIPTS,
+  findBuiltinPortalEntryByLegacyName,
+  isBuiltinPortalScript,
+} from './builtin-portal-scripts';
 
 const STORAGE_KEYS = {
   SCRIPTS: 'autobrow_scripts',
@@ -424,6 +429,9 @@ class ExtensionStorage {
   }
 
   async remove(key: string): Promise<void> {
+    if (key === STORAGE_KEYS.SCRIPTS) this.scriptsCache = null;
+    if (key === STORAGE_KEYS.SETTINGS) this.settingsCache = null;
+
     if (this.hasChromeStorage()) {
       return new Promise((resolve) => {
         chrome.storage.local.remove([key], () => resolve());
@@ -447,10 +455,14 @@ class ExtensionStorage {
     }
     const scripts = await this.get<UserScript[]>(STORAGE_KEYS.SCRIPTS, []);
     if (!scripts || scripts.length === 0) {
-      // Seed with initial sample scripts on first load
-      await this.set(STORAGE_KEYS.SCRIPTS, INITIAL_SCRIPTS);
-      this.scriptsCache = INITIAL_SCRIPTS;
-      return INITIAL_SCRIPTS;
+      // Seed built-in portal scripts and starter templates on first load
+      const seeded = [
+        ...BUILTIN_PORTAL_SCRIPTS.map((s) => ({ ...s })),
+        ...INITIAL_SCRIPTS.map((s) => ({ ...s })),
+      ];
+      await this.set(STORAGE_KEYS.SCRIPTS, seeded);
+      this.scriptsCache = seeded;
+      return seeded;
     }
 
     // One-time v1.3 migration: ensure built-in starter/template scripts (including Excel Batch HUD)
@@ -495,6 +507,35 @@ class ExtensionStorage {
         sanitized.push({ ...starter });
         modified = true;
       }
+    }
+
+    // Seed or upgrade pre-loaded cross-browser portal scripts (upgrading legacy Violentmonkey copies in-place)
+    const missingBuiltins: UserScript[] = [];
+    for (const builtin of BUILTIN_PORTAL_SCRIPTS) {
+      if (sanitized.some((s) => s.id === builtin.id)) {
+        continue;
+      }
+      if (builtin.id in deletedMap) {
+        continue;
+      }
+      const legacyIdx = sanitized.findIndex(
+        (s) =>
+          !isBuiltinPortalScript(s) &&
+          findBuiltinPortalEntryByLegacyName(s.name)?.id === builtin.id
+      );
+      if (legacyIdx >= 0) {
+        sanitized[legacyIdx] = {
+          ...builtin,
+          enabled: sanitized[legacyIdx].enabled,
+        };
+        modified = true;
+      } else {
+        missingBuiltins.push({ ...builtin });
+        modified = true;
+      }
+    }
+    if (missingBuiltins.length > 0) {
+      sanitized.unshift(...missingBuiltins);
     }
 
     if (modified) {

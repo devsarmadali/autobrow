@@ -5,7 +5,19 @@ import { parseUserScript } from '../../utils/parser';
 import { validateScriptCode } from '../../utils/security';
 import { ScriptList } from './components/ScriptList';
 import { runSafeScriptInTab, sendRuntimeMessage } from '../../utils/webext';
-import { buildUserScriptRuntimeHeader } from '../../utils/userscript-polyfill';
+import {
+  buildUserScriptExecutionCode,
+  resolveUserScriptWorld,
+  USERSCRIPTS_STATUS_STORAGE_KEY,
+  UserScriptsSyncStatus,
+} from '../../utils/userscript-registration';
+import {
+  buildScriptsJsonExport,
+  buildScriptsZipBlob,
+  mergeImportedScripts,
+  parseImportedScriptFiles,
+} from '../../utils/script-archive';
+import { doesScriptMatchUrl } from '../../utils/matcher';
 import { EXTENSION_VERSION, getExtensionVersion } from '../../utils/version';
 import { GoogleDriveSyncEngine, GoogleUserProfile } from '../../utils/automation-modules/google-drive-sync';
 import {
@@ -147,6 +159,8 @@ export default function OptionsApp() {
   const [isAdvancedOpen, setIsAdvancedOpen] = useState<boolean>(false);
   const [enableStarterScripts, setEnableStarterScripts] = useState<boolean>(false);
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  const [userScriptsStatus, setUserScriptsStatus] = useState<UserScriptsSyncStatus | null>(null);
+  const [importNotice, setImportNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const extensionVersion = useMemo(() => getExtensionVersion(), []);
   const [securityReport, setSecurityReport] = useState<{
     safe: boolean;
@@ -161,10 +175,18 @@ export default function OptionsApp() {
       storage.getScripts(),
       storage.getSettings(),
       GoogleDriveSyncEngine.getConfig(),
-    ]).then(([loadedScripts, settings, gCfg]) => {
+      storage.get<UserScriptsSyncStatus | null>(USERSCRIPTS_STATUS_STORAGE_KEY, null),
+    ]).then(([loadedScripts, settings, gCfg, usStatus]) => {
       setScripts(loadedScripts);
       setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
       setGoogleUser(gCfg?.signedIn && gCfg.user ? gCfg.user : null);
+      if (usStatus) {
+        setUserScriptsStatus(usStatus);
+      } else {
+        sendRuntimeMessage({ type: 'GET_USERSCRIPTS_STATUS' }).then((res) => {
+          if (res?.status) setUserScriptsStatus(res.status);
+        });
+      }
       applyTheme(settings?.theme || 'light');
     });
     checkPrefilledMatch();
@@ -248,15 +270,30 @@ export default function OptionsApp() {
     setCvProfilesLoaded(true);
   }
 
+  const syncAndRefreshUserScriptsStatus = async () => {
+    const res = await sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
+    if (res?.status) {
+      setUserScriptsStatus(res.status);
+    } else {
+      const stored = await storage.get<UserScriptsSyncStatus | null>(
+        USERSCRIPTS_STATUS_STORAGE_KEY,
+        null
+      );
+      if (stored) setUserScriptsStatus(stored);
+    }
+  };
+
   async function loadData() {
-    const [loadedScripts, settings, gCfg] = await Promise.all([
+    const [loadedScripts, settings, gCfg, usStatus] = await Promise.all([
       storage.getScripts(),
       storage.getSettings(),
       GoogleDriveSyncEngine.getConfig(),
+      storage.get<UserScriptsSyncStatus | null>(USERSCRIPTS_STATUS_STORAGE_KEY, null),
     ]);
     setScripts(loadedScripts);
     setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
     setGoogleUser(gCfg?.signedIn && gCfg.user ? gCfg.user : null);
+    if (usStatus) setUserScriptsStatus(usStatus);
     applyTheme(settings?.theme || 'light');
     if (cvProfilesLoaded || activeTab === 'cv-profiles') {
       await loadCVProfiles();
@@ -361,7 +398,7 @@ export default function OptionsApp() {
     await storage.saveScript(updatedScript);
     setCurrentScript(updatedScript);
     await loadData();
-    sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
+    await syncAndRefreshUserScriptsStatus();
 
     setSaveAlert(true);
     setTimeout(() => setSaveAlert(false), 2000);
@@ -380,10 +417,7 @@ export default function OptionsApp() {
         );
         const tab =
           webTabs.find((t) =>
-            currentScript.matches?.some((m) => {
-              const host = m.replace(/^https?:\/\//, '').split('/')[0]?.replace(/^\*\./, '');
-              return host && host !== '*' && host !== '<all_urls>' && t.url?.includes(host);
-            })
+            doesScriptMatchUrl(currentScript, t.url || '')
           ) ||
           webTabs.find((t) => t.active) ||
           webTabs.sort((a: any, b: any) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
@@ -399,11 +433,15 @@ export default function OptionsApp() {
         setTestOutput({ status: 'running', message: `Executing script on "${tab.title || tab.url}"...` });
 
         try {
-          const fullTestCode = `${buildUserScriptRuntimeHeader(currentScript)}\n${editorCode}`;
+          const targetWorld = resolveUserScriptWorld(currentScript);
+          const fullTestCode = buildUserScriptExecutionCode(
+            { ...currentScript, code: editorCode },
+            { skipUrlGuard: true, world: targetWorld }
+          );
           const res = await runSafeScriptInTab(
             tab.id,
             { id: currentScript.id, name: currentScript.name, code: editorCode },
-            { wrappedCode: fullTestCode }
+            { wrappedCode: fullTestCode, world: targetWorld }
           );
 
           const elapsed = Math.round(performance.now() - startTime);
@@ -444,14 +482,14 @@ export default function OptionsApp() {
     setScripts((prev) =>
       prev.map((s) => (s.id === script.id ? { ...s, enabled: updated } : s))
     );
-    sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
+    await syncAndRefreshUserScriptsStatus();
   };
 
   const handleDeleteScript = async (id: string) => {
     if (confirm('Are you sure you want to delete this script?')) {
       await storage.deleteScript(id);
       await loadData();
-      sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
+      await syncAndRefreshUserScriptsStatus();
       if (currentScript?.id === id) {
         setCurrentScript(null);
         setActiveTab('scripts');
@@ -470,7 +508,7 @@ export default function OptionsApp() {
     };
     await storage.saveScript(duplicated);
     await loadData();
-    sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
+    await syncAndRefreshUserScriptsStatus();
   };
 
   const handleExportScript = (script: UserScript) => {
@@ -483,34 +521,91 @@ export default function OptionsApp() {
     URL.revokeObjectURL(url);
   };
 
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleExportAllJson = (scriptsToExport: UserScript[]) => {
+    if (scriptsToExport.length === 0) return;
+    const jsonText = buildScriptsJsonExport(scriptsToExport, extensionVersion || EXTENSION_VERSION);
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `autobrow-scripts-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setImportNotice({
+      type: 'success',
+      message: `Exported ${scriptsToExport.length} script${scriptsToExport.length === 1 ? '' : 's'} as JSON.`,
+    });
+  };
 
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const text = evt.target?.result as string;
-        const { metadata } = parseUserScript(text);
+  const handleExportAllZip = (scriptsToExport: UserScript[]) => {
+    if (scriptsToExport.length === 0) return;
+    const blob = buildScriptsZipBlob(scriptsToExport, extensionVersion || EXTENSION_VERSION);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `autobrow-scripts-${new Date().toISOString().slice(0, 10)}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setImportNotice({
+      type: 'success',
+      message: `Exported ${scriptsToExport.length} script${scriptsToExport.length === 1 ? '' : 's'} as ZIP (.user.js + manifest).`,
+    });
+  };
 
-        const imported: UserScript = {
-          id: 'script_' + Math.random().toString(36).slice(2, 10),
-          ...metadata,
-          code: text,
-          enabled: true,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (fileList.length === 0) return;
 
-        await storage.saveScript(imported);
-        await loadData();
-        sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
-        handleEditScript(imported);
-      } catch (err: any) {
-        alert('Failed to parse script file: ' + err.message);
+    try {
+      const inputs = await Promise.all(
+        fileList.map(async (f) => {
+          if (f.name.toLowerCase().endsWith('.zip')) {
+            return { name: f.name, arrayBuffer: await f.arrayBuffer() };
+          }
+          return { name: f.name, text: await f.text() };
+        })
+      );
+
+      const parsed = await parseImportedScriptFiles(inputs);
+      if (parsed.scripts.length === 0) {
+        setImportNotice({
+          type: 'error',
+          message:
+            parsed.errors[0] ||
+            'No valid scripts were found in the selected file(s).',
+        });
+        return;
       }
-    };
-    reader.readAsText(file);
+
+      const existingScripts = await storage.getScripts();
+      const { mergedToSave, addedCount, updatedCount } = mergeImportedScripts(
+        existingScripts,
+        parsed.scripts
+      );
+
+      await storage.saveScriptsBulk(mergedToSave);
+      await loadData();
+      await syncAndRefreshUserScriptsStatus();
+
+      const parts: string[] = [];
+      if (addedCount > 0) parts.push(`${addedCount} added`);
+      if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+      const warnSuffix = parsed.errors.length > 0 ? ` (${parsed.errors.length} skipped: ${parsed.errors[0]})` : '';
+      setImportNotice({
+        type: 'success',
+        message: `Imported ${mergedToSave.length} script${mergedToSave.length === 1 ? '' : 's'} (${parts.join(', ')})${warnSuffix}.`,
+      });
+
+      if (parsed.singleUserJsMode && mergedToSave.length === 1) {
+        handleEditScript(mergedToSave[0]);
+      }
+    } catch (err: any) {
+      setImportNotice({
+        type: 'error',
+        message: 'Failed to import scripts: ' + (err?.message || String(err)),
+      });
+    }
   };
 
   const handleSelectTemplate = async (templateCode: string) => {
@@ -894,6 +989,10 @@ export default function OptionsApp() {
               <ScriptList
                 scripts={scripts}
                 enableStarterScripts={enableStarterScripts}
+                userScriptsStatus={userScriptsStatus}
+                importNotice={importNotice}
+                onDismissImportNotice={() => setImportNotice(null)}
+                onRetrySyncUserScripts={syncAndRefreshUserScriptsStatus}
                 onEditScript={handleEditScript}
                 onNewScript={() => handleNewScript()}
                 onToggleScript={handleToggleScript}
@@ -902,6 +1001,8 @@ export default function OptionsApp() {
                 onRemixScript={handleRemixStarterScript}
                 onOpenSettings={() => navigateTo('settings')}
                 onExportScript={handleExportScript}
+                onExportAllJson={handleExportAllJson}
+                onExportAllZip={handleExportAllZip}
                 onImportFile={handleImportFile}
               />
             </div>

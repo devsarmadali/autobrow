@@ -1,7 +1,11 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import type { UserScript } from '../types/script';
 import { isExcelBatchTargetUrl, isHiptTargetUrl } from '../utils/matcher';
-import { sendRuntimeMessage } from '../utils/webext';
+import { getExtApi, sendRuntimeMessage } from '../utils/webext';
+import {
+  getBuiltinPortalEntry,
+  isBuiltinPortalScriptUnmodified,
+} from '../utils/builtin-portal-scripts';
 
 let excelHudInjectionInFlight = false;
 let hiptHudInjectionInFlight = false;
@@ -14,6 +18,7 @@ let excelShortcutAttached = false;
 let recorderRuntimePromise: Promise<any> | null = null;
 let automationRuntimePromise: Promise<any> | null = null;
 let utilityWidgetInjectionInFlight = false;
+const injectedBuiltinPortalIds = new Set<string>();
 
 function isHardRefreshUserScript(script: UserScript): boolean {
   const lowerName = (script.name || '').toLowerCase();
@@ -373,6 +378,11 @@ function listenForExtensionEvents() {
         if (w.__autobrowUtilityBridge) {
           w.__autobrowUtilityBridge.applyMatchedZoom?.();
         }
+        for (const s of matched) {
+          if (isBuiltinPortalScriptUnmodified(s) && !injectedBuiltinPortalIds.has(s.id)) {
+            executeScript(s, false);
+          }
+        }
         if (isMatched) {
           attachExcelShortcutOnce();
           if (allowExcelAutoMountOnPage) {
@@ -544,6 +554,48 @@ function waitForBody(callback: () => void) {
   document.addEventListener('DOMContentLoaded', () => callback(), { once: true });
 }
 
+function injectBuiltinPortalScript(script: UserScript, manualRun: boolean = false): boolean {
+  const entry = getBuiltinPortalEntry(script.id);
+  if (!entry) return false;
+  if (!manualRun && injectedBuiltinPortalIds.has(script.id)) return true;
+  injectedBuiltinPortalIds.add(script.id);
+
+  waitForBody(() => {
+    if (import.meta.env.BROWSER === 'firefox') {
+      const api = getExtApi();
+      const srcUrl = api?.runtime?.getURL?.(entry.file);
+      if (srcUrl && typeof document !== 'undefined') {
+        const el = document.createElement('script');
+        el.src = srcUrl;
+        el.async = false;
+        el.onload = () => el.remove();
+        el.onerror = () => el.remove();
+        (document.head || document.documentElement).appendChild(el);
+      }
+    } else {
+      sendRuntimeMessage({
+        type: 'INJECT_BUILTIN_PORTAL_SCRIPT',
+        scriptId: script.id,
+      });
+    }
+  });
+
+  sendRuntimeMessage({
+    type: 'LOG_MESSAGE',
+    log: {
+      scriptId: script.id,
+      scriptName: script.name,
+      level: 'info',
+      message: manualRun
+        ? 'Built-in portal script executed manually in MAIN world'
+        : 'Built-in portal script auto-executed in MAIN world',
+      timestamp: Date.now(),
+      url: window.location.href,
+    },
+  });
+  return true;
+}
+
 function executeScript(script: UserScript, manualRun: boolean = false) {
   if (isExcelUserScript(script)) {
     hasMatchedExcelScriptOnPage = true;
@@ -580,6 +632,11 @@ function executeScript(script: UserScript, manualRun: boolean = false) {
     waitForBody(() =>
       triggerUtilityWidgets({ zoomProfiles: true, openZoomPopover: manualRun })
     );
+    return;
+  }
+
+  if (isBuiltinPortalScriptUnmodified(script)) {
+    injectBuiltinPortalScript(script, manualRun);
     return;
   }
 

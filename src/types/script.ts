@@ -116,6 +116,7 @@ export type ExtensionMessage =
   | { type: 'FINISH_RECORDING_SESSION'; scriptCode: string; actions: any[]; macroWorkflow?: any }
   | { type: 'SAVE_RECORDED_SCRIPT'; script: Partial<UserScript> }
   | { type: 'SYNC_USER_SCRIPTS' }
+  | { type: 'GET_USERSCRIPTS_STATUS' }
   | { type: 'EXECUTE_SCRIPT_NOW'; script: UserScript }
   | { type: 'MOUNT_EXCEL_RUNNER' }
   | { type: 'TOGGLE_EXCEL_HUD' }
@@ -130,6 +131,7 @@ export type ExtensionMessage =
   | { type: 'GET_TAB_ZOOM'; tabId?: number }
   | { type: 'INJECT_RECORDER_RUNTIME' }
   | { type: 'INJECT_AUTOMATION_RUNTIME' }
+  | { type: 'INJECT_BUILTIN_PORTAL_SCRIPT'; scriptId: string }
   | { type: 'EXECUTE_MACRO_STEP'; step: any }
   | { type: 'EXECUTE_MACRO_WORKFLOW'; workflow: any }
   | { type: 'SNAPSHOT_FILLED_FIELDS' }

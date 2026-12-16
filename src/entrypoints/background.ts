@@ -11,7 +11,6 @@ import {
   sanitizeStorageKey,
   sanitizeRequestHeaders,
   validateScriptConnect,
-  sanitizeScriptCode,
   RequestRateLimiter,
 } from '../utils/security';
 import { ScheduleEngine } from '../utils/automation-modules/scheduler';
@@ -19,7 +18,15 @@ import { WebhookDispatcher } from '../utils/automation-modules/webhook-dispatche
 import { GistSyncEngine } from '../utils/automation-modules/gist-sync';
 import { GoogleDriveSyncEngine } from '../utils/automation-modules/google-drive-sync';
 import { loadZoomProfilesConfig, resolveZoomForUrl } from '../utils/automation-modules/page-utilities';
-import { buildUserScriptRuntimeHeader } from '../utils/userscript-polyfill';
+import {
+  buildChromeUserScriptRegistration,
+  USERSCRIPTS_STATUS_STORAGE_KEY,
+  UserScriptsSyncStatus,
+} from '../utils/userscript-registration';
+import {
+  getBuiltinPortalEntry,
+  isBuiltinPortalScriptUnmodified,
+} from '../utils/builtin-portal-scripts';
 import {
   executeTabScript,
   getTab,
@@ -555,8 +562,21 @@ async function handleMessage(
     }
 
     case 'SYNC_USER_SCRIPTS': {
-      await syncUserScriptsWithChrome();
-      return { success: true };
+      const status = await syncUserScriptsWithChrome();
+      return {
+        success: status ? status.available && status.failedScripts.length === 0 : true,
+        status,
+      };
+    }
+
+    case 'GET_USERSCRIPTS_STATUS': {
+      const stored = await storage.get<UserScriptsSyncStatus | null>(
+        USERSCRIPTS_STATUS_STORAGE_KEY,
+        null
+      );
+      if (stored) return { status: stored };
+      const fresh = await syncUserScriptsWithChrome();
+      return { status: fresh };
     }
 
     case 'INJECT_EXCEL_HUD': {
@@ -607,6 +627,16 @@ async function handleMessage(
     case 'INJECT_AUTOMATION_RUNTIME': {
       if (!sender.tab?.id) return { success: false };
       const res = await executeTabScript(sender.tab.id, { files: ['automation-runtime.js'] });
+      return { success: res !== null };
+    }
+
+    case 'INJECT_BUILTIN_PORTAL_SCRIPT': {
+      const entry = getBuiltinPortalEntry(message.scriptId);
+      if (!sender.tab?.id || !entry) return { success: false };
+      const res = await executeTabScript(sender.tab.id, {
+        files: [entry.file],
+        world: 'MAIN',
+      });
       return { success: res !== null };
     }
 
@@ -672,64 +702,141 @@ async function injectHiptHud(tabId: number): Promise<boolean> {
   }
 }
 
-async function syncUserScriptsWithChrome(): Promise<void> {
+const NATIVE_MODULE_SCRIPT_IDS = new Set([
+  'script-chatgpt-excel-batch',
+  'script-hard-refresh',
+  'script-zoom-profiles',
+]);
+
+async function syncUserScriptsWithChrome(): Promise<UserScriptsSyncStatus | null> {
   if (import.meta.env.BROWSER === 'firefox') {
-    return;
+    return null;
   }
+
+  const persistStatus = async (status: UserScriptsSyncStatus) => {
+    await storageLocalSet({ [USERSCRIPTS_STATUS_STORAGE_KEY]: status });
+    return status;
+  };
 
   if (typeof chrome === 'undefined' || !(chrome as any).userScripts?.register) {
-    return;
+    return await persistStatus({
+      available: false,
+      registeredCount: 0,
+      totalEnabled: 0,
+      failedScripts: [],
+      error:
+        'Chrome User Scripts API is currently disabled. Open chrome://extensions -> Autobrow -> Details and enable "Allow User Scripts" (or Developer Mode).',
+      updatedAt: Date.now(),
+    });
   }
 
+  const userScriptsApi = (chrome as any).userScripts;
+  const isGlobalPermissionError = (errMsg: string): boolean =>
+    /allow user scripts|developer mode|not available|permission|userScripts/i.test(errMsg);
+
   try {
-    if ((chrome as any).userScripts.configureWorld) {
-      await (chrome as any).userScripts.configureWorld({
-        messaging: true,
-        csp: "script-src 'self' 'unsafe-eval' 'unsafe-inline';",
-      }).catch(() => {});
-    }
-
-    // Unregister all previously registered user scripts in one IPC call
-    if ((chrome as any).userScripts.unregister) {
-      await (chrome as any).userScripts.unregister().catch(() => {});
-    }
-
     const [scripts, settings] = await Promise.all([
       storage.getScripts(),
       storage.getSettings(),
     ]);
-    // Skip built-in native Excel runner and disabled starter templates
+
     const enabledScripts = scripts.filter(
       (s) =>
         s.enabled &&
-        s.id !== 'script-chatgpt-excel-batch' &&
+        !NATIVE_MODULE_SCRIPT_IDS.has(s.id) &&
+        !isBuiltinPortalScriptUnmodified(s) &&
         (settings.enableStarterScripts || !isStarterTemplateScript(s))
     );
 
-    if (enabledScripts.length === 0) return;
+    // Probe API availability upfront even when 0 scripts are enabled
+    if (typeof userScriptsApi.getScripts === 'function') {
+      await userScriptsApi.getScripts();
+    }
 
-    const userScriptDefs = enabledScripts.map((script) => {
-      let runAt = 'document_idle';
-      if (script.runAt === 'document-start') runAt = 'document_start';
-      else if (script.runAt === 'document-body' || script.runAt === 'document-end') runAt = 'document_end';
+    if (typeof userScriptsApi.configureWorld === 'function') {
+      await userScriptsApi
+        .configureWorld({
+          messaging: true,
+          csp: "script-src 'self' 'unsafe-eval' 'unsafe-inline';",
+        })
+        .catch(() => {});
+    }
 
-      const polyfillHeader = buildUserScriptRuntimeHeader(script);
-      const cleanCode = sanitizeScriptCode(script.code);
-      const combinedCode = `${polyfillHeader}\n${cleanCode}`;
+    if (typeof userScriptsApi.unregister === 'function') {
+      await userScriptsApi.unregister().catch(() => {});
+    }
 
-      return {
-        id: script.id,
-        matches: script.matches && script.matches.length > 0 ? script.matches : ['<all_urls>'],
-        excludeMatches: script.excludes && script.excludes.length > 0 ? script.excludes : undefined,
-        js: [{ code: combinedCode }],
-        runAt,
-        world: 'USER_SCRIPT',
-      };
+    if (enabledScripts.length === 0) {
+      return await persistStatus({
+        available: true,
+        registeredCount: 0,
+        totalEnabled: 0,
+        failedScripts: [],
+        updatedAt: Date.now(),
+      });
+    }
+
+    const userScriptDefs = enabledScripts.map((script) =>
+      buildChromeUserScriptRegistration(script)
+    );
+
+    const failedScripts: Array<{ id: string; name: string; error: string }> = [];
+    let registeredCount = 0;
+
+    try {
+      await userScriptsApi.register(userScriptDefs);
+      registeredCount = userScriptDefs.length;
+    } catch (batchErr: any) {
+      const batchMsg = batchErr?.message || String(batchErr);
+      if (isGlobalPermissionError(batchMsg)) {
+        return await persistStatus({
+          available: false,
+          registeredCount: 0,
+          totalEnabled: enabledScripts.length,
+          failedScripts: [],
+          error: batchMsg,
+          updatedAt: Date.now(),
+        });
+      }
+
+      // Register scripts one by one so one invalid definition never blocks others
+      for (let idx = 0; idx < userScriptDefs.length; idx++) {
+        const def = userScriptDefs[idx];
+        const srcScript = enabledScripts[idx];
+        try {
+          await userScriptsApi.register([def]);
+          registeredCount += 1;
+        } catch (singleErr: any) {
+          failedScripts.push({
+            id: srcScript.id,
+            name: srcScript.name,
+            error: singleErr?.message || String(singleErr),
+          });
+        }
+      }
+    }
+
+    console.log(
+      `[Autobrow] Registered ${registeredCount}/${enabledScripts.length} user script(s) via chrome.userScripts.`
+    );
+
+    return await persistStatus({
+      available: true,
+      registeredCount,
+      totalEnabled: enabledScripts.length,
+      failedScripts,
+      updatedAt: Date.now(),
     });
-
-    await (chrome as any).userScripts.register(userScriptDefs);
-    console.log(`[Autobrow] Registered ${userScriptDefs.length} user script(s) via chrome.userScripts.`);
-  } catch (err) {
-    console.debug('[Autobrow] chrome.userScripts sync skipped:', err);
+  } catch (err: any) {
+    const errMsg = err?.message || String(err);
+    console.debug('[Autobrow] chrome.userScripts sync skipped:', errMsg);
+    return await persistStatus({
+      available: false,
+      registeredCount: 0,
+      totalEnabled: 0,
+      failedScripts: [],
+      error: errMsg,
+      updatedAt: Date.now(),
+    });
   }
 }

@@ -2,6 +2,10 @@
  * Cross-browser WebExtension API helpers compatible with Chrome MV3,
  * Firefox MV2/MV3 (`browser.*` Promises), and Vitest `chrome.*` mocks.
  */
+import {
+  getBuiltinPortalEntry,
+  isBuiltinPortalScriptUnmodified,
+} from './builtin-portal-scripts';
 
 function getBrowserNamespace(): any {
   const b = (globalThis as any).browser;
@@ -106,10 +110,17 @@ export async function executeTabScript(
 export async function runSafeScriptInTab(
   tabId: number,
   script: { id?: string; name?: string; code?: string },
-  options?: { wrappedCode?: string }
+  options?: { wrappedCode?: string; world?: 'MAIN' | 'USER_SCRIPT' }
 ): Promise<{
   success: boolean;
-  mode: 'excel_hud' | 'autofill' | 'hard_refresh' | 'zoom_profiles' | 'chrome_userScripts' | 'unsupported';
+  mode:
+    | 'excel_hud'
+    | 'autofill'
+    | 'hard_refresh'
+    | 'zoom_profiles'
+    | 'builtin_portal'
+    | 'chrome_userScripts'
+    | 'unsupported';
   error?: string;
 }> {
   const lowerName = (script.name || '').toLowerCase();
@@ -141,13 +152,47 @@ export async function runSafeScriptInTab(
     return { success: true, mode: 'autofill' };
   }
 
+  if (
+    script.id &&
+    isBuiltinPortalScriptUnmodified({ id: script.id, code: script.code || '' })
+  ) {
+    const entry = getBuiltinPortalEntry(script.id);
+    if (entry) {
+      const api = getExtApi();
+      if (import.meta.env.BROWSER !== 'firefox' && api?.scripting?.executeScript) {
+        try {
+          await Promise.resolve(
+            api.scripting.executeScript({
+              target: { tabId },
+              files: [entry.file],
+              world: 'MAIN',
+            })
+          );
+          return { success: true, mode: 'builtin_portal' };
+        } catch (err: any) {
+          return {
+            success: false,
+            mode: 'builtin_portal',
+            error: err?.message || String(err),
+          };
+        }
+      }
+      await sendTabMessage(tabId, { type: 'EXECUTE_SCRIPT_NOW', script });
+      return { success: true, mode: 'builtin_portal' };
+    }
+  }
+
   if (import.meta.env.BROWSER !== 'firefox') {
     if (typeof chrome !== 'undefined' && typeof (chrome as any).userScripts?.execute === 'function') {
       try {
-        await (chrome as any).userScripts.execute({
+        const execParams: any = {
           target: { tabId },
           js: [{ code: options?.wrappedCode || script.code || '' }],
-        });
+        };
+        if (options?.world) {
+          execParams.world = options.world;
+        }
+        await (chrome as any).userScripts.execute(execParams);
         return { success: true, mode: 'chrome_userScripts' };
       } catch (err: any) {
         return { success: false, mode: 'chrome_userScripts', error: err?.message || String(err) };

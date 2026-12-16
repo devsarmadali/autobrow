@@ -2,6 +2,11 @@ import React, { useMemo, useState } from 'react';
 import { UserScript } from '../../../types/script';
 import { isStarterTemplateScript } from '../../../utils/storage';
 import {
+  isBuiltinPortalScript,
+  isBuiltinPortalScriptUnmodified,
+} from '../../../utils/builtin-portal-scripts';
+import { UserScriptsSyncStatus } from '../../../utils/userscript-registration';
+import {
   Search,
   Plus,
   Upload,
@@ -16,11 +21,19 @@ import {
   ChevronRight,
   ChevronDown,
   Settings,
+  AlertTriangle,
+  RefreshCw,
+  FileArchive,
+  X,
 } from 'lucide-react';
 
 interface ScriptListProps {
   scripts: UserScript[];
   enableStarterScripts?: boolean;
+  userScriptsStatus?: UserScriptsSyncStatus | null;
+  importNotice?: { type: 'success' | 'error'; message: string } | null;
+  onDismissImportNotice?: () => void;
+  onRetrySyncUserScripts?: () => void;
   onEditScript: (script: UserScript) => void;
   onNewScript: () => void;
   onToggleScript: (script: UserScript) => void;
@@ -29,6 +42,8 @@ interface ScriptListProps {
   onRemixScript?: (script: UserScript) => void;
   onOpenSettings?: () => void;
   onExportScript: (script: UserScript) => void;
+  onExportAllJson?: (scriptsToExport: UserScript[]) => void;
+  onExportAllZip?: (scriptsToExport: UserScript[]) => void;
   onImportFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
 }
 
@@ -53,15 +68,20 @@ function getScriptKind(script: UserScript): 'HUD' | 'CV' | null {
   return null;
 }
 
-function formatMatchPreview(matches: string[]): string {
-  if (!matches || matches.length === 0) return 'No match rules';
-  const preview = matches.slice(0, 2).join(', ');
-  return matches.length > 2 ? `${preview} +${matches.length - 2}` : preview;
+function formatMatchPreview(script: Pick<UserScript, 'matches' | 'includes'>): string {
+  const combined = [...(script.matches || []), ...(script.includes || [])].filter(Boolean);
+  if (combined.length === 0) return 'No match rules';
+  const preview = combined.slice(0, 2).join(', ');
+  return combined.length > 2 ? `${preview} +${combined.length - 2}` : preview;
 }
 
 export const ScriptList: React.FC<ScriptListProps> = ({
   scripts,
   enableStarterScripts = false,
+  userScriptsStatus,
+  importNotice,
+  onDismissImportNotice,
+  onRetrySyncUserScripts,
   onEditScript,
   onNewScript,
   onToggleScript,
@@ -70,6 +90,8 @@ export const ScriptList: React.FC<ScriptListProps> = ({
   onRemixScript,
   onOpenSettings,
   onExportScript,
+  onExportAllJson,
+  onExportAllZip,
   onImportFile,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -117,7 +139,8 @@ export const ScriptList: React.FC<ScriptListProps> = ({
       return (
         s.name.toLowerCase().includes(query) ||
         (s.description || '').toLowerCase().includes(query) ||
-        s.matches.some((m) => m.toLowerCase().includes(query))
+        s.matches.some((m) => m.toLowerCase().includes(query)) ||
+        (s.includes || []).some((m) => m.toLowerCase().includes(query))
       );
     });
   }, [visiblePool, searchQuery, selectedTag, statusFilter]);
@@ -170,16 +193,44 @@ export const ScriptList: React.FC<ScriptListProps> = ({
               />
             </div>
 
-            <label className="ui-btn-secondary">
+            <label
+              className="ui-btn-secondary"
+              title="Bulk import one or more .user.js, .json, or .zip files (Violentmonkey/Tampermonkey supported)"
+            >
               <Upload className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
               <span>Import</span>
               <input
                 type="file"
-                accept=".js,.user.js,.json"
+                multiple
+                accept=".js,.user.js,.json,.zip"
                 onChange={onImportFile}
                 className="hidden"
               />
             </label>
+
+            {visiblePool.length > 0 && onExportAllJson && (
+              <button
+                type="button"
+                onClick={() => onExportAllJson(visiblePool)}
+                title="Bulk export all custom scripts as JSON"
+                className="ui-btn-secondary"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>JSON</span>
+              </button>
+            )}
+
+            {visiblePool.length > 0 && onExportAllZip && (
+              <button
+                type="button"
+                onClick={() => onExportAllZip(visiblePool)}
+                title="Bulk export all custom scripts as a ZIP archive of .user.js files + JSON"
+                className="ui-btn-secondary"
+              >
+                <FileArchive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>ZIP</span>
+              </button>
+            )}
 
             <button type="button" onClick={onNewScript} className="ui-btn-primary">
               <Plus className="w-3.5 h-3.5" />
@@ -220,6 +271,68 @@ export const ScriptList: React.FC<ScriptListProps> = ({
         )}
       </div>
 
+      {/* Inline Status / Sync Warnings */}
+      {importNotice && (
+        <div
+          className={`mt-3 px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
+            importNotice.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'
+          }`}
+        >
+          <span>{importNotice.message}</span>
+          {onDismissImportNotice && (
+            <button
+              type="button"
+              onClick={onDismissImportNotice}
+              className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {userScriptsStatus && (!userScriptsStatus.available || userScriptsStatus.failedScripts.length > 0) && (
+        <div className="mt-3 px-3.5 py-2.5 rounded-xl border bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 text-xs flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              {!userScriptsStatus.available ? (
+                <>
+                  <div className="font-semibold">
+                    Chrome User Scripts runtime is disabled — scripts cannot execute on sites yet.
+                  </div>
+                  <div className="text-[11px] opacity-90">
+                    Open <strong>chrome://extensions</strong> → click <strong>Details</strong> on Autobrow → turn ON <strong>Allow User Scripts</strong> (and/or Developer Mode), then click Re-sync.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="font-semibold">
+                    {userScriptsStatus.failedScripts.length} userscript(s) failed to register with Chrome:
+                  </div>
+                  <div className="text-[11px] font-mono break-all opacity-90">
+                    {userScriptsStatus.failedScripts.map((f) => `${f.name}: ${f.error}`).join(' | ')}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+          {onRetrySyncUserScripts && (
+            <button
+              type="button"
+              onClick={onRetrySyncUserScripts}
+              className="ui-btn-secondary !py-1 !px-2.5 flex-shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Re-sync</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Hairline-Separated Sleek Script Rows */}
       <div className="flex-1 overflow-y-auto min-h-0 py-4 pr-0.5">
           {filteredScripts.length === 0 ? (
@@ -238,6 +351,8 @@ export const ScriptList: React.FC<ScriptListProps> = ({
           <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
             {filteredScripts.map((script) => {
               const kind = getScriptKind(script);
+              const isBuiltin = isBuiltinPortalScript(script);
+              const isBuiltinClean = isBuiltin && isBuiltinPortalScriptUnmodified(script);
               const RowIcon = kind === 'HUD' ? FileSpreadsheet : kind === 'CV' ? Sparkles : Code;
 
               return (
@@ -272,6 +387,23 @@ export const ScriptList: React.FC<ScriptListProps> = ({
                           v{script.version}
                         </span>
 
+                        {isBuiltin && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium flex-shrink-0 ${
+                              isBuiltinClean
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25'
+                            }`}
+                            title={
+                              isBuiltinClean
+                                ? 'Pre-loaded cross-browser module (runs natively in Chrome & Firefox MAIN world)'
+                                : 'Built-in script edited locally (runs via Chrome User Scripts)'
+                            }
+                          >
+                            {isBuiltinClean ? 'Built-in' : 'Built-in (Edited)'}
+                          </span>
+                        )}
+
                         {kind === 'HUD' && (
                           <span className="ui-badge-indigo font-mono flex-shrink-0">
                             HUD
@@ -288,9 +420,9 @@ export const ScriptList: React.FC<ScriptListProps> = ({
                       <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500 dark:text-slate-400 min-w-0">
                         <span
                           className="font-mono text-[11px] text-indigo-600 dark:text-indigo-300 flex-shrink-0 max-w-[260px] truncate"
-                          title={script.matches.join(', ')}
+                          title={[...script.matches, ...(script.includes || [])].join(', ')}
                         >
-                          {formatMatchPreview(script.matches)}
+                          {formatMatchPreview(script)}
                         </span>
                         {script.description && (
                           <>

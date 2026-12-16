@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.6.3';
+export const EXTENSION_VERSION = '1.6.4';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.6.4',
+    date: '2026-12-16',
+    title: 'Pre-Loaded Cross-Browser Portal Scripts & Bulk Import/Export',
+    tag: 'Latest',
+    highlights: [
+      'Pre-loaded all 11 refined Excise / SF / Punjab Highway portal userscripts as native cross-browser built-in modules executing in the page MAIN world on both Firefox MV2 and Chrome MV3, upgrading legacy imports in-place with zero eval() or dynamic innerHTML.',
+      'Fixed Chrome MV3 custom userscript registration for :port, ?query, and @include URLs and routed @grant none scripts to native MAIN world without Document.prototype.querySelector wrapping so jQuery, Kendo, and Angular selectors work reliably.',
+      'Added multi-file bulk import (.user.js, .js, Autobrow/Tampermonkey .json, Violentmonkey .zip) and 1-click bulk JSON/ZIP export in Scripts, plus Built-in status badges and Chrome userScripts diagnostics.',
+    ],
+  },
+  {
     version: '1.6.3',
     date: '2026-12-15',
     title: 'HIPT Empty-Table Placeholder Guard & DC Rate Square Filter Recovery',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added explicit verification that "No owner added yet." and "No occupier added yet." placeholder rows are cleared before confirming Add or allowing Save.',
       'Added DC Rate Square No single-square verification (col 1 check) with automatic clear-all and re-select recovery whenever a slow Mauza response leaves unfiltered squares in the rate table.',

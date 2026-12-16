@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig } from 'wxt';
 import { EXTENSION_VERSION } from './src/utils/version';
 
@@ -6,6 +8,19 @@ export default defineConfig({
   srcDir: 'src',
   modules: ['@wxt-dev/module-react'],
   imports: false,
+  hooks: {
+    'build:publicAssets': (_wxt, assets) => {
+      const builtinDir = path.resolve(process.cwd(), 'src', 'builtin-scripts');
+      if (!fs.existsSync(builtinDir)) return;
+      for (const file of fs.readdirSync(builtinDir)) {
+        if (!file.endsWith('.user.js')) continue;
+        assets.push({
+          absoluteSrc: path.join(builtinDir, file),
+          relativeDest: `builtin-scripts/${file}`,
+        });
+      }
+    },
+  },
   vite: ({ browser }) => ({
     build: {
       target: 'es2022',
@@ -53,6 +68,7 @@ export default defineConfig({
       },
       ...(isFirefox
         ? {
+            web_accessible_resources: ['builtin-scripts/*.user.js'],
             browser_specific_settings: {
               gecko: {
                 id: process.env.FIREFOX_EXTENSION_ID || 'autobrow@extension.local',

@@ -1,0 +1,1351 @@
+// ==UserScript==
+// @name         UIPT: Issue PT5 Challan Bulk + PIN-wise
+// @namespace    http://tampermonkey.net/
+// @version      2.0.1
+// @description  One panel, two modes: generate bulk bills page by page, or run PT5 Challan PIN by PIN. Live countdown, resume support, activity log.
+// @match        http://116.0.52.52:82/Property/SearchPropertyETI*
+// @run-at       document-idle
+// @grant        none
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    if (document.getElementById('eti-root')) return;
+    if (window.top !== window.self) return;
+    if (!document.body) return;
+
+    // =====================================================
+    // CONSTANTS
+    // =====================================================
+
+    const KEYS = {
+        page: 'SF_ETI_BULKBILL_LAST_PAGE',
+        prefs: 'SF_ETI_PREFS_V1',
+        pins: 'SF_ETI_PT5_PINS_V1'
+    };
+
+    // input id -> default value
+    const FIELDS = {
+        bCount: 10, bTimeout: 45000, bClose: 3000, bLoad: 10000, bSearch: 25000, // Bulk bill
+        tSearch: 25000, tMenu: 8000, tPT5: 2500, tGap: 1500      // PT5
+    };
+
+    // fixed PT5 pacing that rarely needs tuning
+    const PT5_FIXED = { afterSearch: 1500, afterMenu: 700, afterClear: 2000 };
+    const PREP = { afterSelect: 500, afterSearch: 1500 }; // bulk mode: auto “UnIssued” search
+    const MODAL_POLL = 500;
+    const LOG_LIMIT = 200;
+
+    const STEPS = {
+        bulk: ['Generate', 'Close', 'Next page'],
+        pt5: ['Search', 'Menu', 'PT5', 'Clear']
+    };
+
+    const STAT_LABELS = {
+        bulk: ['Billed', 'Page', 'Left'],
+        pt5: ['Done', 'Left', 'Total']
+    };
+
+    const DESCRIPTIONS = {
+        bulk: 'Generate bulk bills page by page and close each result modal. Searches UnIssued first if results aren’t showing.',
+        pt5: 'Search each PIN, open its action menu and click PT5 Challan.'
+    };
+
+    // =====================================================
+    // STORAGE (never throws)
+    // =====================================================
+
+    const store = {
+        get(key, fallback) {
+            try {
+                const value = localStorage.getItem(key);
+                return value == null ? fallback : JSON.parse(value);
+            } catch (e) { return fallback; }
+        },
+        set(key, value) {
+            try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ }
+        },
+        getPage() {
+            try { return parseInt(localStorage.getItem(KEYS.page), 10) || 0; } catch (e) { return 0; }
+        },
+        setPage(n) {
+            try { localStorage.setItem(KEYS.page, String(n)); } catch (e) { /* ignore */ }
+        },
+        clearPage() {
+            try { localStorage.removeItem(KEYS.page); } catch (e) { /* ignore */ }
+        }
+    };
+
+    // =====================================================
+    // UI (Shadow DOM keeps the page's CSS out of the panel)
+    // =====================================================
+
+    const STYLE = `
+:host { all: initial; }
+        * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+
+        .panel {
+            --ink: #17233a;
+            --ink-2: #44526b;
+            --mute: #6f7c91;
+            --line: #e3e8ef;
+            --wash: #f3f5f9;
+            --surface: #ffffff;
+            --teal: #0b7a66;
+            --teal-wash: #ddf2ec;
+            --amber: #92570a;
+            --amber-wash: #fcefd6;
+            --red: #b42318;
+            --red-wash: #fde7e4;
+            --focus: #2f6feb;
+            --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+            --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+
+            position: fixed;
+            left: 20px;
+            bottom: 20px;
+            width: 272px;
+            max-width: calc(100vw - 24px);
+            background: var(--surface);
+            color: var(--ink);
+            border: 1px solid var(--line);
+            border-radius: 16px;
+            box-shadow: 0 1px 2px rgba(16,24,40,.06), 0 14px 34px -10px rgba(16,24,40,.28);
+            font: 12.5px/1.4 var(--sans);
+            z-index: 2147483647;
+            overflow: hidden;
+        }
+
+        button, input, textarea, summary { font: inherit; color: inherit; }
+        button { cursor: pointer; }
+        button:disabled, input:disabled, textarea:disabled { cursor: not-allowed; opacity: .55; }
+        :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+        /* ---------- header ---------- */
+        header {
+            display: flex; align-items: center; justify-content: space-between;
+            height: 44px; padding: 0 6px 0 14px;
+            cursor: pointer; user-select: none;
+        }
+        .ttl { display: flex; align-items: center; gap: 8px; min-width: 0; }
+        .ttl strong { font-size: 13px; font-weight: 650; letter-spacing: -.1px; white-space: nowrap; }
+
+        .pill {
+            display: inline-flex; align-items: center; gap: 6px;
+            height: 20px; padding: 0 8px; border-radius: 10px;
+            background: var(--wash); color: var(--ink-2);
+            font-size: 11px; white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .pill i { width: 7px; height: 7px; border-radius: 50%; background: #9aa5b8; }
+        .panel[data-phase="running"] .pill { background: var(--teal-wash); color: var(--teal); }
+        .panel[data-phase="running"] .pill i { background: var(--teal); animation: pulse 1.4s ease-in-out infinite; }
+        .panel[data-phase="done"] .pill { background: var(--teal-wash); color: var(--teal); }
+        .panel[data-phase="done"] .pill i { background: var(--teal); }
+        .panel[data-phase="stopped"] .pill { background: var(--amber-wash); color: var(--amber); }
+        .panel[data-phase="stopped"] .pill i { background: var(--amber); }
+        .panel[data-phase="error"] .pill { background: var(--red-wash); color: var(--red); }
+        .panel[data-phase="error"] .pill i { background: var(--red); }
+        @keyframes pulse { 50% { opacity: .35; } }
+
+        .icons { display: flex; gap: 2px; }
+        .icon {
+            width: 28px; height: 28px; border: 0; border-radius: 8px;
+            background: transparent; color: var(--mute);
+            display: grid; place-items: center;
+            transition: background .15s, color .15s;
+        }
+        .icon:hover { background: var(--wash); color: var(--ink); }
+        .icon.close:hover { background: var(--red-wash); color: var(--red); }
+        .icon svg {
+            width: 16px; height: 16px; fill: none; stroke: currentColor;
+            stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+            transition: transform .3s cubic-bezier(.3,.7,.2,1);
+        }
+        .panel.open #chev { transform: rotate(180deg); }
+
+        .modes { padding: 0 14px 12px; }
+
+        /* ---------- collapsible body (grows upward from the bottom edge) ---------- */
+        .collapse {
+            display: grid; grid-template-rows: 0fr;
+            transition: grid-template-rows .3s cubic-bezier(.3,.7,.2,1);
+        }
+        .panel.open .collapse { grid-template-rows: 1fr; }
+        .collapse-in {
+            min-height: 0; overflow: hidden; visibility: hidden;
+            transition: visibility 0s linear .3s;
+        }
+        .panel.open .collapse-in { visibility: visible; transition-delay: 0s; }
+        .body {
+            padding: 14px; border-top: 1px solid var(--line);
+            max-height: calc(100vh - 160px); overflow-y: auto;
+        }
+
+        .mini { display: none; height: 3px; background: var(--wash); }
+        .mini i { display: block; height: 100%; width: 0; background: var(--teal); transition: width .25s; }
+        .panel[data-phase="running"]:not(.open) .mini { display: block; }
+
+        /* ---------- mode switch ---------- */
+        .tabs {
+            position: relative; display: grid; grid-template-columns: 1fr 1fr;
+            padding: 3px; background: var(--wash); border-radius: 11px;
+        }
+        .thumb {
+            position: absolute; top: 3px; bottom: 3px; left: 3px;
+            width: calc(50% - 3px); border-radius: 8px; background: var(--ink);
+            transition: transform .22s cubic-bezier(.3,.7,.2,1);
+        }
+        .panel[data-mode="pt5"] .thumb { transform: translateX(100%); }
+        .tab {
+            position: relative; z-index: 1; height: 28px; border: 0; background: transparent;
+            border-radius: 8px; font-weight: 600; font-size: 12px; color: var(--ink-2);
+            transition: color .18s;
+        }
+        .tab[aria-selected="true"] { color: #fff; }
+        .panel[data-phase="running"] .tabs { pointer-events: none; opacity: .55; }
+
+        .desc { margin: 0 0 12px; font-size: 12px; color: var(--ink-2); }
+
+        /* ---------- setup ---------- */
+        .setup { border: 0; padding: 0; margin: 0; min-width: 0; }
+        .panel[data-phase="running"]:not(.show-settings) .setup { display: none; }
+        .view { animation: viewin .18s ease; }
+        @keyframes viewin { from { opacity: 0; transform: translateY(3px); } }
+
+        .field-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 5px; }
+        label { font-size: 12px; font-weight: 600; color: var(--ink); }
+        label .muted { font-weight: 400; color: var(--mute); margin-left: 4px; }
+        .count { font-size: 11.5px; color: var(--mute); font-variant-numeric: tabular-nums; }
+
+        textarea, input[type="number"] {
+            width: 100%; border: 1px solid #d3dae5; border-radius: 8px;
+            background: #fff; padding: 8px 10px; color: var(--ink);
+        }
+        textarea { height: 92px; resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.55; }
+        input[type="number"] { height: 30px; font-variant-numeric: tabular-nums; }
+
+        .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .field label { display: block; margin-bottom: 5px; }
+
+        .row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 7px; }
+        .hint { font-size: 11.5px; color: var(--mute); }
+        .link {
+            border: 0; background: none; padding: 2px 0; color: var(--ink-2);
+            font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap;
+        }
+        .link:hover { color: var(--ink); }
+
+        .range { margin: 10px 0 0; font-size: 12px; color: var(--teal); font-weight: 600; min-height: 18px; }
+        .range.bad { color: var(--red); }
+
+        details.timing { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+        details.timing summary { cursor: pointer; font-weight: 600; font-size: 12px; color: var(--ink-2); list-style: none; display: flex; align-items: center; gap: 6px; }
+        details.timing summary::-webkit-details-marker { display: none; }
+        details.timing summary::before { content: "▸"; font-size: 10px; transition: transform .15s; }
+        details.timing[open] summary::before { transform: rotate(90deg); }
+        details.timing .grid2 { margin-top: 10px; }
+        details.timing .unit { color: var(--mute); font-weight: 400; }
+
+        /* ---------- run view ---------- */
+        .run { margin-bottom: 4px; }
+        .panel[data-phase="idle"] .run { display: none; }
+        .panel[data-phase="running"].show-settings .run { margin-bottom: 14px; }
+        .panel[data-phase="done"] .run,
+        .panel[data-phase="stopped"] .run,
+        .panel[data-phase="error"] .run { margin-bottom: 14px; }
+
+        .run-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+        .run-title { font-size: 14.5px; font-weight: 650; letter-spacing: -.2px; overflow-wrap: anywhere; }
+        .run-sub { color: var(--ink-2); font-size: 12px; margin-top: 1px; }
+        .clock {
+            font-family: var(--mono); font-size: 21px; font-weight: 600;
+            letter-spacing: -.5px; font-variant-numeric: tabular-nums; color: var(--ink); line-height: 1;
+        }
+        .panel:not([data-phase="running"]) .clock { display: none; }
+
+        .steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; gap: 6px; }
+        .step {
+            position: relative; flex: 1; height: 28px; border-radius: 8px; overflow: hidden;
+            background: var(--wash); color: var(--mute); border: 1px solid transparent;
+            display: flex; align-items: center; justify-content: center; font-size: 11px;
+        }
+        .step .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--teal-wash); }
+        .step .t { position: relative; }
+        .step.active { border-color: var(--teal); color: var(--ink); font-weight: 600; }
+        .step.done { background: var(--teal-wash); color: var(--teal); font-weight: 600; }
+        .step.done .t::before { content: "✓ "; }
+
+        .bar { height: 5px; background: var(--wash); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+        .bar i { display: block; height: 100%; width: 0; background: var(--teal); border-radius: 3px; transition: width .25s; }
+
+        .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+        .stat { background: var(--wash); border-radius: 8px; padding: 6px 8px; }
+        .stat b { display: block; font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+        .stat span { font-size: 10.5px; color: var(--mute); }
+
+        .run-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 11.5px; color: var(--mute); }
+        .run-foot b { font-family: var(--mono); font-weight: 600; color: var(--ink-2); }
+
+        /* ---------- actions ---------- */
+        .actions { display: flex; gap: 6px; margin-top: 12px; }
+        .btn {
+            flex: 1; height: 36px; border: 0; border-radius: 9px;
+            font-weight: 650; align-items: center; justify-content: center;
+            display: inline-flex; transition: filter .15s;
+        }
+        .btn:hover:not(:disabled) { filter: brightness(1.07); }
+        .btn.primary { background: var(--teal); color: #fff; }
+        .btn.danger { background: var(--red); color: #fff; }
+        .btn.ghost { background: var(--wash); color: var(--ink); flex: 0 0 auto; padding: 0 12px; }
+        .stop, .toggle { display: none; }
+        .panel[data-phase="running"] .start { display: none; }
+        .panel[data-phase="running"] .stop,
+        .panel[data-phase="running"] .toggle { display: inline-flex; }
+
+        .msg { margin: 8px 0 0; padding: 6px 9px; border-radius: 8px; background: var(--wash); color: var(--ink-2); font-size: 11.5px; overflow-wrap: anywhere; }
+        .msg:empty { display: none; }
+        .msg.ok { background: var(--teal-wash); color: #075c4c; }
+        .msg.warn { background: var(--amber-wash); color: var(--amber); }
+        .msg.error { background: var(--red-wash); color: var(--red); }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { animation: none !important; transition: none !important; }
+        }
+
+        /* ---------- activity log ---------- */
+        .log {
+            height: 108px; overflow: auto; margin-top: 10px; padding: 6px 8px;
+            background: var(--wash); border-radius: 8px;
+            font: 10.5px/1.5 var(--mono); color: var(--ink-2);
+        }
+        .log div { overflow-wrap: anywhere; }
+        .log .success { color: #075c4c; }
+        .log .warning { color: var(--amber); }
+        .log .error { color: var(--red); }
+        .logtools { display: flex; justify-content: space-between; margin-top: 6px; }
+    `;
+
+    const mountPanelTemplate = (targetRoot) => {
+        const styleEl = document.createElement('style');
+        styleEl.textContent = STYLE;
+        const tpl = document.createElement('template');
+        tpl.innerHTML = `
+<div class="panel" id="panel" data-phase="idle" data-mode="bulk">
+        <header id="head">
+            <div class="ttl">
+                <strong>Issue PT 5</strong>
+                <span class="pill"><i></i><span id="pillText">Idle</span></span>
+            </div>
+            <div class="icons">
+                <button class="icon" id="toggleOpen" type="button" aria-expanded="false" aria-controls="collapse" aria-label="Expand panel" title="Expand">
+                    <svg id="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+                </button>
+                <button class="icon close" id="closeBtn" type="button" aria-label="Close panel" title="Close">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+            </div>
+        </header>
+
+        <div class="modes">
+            <div class="tabs" role="tablist" aria-label="Automation mode" id="tabs">
+                <span class="thumb"></span>
+                <button class="tab" role="tab" id="tab-bulk" data-mode="bulk" aria-selected="true" type="button">Bulk bill</button>
+                <button class="tab" role="tab" id="tab-pt5" data-mode="pt5" aria-selected="false" type="button">PT5 by PIN</button>
+            </div>
+        </div>
+
+        <div class="collapse" id="collapse"><div class="collapse-in"><div class="body" id="body">
+
+            <p class="desc" id="desc"></p>
+
+            <fieldset class="setup" id="setup">
+
+                <div class="view" data-view="bulk">
+                    <div class="grid2">
+                        <div class="field"><label for="bStart">Start page</label><input id="bStart" type="number" min="1"></div>
+                        <div class="field"><label for="bCount">Bills to generate</label><input id="bCount" type="number" min="1"></div>
+                    </div>
+                    <p class="range" id="rangeNote"></p>
+                    <div class="row-between">
+                        <span class="hint" id="lastNote"></span>
+                        <button class="link" id="resetBulk" type="button">Reset progress</button>
+                    </div>
+                    <details class="timing">
+                        <summary>Timing <span class="unit">(milliseconds)</span></summary>
+                        <div class="grid2">
+                            <div class="field"><label for="bTimeout">Modal timeout</label><input id="bTimeout" type="number" min="0" step="1000"></div>
+                            <div class="field"><label for="bClose">After closing</label><input id="bClose" type="number" min="0" step="500"></div>
+                            <div class="field"><label for="bLoad">Page load</label><input id="bLoad" type="number" min="0" step="500"></div>
+                            <div class="field"><label for="bSearch">Search wait</label><input id="bSearch" type="number" min="0" step="1000"></div>
+                        </div>
+                    </details>
+                </div>
+
+                <div class="view" data-view="pt5" hidden>
+                    <div class="field-head">
+                        <label for="pins">PINs<span class="muted">one per line</span></label>
+                        <span class="count" id="pinCount">0 PINs</span>
+                    </div>
+                    <textarea id="pins" spellcheck="false" placeholder="Paste PINs here"></textarea>
+                    <div class="row-between">
+                        <span class="hint">Done PINs leave the list.</span>
+                        <button class="link" id="clearPins" type="button">Clear list</button>
+                    </div>
+                    <details class="timing">
+                        <summary>Timing <span class="unit">(milliseconds)</span></summary>
+                        <div class="grid2">
+                            <div class="field"><label for="tSearch">Search timeout</label><input id="tSearch" type="number" min="0" step="1000"></div>
+                            <div class="field"><label for="tMenu">Menu timeout</label><input id="tMenu" type="number" min="0" step="500"></div>
+                            <div class="field"><label for="tPT5">After PT5</label><input id="tPT5" type="number" min="0" step="500"></div>
+                            <div class="field"><label for="tGap">Between PINs</label><input id="tGap" type="number" min="0" step="500"></div>
+                        </div>
+                    </details>
+                </div>
+
+            </fieldset>
+
+            <div class="run" id="run">
+                <div class="run-top">
+                    <div>
+                        <div class="run-title" id="runTitle">Ready</div>
+                        <div class="run-sub" id="runSub"></div>
+                    </div>
+                    <div class="clock" id="clock" aria-label="Time left in this step">00:00</div>
+                </div>
+                <ol class="steps" id="steps"></ol>
+                <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="barWrap"><i id="bar"></i></div>
+                <div class="stats" id="stats"></div>
+                <div class="run-foot">
+                    <span>Elapsed <b id="elapsed">00:00</b></span>
+                </div>
+            </div>
+
+            <div class="actions">
+                <button class="btn primary start" id="startBtn" type="button">Start</button>
+                <button class="btn danger stop" id="stopBtn" type="button">Stop</button>
+                <button class="btn ghost toggle" id="toggleBtn" type="button" aria-expanded="false">Settings</button>
+            </div>
+
+            <p class="msg" id="msg" role="status" aria-live="polite"></p>
+
+            <details class="timing" id="logBox">
+                <summary>Activity log</summary>
+                <div class="log" id="log" role="log"></div>
+                <div class="logtools">
+                    <button class="link" id="copyLog" type="button">Copy log</button>
+                    <button class="link" id="clearLog" type="button">Clear log</button>
+                </div>
+            </details>
+
+        </div></div></div>
+
+        <div class="mini"><i id="miniBar"></i></div>
+    </div>
+        `;
+        targetRoot.appendChild(styleEl);
+        targetRoot.appendChild(tpl.content.cloneNode(true));
+    };
+
+    const host = document.createElement('div');
+    host.id = 'eti-root';
+    document.body.appendChild(host);
+
+    const root = host.attachShadow({ mode: 'open' });
+    mountPanelTemplate(root);
+
+    const $ = id => root.getElementById(id);
+    const panel = $('panel');
+
+    // =====================================================
+    // STATE
+    // =====================================================
+
+    let mode = 'bulk';
+    let phase = 'idle'; // idle | running | done | stopped | error
+
+    let runSeq = 0;
+    let activeRun = 0;   // id of the live run, 0 when nothing runs
+    let sleeper = null;  // { timer, resolve }
+    let tick = null;
+
+    let runStart = 0;
+    let runEnd = 0;
+    let step = { idx: -1, start: 0, deadline: 0 };
+
+    let queue = [];      // PT5 mode: PINs still to do
+    let bulkPage = 0;    // Bulk mode: page being billed
+    let bulkCount = 0;
+
+    const V = { title: 'Ready', sub: '', done: 0, total: 0, stats: ['0', '0', '0'] };
+
+    class Aborted extends Error {}
+
+    // =====================================================
+    // SMALL HELPERS
+    // =====================================================
+
+    function fmt(ms) {
+        const s = Math.max(0, Math.floor(ms / 1000));
+        return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    function say(text, kind) {
+        const el = $('msg');
+        el.textContent = text || '';
+        el.className = 'msg' + (kind ? ' ' + kind : '');
+    }
+
+    function log(message, type) {
+        const line = `[${new Date().toLocaleTimeString()}] ${message}`;
+        console.log('[ETI]', line);
+        const box = $('log');
+        const entry = document.createElement('div');
+        if (type) entry.className = type;
+        entry.textContent = line;
+        box.appendChild(entry);
+        while (box.children.length > LOG_LIMIT) box.removeChild(box.firstChild);
+        box.scrollTop = box.scrollHeight;
+    }
+
+    function num(id) {
+        const v = Number($(id).value);
+        return Number.isFinite(v) && v >= 0 ? v : FIELDS[id];
+    }
+
+    function plural(n, word) {
+        return n + ' ' + word + (n === 1 ? '' : 's');
+    }
+
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    function chk(id) {
+        if (activeRun !== id) throw new Aborted('stopped');
+    }
+
+    // =====================================================
+    // PAINT (called on every tick and on state changes)
+    // =====================================================
+
+    function paint() {
+        const now = Date.now();
+        const running = phase === 'running';
+        const remaining = step.deadline ? Math.max(0, step.deadline - now) : 0;
+
+        $('runTitle').textContent = V.title;
+        $('runSub').textContent = V.sub;
+        $('clock').textContent = fmt(remaining);
+        $('elapsed').textContent = fmt(runStart ? (running ? now : runEnd) - runStart : 0);
+
+        const activeIdx = running ? step.idx : (phase === 'done' ? 99 : -1);
+        [...$('steps').children].forEach((chip, i) => {
+            chip.classList.toggle('done', i < activeIdx);
+            chip.classList.toggle('active', running && i === step.idx);
+            const fill = chip.firstElementChild;
+            if (running && i === step.idx && step.deadline > step.start) {
+                fill.style.width = Math.min(100, ((now - step.start) / (step.deadline - step.start)) * 100) + '%';
+            } else {
+                fill.style.width = '0';
+            }
+        });
+
+        const pct = V.total > 0 ? Math.min(100, (V.done / V.total) * 100) : 0;
+        $('bar').style.width = pct + '%';
+        $('miniBar').style.width = pct + '%';
+        $('barWrap').setAttribute('aria-valuenow', String(Math.round(pct)));
+        [...$('stats').children].forEach((cell, i) => {
+            cell.firstElementChild.textContent = V.stats[i] != null ? V.stats[i] : '0';
+        });
+
+        const pill = {
+            idle: 'Idle',
+            running: V.total ? `${V.done}/${V.total} · ${fmt(remaining)}` : 'Running',
+            done: 'Done',
+            stopped: 'Stopped',
+            error: 'Needs attention'
+        };
+        $('pillText').textContent = pill[phase];
+    }
+
+    function buildRunLayout() {
+        const steps = $('steps');
+        steps.replaceChildren();
+        STEPS[mode].forEach(label => {
+            const li = document.createElement('li');
+            li.className = 'step';
+            const fill = document.createElement('span');
+            fill.className = 'fill';
+            const text = document.createElement('span');
+            text.className = 't';
+            text.textContent = label;
+            li.append(fill, text);
+            steps.appendChild(li);
+        });
+
+        const stats = $('stats');
+        stats.replaceChildren();
+        STAT_LABELS[mode].forEach(label => {
+            const cell = document.createElement('div');
+            cell.className = 'stat';
+            const value = document.createElement('b');
+            value.textContent = '0';
+            const caption = document.createElement('span');
+            caption.textContent = label;
+            cell.append(value, caption);
+            stats.appendChild(cell);
+        });
+    }
+
+    function refreshStats() {
+        V.stats = mode === 'bulk'
+            ? [String(V.done), String(bulkPage), String(Math.max(0, bulkCount - V.done))]
+            : [String(V.done), String(queue.length), String(V.total)];
+    }
+
+    function setPhase(next) {
+        phase = next;
+        panel.dataset.phase = next;
+        $('startBtn').textContent = next === 'idle' ? 'Start' : 'Start again';
+        $('tabs').querySelectorAll('.tab').forEach(t => { t.disabled = next === 'running'; });
+        $('setup').disabled = next === 'running';
+        if (next !== 'running') {
+            panel.classList.remove('show-settings');
+            $('toggleBtn').setAttribute('aria-expanded', 'false');
+            $('toggleBtn').textContent = 'Settings';
+        }
+    }
+
+    // =====================================================
+    // RUN ENGINE (shared by both modes)
+    // =====================================================
+
+    function beginRun() {
+        activeRun = ++runSeq;
+        runStart = Date.now();
+        runEnd = 0;
+        step = { idx: -1, start: 0, deadline: 0 };
+        setPhase('running');
+        clearInterval(tick);
+        tick = setInterval(paint, 200);
+        return activeRun;
+    }
+
+    function endRun(nextPhase, message, kind) {
+        activeRun = 0;
+        cancelSleep();
+        clearInterval(tick);
+        tick = null;
+        runEnd = Date.now();
+        step.deadline = 0;
+        setPhase(nextPhase);
+        if (nextPhase === 'done') V.title = 'Finished';
+        if (nextPhase === 'stopped') V.title = 'Stopped';
+        if (nextPhase === 'error') V.title = 'Couldn’t continue';
+        V.sub = '';
+        say(message, kind);
+        log(message, kind === 'error' ? 'error' : kind === 'warn' ? 'warning' : 'success');
+        paint();
+        refreshBulkNotes(true);
+    }
+
+    function setItem(title, sub, idx) {
+        V.title = title;
+        V.sub = sub || '';
+        step = { idx: idx, start: Date.now(), deadline: 0 };
+        paint();
+    }
+
+    function sleep(ms, label, idx) {
+        return new Promise(resolve => {
+            const now = Date.now();
+            step = { idx: idx, start: now, deadline: now + ms };
+            V.sub = label;
+            paint();
+            sleeper = {
+                resolve,
+                timer: setTimeout(() => { sleeper = null; resolve(true); }, ms)
+            };
+        });
+    }
+
+    function cancelSleep() {
+        if (sleeper) {
+            clearTimeout(sleeper.timer);
+            const resolve = sleeper.resolve;
+            sleeper = null;
+            resolve(false);
+        }
+    }
+
+    // fixed pause with countdown; throws Aborted if the run was stopped
+    async function pause(id, ms, label, idx) {
+        await sleep(ms, label, idx);
+        chk(id);
+    }
+
+    // polls until poll() returns a truthy value or the timeout passes (countdown shows the timeout)
+    async function waitFor(id, timeout, label, idx, poll, interval) {
+        const now = Date.now();
+        step = { idx: idx, start: now, deadline: now + timeout };
+        V.sub = label;
+        paint();
+        while (Date.now() < step.deadline) {
+            chk(id);
+            const result = poll();
+            if (result) return result;
+            await wait(interval);
+        }
+        chk(id);
+        return null;
+    }
+
+    function failRun(id, error, prefix) {
+        if (error instanceof Aborted || activeRun !== id) return;
+        console.error('[ETI]', error);
+        endRun('error', (prefix || '') + error.message, 'error');
+    }
+
+    function stopByUser() {
+        if (!activeRun) return;
+        const message = mode === 'bulk'
+            ? `Stopped after ${plural(V.done, 'bill')}. Progress is saved.`
+            : `Stopped. ${V.done} done, ${plural(queue.length, 'PIN')} left in the list.`;
+        endRun('stopped', message, 'warn');
+    }
+
+    // =====================================================
+    // SHARED PAGE HELPERS
+    // =====================================================
+
+    function visible(el) {
+        if (!el) return false;
+        const s = getComputedStyle(el);
+        return s.display !== 'none' && s.visibility !== 'hidden' && el.getClientRects().length > 0;
+    }
+
+    function setNativeValue(input, value) {
+        const descriptor = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+        if (!descriptor || !descriptor.set) throw new Error('Can’t set the input value.');
+        descriptor.set.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    // =====================================================
+    // MODE: BULK BILL
+    // =====================================================
+
+    const findPagerInput = () => document.querySelector('.k-pager-input input.k-textbox');
+
+    function getBulkButton() {
+        const b = document.getElementById('btnbulkissue');
+        return b && !b.disabled && b.offsetParent !== null ? b : null;
+    }
+
+    function getModalClose() {
+        const button = document.querySelector('a.modalCloseImg.simplemodal-close');
+        if (!button || !button.isConnected) return null;
+        const rect = button.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return null;
+        const style = getComputedStyle(button);
+        if (style.visibility === 'hidden' || style.display === 'none') return null;
+        return button;
+    }
+
+    function goToPage(n) {
+        const input = findPagerInput();
+        if (!input) return false;
+        input.focus();
+        setNativeValue(input, String(n));
+        ['keydown', 'keyup'].forEach(type => {
+            input.dispatchEvent(new KeyboardEvent(type, {
+                key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
+            }));
+        });
+        return true;
+    }
+
+    function readBulk() {
+        const start = parseInt($('bStart').value, 10);
+        const count = parseInt($('bCount').value, 10);
+        if (!Number.isInteger(start) || start < 1) return { err: 'Start page must be 1 or higher.' };
+        if (!Number.isInteger(count) || count < 1) return { err: 'Bills to generate must be 1 or more.' };
+        return { start, count, end: start + count - 1 };
+    }
+
+    function refreshBulkNotes(suggestStart) {
+        const last = store.getPage();
+        $('lastNote').textContent = `Last billed page: ${last || 'none'}`;
+
+        if (suggestStart && phase !== 'running') $('bStart').value = String(last + 1);
+
+        const note = $('rangeNote');
+        const r = readBulk();
+        if (r.err) {
+            note.textContent = r.err;
+            note.classList.add('bad');
+        } else {
+            note.textContent = `Bills pages ${r.start}–${r.end} (${plural(r.count, 'page')}).`;
+            note.classList.remove('bad');
+        }
+    }
+
+    function startBulk() {
+        const r = readBulk();
+        if (r.err) { say(r.err, 'error'); return; }
+
+        bulkPage = r.start;
+        bulkCount = r.count;
+        V.done = 0;
+        V.total = r.count;
+        refreshStats();
+        say('');
+
+        const T = { timeout: num('bTimeout'), close: num('bClose'), load: num('bLoad'), search: num('bSearch') };
+        log(`STARTED bulk bill: pages ${r.start}–${r.end}.`, 'success');
+        runBulk(beginRun(), r, T);
+    }
+
+    // Picks “UnIssued” in the Kendo bill-type dropdown (#ddlbill).
+    function selectUnissued() {
+        const select = document.getElementById('ddlbill');
+        if (!select) throw new Error('Bill type dropdown (#ddlbill) not found.');
+
+        let done = false;
+        try {
+            const widget = window.jQuery && window.jQuery(select).data('kendoDropDownList');
+            if (widget) {
+                widget.value('withoutbill');
+                widget.trigger('change');
+                done = true;
+            }
+        } catch (e) { /* fall back to the native select below */ }
+
+        if (!done) {
+            select.value = 'withoutbill';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        if (select.value !== 'withoutbill') throw new Error('Couldn’t select “UnIssued” in the bill type dropdown.');
+    }
+
+    // Runs when no results are showing, or results are showing but Bulk Bill isn't available.
+    async function prepareSearch(id, T, reason) {
+        log(`${reason} Selecting “UnIssued” and searching.`, 'warning');
+        say(`${reason} Searching UnIssued first.`, 'warn');
+
+        setItem('Getting ready', 'Selecting UnIssued', -1);
+        selectUnissued();
+        await pause(id, PREP.afterSelect, 'Selecting UnIssued', -1);
+
+        const search = document.querySelector('#btnSearch');
+        if (!search) throw new Error('Search button (#btnSearch) not found.');
+        search.click();
+        log('Search started.');
+        await pause(id, PREP.afterSearch, 'Searching', -1);
+
+        const ready = await waitFor(id, T.search, 'Waiting for results', -1,
+            () => findPagerInput() && getBulkButton(), 300);
+
+        if (!ready) {
+            throw new Error(`No Bulk Bill button within ${Math.round(T.search / 1000)} seconds of searching UnIssued. There may be no unissued bills.`);
+        }
+        log('UnIssued results ready.', 'success');
+        say('');
+    }
+
+    async function runBulk(id, R, T) {
+        try {
+            if (!findPagerInput()) {
+                await prepareSearch(id, T, 'No search results showing.');
+            } else if (!getBulkButton()) {
+                await prepareSearch(id, T, 'Bulk Bill button isn’t available.');
+            }
+
+            if (bulkPage !== 1) {
+                setItem(`Page ${bulkPage}`, 'Opening page', 2);
+                if (!goToPage(bulkPage)) throw new Error('Page number box not found.');
+                await pause(id, T.load, 'Opening page', 2);
+            }
+
+            while (V.done < R.count) {
+                chk(id);
+                refreshStats();
+                setItem(`Page ${bulkPage}`, 'Generating bill', 0);
+
+                const button = getBulkButton();
+                if (!button) throw new Error('Bulk Bill button is unavailable on page ' + bulkPage + '.');
+                button.click();
+                log(`Page ${bulkPage}: bulk bill requested.`);
+
+                const closeBtn = await waitFor(id, T.timeout, 'Waiting for result modal', 0, getModalClose, MODAL_POLL);
+                if (!closeBtn) throw new Error(`Result modal didn’t appear within ${Math.round(T.timeout / 1000)} seconds.`);
+
+                closeBtn.click();
+                log(`Page ${bulkPage}: modal closed.`);
+                await pause(id, T.close, 'Modal closed', 1);
+
+                store.setPage(bulkPage);
+                V.done++;
+                refreshStats();
+                log(`Page ${bulkPage} billed.`, 'success');
+                refreshBulkNotes(false);
+
+                if (V.done >= R.count) break;
+
+                bulkPage++;
+                setItem(`Page ${bulkPage}`, 'Opening page', 2);
+                if (!goToPage(bulkPage)) throw new Error('Page number box not found.');
+                await pause(id, T.load, 'Loading page', 2);
+            }
+
+            endRun('done', `${plural(V.done, 'bill')} generated (pages ${R.start}–${R.start + V.done - 1}). Progress is saved.`, 'ok');
+        } catch (error) {
+            failRun(id, error, `Page ${bulkPage}: `);
+        }
+    }
+
+    // =====================================================
+    // MODE: PT5 BY PIN
+    // =====================================================
+
+    const pinValue = v => String(v ?? '').trim();
+
+    function parsePins() {
+        return $('pins').value.split(/\r?\n/).map(pinValue).filter(Boolean);
+    }
+
+    function updatePinCount() {
+        $('pinCount').textContent = plural(parsePins().length, 'PIN');
+    }
+
+    function syncPinList() {
+        $('pins').value = queue.join('\n');
+        store.set(KEYS.pins, $('pins').value);
+        updatePinCount();
+    }
+
+    function getGrid() {
+        if (!window.jQuery) return null;
+        const el = document.querySelector('#grid');
+        return el ? window.jQuery(el).data('kendoGrid') : null;
+    }
+
+    function getRowPin(grid, row) {
+        try {
+            const data = grid.dataItem(row);
+            return data ? pinValue(data.Pin) : '';
+        } catch (e) { return ''; }
+    }
+
+    function getExactRow(pin, quiet) {
+        const grid = getGrid();
+        if (!grid || !grid.tbody) return null;
+        const matches = grid.tbody.find('tr').toArray().filter(row => getRowPin(grid, row) === pin);
+        if (matches.length !== 1) {
+            if (!quiet) log(`PIN ${pin}: expected one matching row, found ${matches.length}.`, 'error');
+            return null;
+        }
+        return { grid, row: matches[0] };
+    }
+
+    // Mouse click with real coordinates (ToggleMenu positions from the event).
+    function realClick(el) {
+        el.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const r = el.getBoundingClientRect();
+        const opts = {
+            bubbles: true, cancelable: true, view: window, button: 0,
+            clientX: r.left + r.width / 2, clientY: r.top + r.height / 2
+        };
+        ['mousedown', 'mouseup', 'click'].forEach(type => el.dispatchEvent(new MouseEvent(type, opts)));
+    }
+
+    const menuIsOpen = () => visible(document.querySelector('#contextMenu'));
+
+    async function closeMenu(id, reason) {
+        if (!menuIsOpen()) return true;
+        log(`Closing context menu (${reason}).`);
+
+        const menu = document.querySelector('#contextMenu');
+
+        const steps = [
+            ['mouse leave', () => {
+                [menu, menu.parentElement].filter(Boolean).forEach(t => {
+                    t.dispatchEvent(new MouseEvent('mouseout', {
+                        bubbles: true, cancelable: true, view: window, relatedTarget: document.body
+                    }));
+                    t.dispatchEvent(new MouseEvent('mouseleave', {
+                        bubbles: false, cancelable: true, view: window, relatedTarget: document.body
+                    }));
+                });
+                document.body.dispatchEvent(new MouseEvent('mousemove', {
+                    bubbles: true, view: window, clientX: 2, clientY: window.innerHeight - 2
+                }));
+            }],
+            ['outside click', () => {
+                const opts = {
+                    bubbles: true, cancelable: true, view: window, button: 0,
+                    clientX: 2, clientY: window.innerHeight - 2
+                };
+                ['mousedown', 'mouseup', 'click'].forEach(type =>
+                    document.body.dispatchEvent(new MouseEvent(type, opts))
+                );
+            }],
+            ['hide', () => {
+                if (window.jQuery) window.jQuery(menu).hide();
+                menu.style.display = 'none';
+            }]
+        ];
+
+        for (const [name, run] of steps) {
+            try { run(); } catch (e) { /* try next */ }
+            await wait(300);
+            chk(id);
+            if (!menuIsOpen()) {
+                log(`Menu closed via ${name}.`, 'success');
+                return true;
+            }
+        }
+        return false;
+    }
+
+    async function clearFilters(id, message, idx) {
+        const button = document.querySelector('#btnClear');
+        if (!visible(button) || button.disabled) throw new Error('Clear Filters button unavailable.');
+        log(message);
+        button.click();
+        await pause(id, PT5_FIXED.afterClear, 'Clearing filters', idx);
+    }
+
+    async function searchPin(id, pin, T) {
+        const input = document.querySelector('#txtPin');
+        const search = document.querySelector('#btnSearch');
+        if (!input || !search) throw new Error('PIN input or Search button missing.');
+
+        setItem(`PIN ${pin}`, 'Searching', 0);
+
+        if (!(await closeMenu(id, 'before search'))) throw new Error('Previous context menu is still open.');
+
+        setNativeValue(input, pin);
+        log(`Searching PIN ${pin}.`);
+
+        const oldGrid = getGrid();
+        const oldDataSource = oldGrid && oldGrid.dataSource;
+        let changed = false;
+        const handler = () => { changed = true; };
+
+        if (oldDataSource && oldDataSource.bind) {
+            oldDataSource.bind('change', handler);
+            oldDataSource.bind('requestEnd', handler);
+        }
+
+        try {
+            search.click();
+            await pause(id, PT5_FIXED.afterSearch, 'Searching', 0);
+
+            const found = await waitFor(id, T.search, 'Verifying result', 0, () => {
+                const result = getExactRow(pin, true);
+                // No grid before the search means any exact match is fresh.
+                const fresh = changed || !oldGrid || (result && result.grid !== oldGrid);
+                return result && fresh ? result : null;
+            }, 250);
+
+            if (!found) throw new Error(`Fresh search result not verified for PIN ${pin}.`);
+
+            await wait(400);
+            chk(id);
+            const confirmation = getExactRow(pin);
+            if (!confirmation) throw new Error(`Search result changed while verifying PIN ${pin}.`);
+
+            log(`Search verified for PIN ${pin}.`, 'success');
+            return confirmation;
+        } finally {
+            if (oldDataSource && oldDataSource.unbind) {
+                oldDataSource.unbind('change', handler);
+                oldDataSource.unbind('requestEnd', handler);
+            }
+        }
+    }
+
+    async function openMenu(id, pin, expectedRow, T) {
+        const current = getExactRow(pin);
+        if (!current || current.row !== expectedRow) throw new Error(`Row identity changed before action for PIN ${pin}.`);
+
+        const button = expectedRow.querySelector('button.btnAction[onclick*="ToggleMenu"]');
+        if (!visible(button)) throw new Error(`Action button unavailable for PIN ${pin}.`);
+
+        setItem(`PIN ${pin}`, 'Opening action menu', 1);
+
+        // A stale menu would carry the previous row's PT5 link.
+        if (!(await closeMenu(id, 'before opening'))) throw new Error('Stale context menu could not be closed.');
+
+        log(`Opening action menu for PIN ${pin}.`);
+        realClick(button);
+
+        const link = await waitFor(id, T.menu, 'Opening action menu', 1, () => {
+            const latest = getExactRow(pin);
+            if (!latest || latest.row !== expectedRow) throw new Error('Grid row changed while opening context menu.');
+            const a = document.querySelector('#contextMenu #li_pt10tax > a');
+            return menuIsOpen() && visible(a) ? a : null;
+        }, 150);
+
+        if (!link) {
+            const menu = document.querySelector('#contextMenu');
+            throw new Error(
+                menuIsOpen()
+                    ? 'Menu opened but PT5 Challan is not offered for this property.'
+                    : `PT5 menu did not open (menu exists=${!!menu}, onclick="${button.getAttribute('onclick')}").`
+            );
+        }
+
+        if (pinValue(link.textContent) !== 'PT5 Challan') throw new Error('Unexpected menu item.');
+
+        await pause(id, PT5_FIXED.afterMenu, 'Verifying menu', 1);
+
+        const finalCheck = getExactRow(pin);
+        if (!finalCheck || finalCheck.row !== expectedRow) throw new Error('PIN row changed before PT5 click.');
+
+        log(`PT5 menu verified for PIN ${pin}.`, 'success');
+        return link;
+    }
+
+    async function clickPT5(id, pin, link, expectedRow, T) {
+        const current = getExactRow(pin);
+        if (!current || current.row !== expectedRow) throw new Error(`Refusing PT5 click: row mismatch for PIN ${pin}.`);
+
+        const item = link.closest('li');
+        if (!visible(link) || !item || item.id !== 'li_pt10tax' || pinValue(link.textContent) !== 'PT5 Challan') {
+            throw new Error('PT5 link verification failed.');
+        }
+
+        log(`Clicking PT5 Challan for PIN ${pin}.`);
+        link.click();
+        await pause(id, T.pt5, 'Opening PT5 challan', 2);
+    }
+
+    function startPT5() {
+        queue = parsePins();
+        if (!queue.length) {
+            say('Paste at least one PIN to begin.', 'error');
+            $('pins').focus();
+            return;
+        }
+
+        V.done = 0;
+        V.total = queue.length;
+        refreshStats();
+        syncPinList();
+        say('');
+
+        const T = { search: num('tSearch'), menu: num('tMenu'), pt5: num('tPT5'), gap: num('tGap') };
+        log(`STARTED PT5: ${plural(queue.length, 'PIN')}.`, 'success');
+        runPT5(beginRun(), T);
+    }
+
+    async function runPT5(id, T) {
+        try {
+            // Start from a clean grid: clear any filters left from earlier searches.
+            setItem('Getting ready', 'Clearing filters', -1);
+            await closeMenu(id, 'before first PIN');
+            await clearFilters(id, 'Clearing filters before the first PIN.', -1);
+
+            while (queue.length) {
+                chk(id);
+                const pin = queue[0];
+                refreshStats();
+                setItem(`PIN ${pin}`, 'Searching', 0);
+                log(`===== ${V.done + 1}/${V.total}: ${pin} =====`);
+
+                const result = await searchPin(id, pin, T);
+                const link = await openMenu(id, pin, result.row, T);
+                await clickPT5(id, pin, link, result.row, T);
+
+                setItem(`PIN ${pin}`, 'Clearing filters', 3);
+                await closeMenu(id, 'after PT5 click');
+                await clearFilters(id, `Clearing filters after PIN ${pin}.`, 3);
+
+                queue.shift();
+                V.done++;
+                refreshStats();
+                syncPinList();
+                log(`PIN ${pin} completed.`, 'success');
+                say(`PIN ${pin} done. ${plural(queue.length, 'PIN')} left.`, 'ok');
+
+                if (queue.length) await pause(id, T.gap, 'Next PIN', 3);
+            }
+
+            endRun('done', `${V.done} of ${plural(V.total, 'PIN')} completed.`, 'ok');
+        } catch (error) {
+            const pin = queue[0] ? `PIN ${queue[0]}: ` : '';
+            failRun(id, error, pin);
+            if (activeRun === 0 && phase === 'error') log('Halted for safety. The failed PIN stays at the top of the list.', 'warning');
+        }
+    }
+
+    // =====================================================
+    // MODE SWITCHING
+    // =====================================================
+
+    const prefs = store.get(KEYS.prefs, {});
+
+    function savePrefs() {
+        const out = { mode };
+        Object.keys(FIELDS).forEach(id => { out[id] = $(id).value; });
+        store.set(KEYS.prefs, out);
+    }
+
+    function setMode(next, focusTab) {
+        if (phase === 'running') return;
+        mode = next;
+        panel.dataset.mode = next;
+
+        $('tabs').querySelectorAll('.tab').forEach(tab => {
+            const selected = tab.dataset.mode === next;
+            tab.setAttribute('aria-selected', String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+            if (selected && focusTab) tab.focus();
+        });
+        root.querySelectorAll('[data-view]').forEach(view => {
+            view.hidden = view.dataset.view !== next;
+        });
+
+        $('desc').textContent = DESCRIPTIONS[next];
+
+        if (phase !== 'idle') setPhase('idle');
+        V.title = 'Ready';
+        V.sub = '';
+        V.done = 0;
+        V.total = 0;
+        V.stats = ['0', '0', '0'];
+        runStart = 0;
+        runEnd = 0;
+        say('');
+
+        buildRunLayout();
+        refreshBulkNotes(true);
+        updatePinCount();
+        paint();
+        savePrefs();
+    }
+
+    // =====================================================
+    // EVENTS
+    // =====================================================
+
+    function setOpen(open) {
+        panel.classList.toggle('open', open);
+        const btn = $('toggleOpen');
+        btn.setAttribute('aria-expanded', String(open));
+        btn.setAttribute('aria-label', open ? 'Collapse panel' : 'Expand panel');
+        btn.title = open ? 'Collapse' : 'Expand';
+    }
+
+    const toggleOpen = () => setOpen(!panel.classList.contains('open'));
+
+    $('tabs').addEventListener('click', e => {
+        const tab = e.target.closest('.tab');
+        if (!tab) return;
+        if (tab.dataset.mode !== mode) setMode(tab.dataset.mode, false);
+        setOpen(true);
+    });
+
+    $('tabs').addEventListener('keydown', e => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        setMode(mode === 'bulk' ? 'pt5' : 'bulk', true);
+    });
+
+    $('startBtn').addEventListener('click', () => {
+        if (activeRun) return;
+        if (mode === 'bulk') startBulk(); else startPT5();
+    });
+
+    $('stopBtn').addEventListener('click', stopByUser);
+
+    $('toggleBtn').addEventListener('click', () => {
+        const open = panel.classList.toggle('show-settings');
+        $('toggleBtn').setAttribute('aria-expanded', String(open));
+        $('toggleBtn').textContent = open ? 'Hide settings' : 'Settings';
+    });
+
+    $('toggleOpen').addEventListener('click', toggleOpen);
+    $('head').addEventListener('click', e => { if (!e.target.closest('button')) toggleOpen(); });
+
+    $('closeBtn').addEventListener('click', () => {
+        if (activeRun) {
+            if (!window.confirm('A run is in progress. Stop it and close the panel?')) return;
+            activeRun = 0;
+            cancelSleep();
+        }
+        clearInterval(tick);
+        host.remove();
+    });
+
+    $('pins').addEventListener('input', () => {
+        store.set(KEYS.pins, $('pins').value);
+        updatePinCount();
+    });
+
+    $('clearPins').addEventListener('click', () => {
+        if (activeRun) return;
+        $('pins').value = '';
+        store.set(KEYS.pins, '');
+        updatePinCount();
+        say('PIN list cleared.');
+    });
+
+    $('resetBulk').addEventListener('click', () => {
+        if (activeRun) return;
+        store.clearPage();
+        refreshBulkNotes(true);
+        say('Progress reset. Next run starts at page 1.', 'ok');
+    });
+
+    $('clearLog').addEventListener('click', () => { $('log').replaceChildren(); });
+
+    $('copyLog').addEventListener('click', () => {
+        const text = [...$('log').children].map(x => x.textContent).join('\n');
+        const done = () => say('Log copied.', 'ok');
+        const fallback = () => {
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.style.cssText = 'position:fixed;opacity:0;';
+            document.body.appendChild(area);
+            area.select();
+            try { document.execCommand('copy'); done(); } catch (e) { say('Couldn’t copy the log.', 'error'); }
+            area.remove();
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, fallback);
+        } else {
+            fallback();
+        }
+    });
+
+    Object.keys(FIELDS).forEach(id => {
+        $(id).addEventListener('input', () => {
+            savePrefs();
+            if (mode === 'bulk') refreshBulkNotes(false);
+        });
+    });
+    $('bStart').addEventListener('input', () => refreshBulkNotes(false));
+
+    // =====================================================
+    // INIT
+    // =====================================================
+
+    Object.keys(FIELDS).forEach(id => {
+        const saved = prefs[id];
+        $(id).value = saved !== undefined && saved !== '' ? saved : FIELDS[id];
+    });
+
+    $('pins').value = store.get(KEYS.pins, '');
+
+    setPhase('idle');
+    setMode(prefs.mode === 'pt5' ? 'pt5' : 'bulk', false);
+    setOpen(false);
+    log('Issue PT 5 automation ready.', 'success');
+
+})();
