@@ -267,3 +267,31 @@ describe('Lightweight Visual Element Blocker Engine, Storage & Cloud Sync', () =
     }
   });
 });
+
+describe('v1.7.1 Element Picker direct injection & bundle hygiene', () => {
+  it('keeps element-blocker-picker.ts independent of webext/builtin-portal-scripts, auto-starts on injection, and applies CSS immediately', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const pickerSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/entrypoints/element-blocker-picker.ts'),
+      'utf8'
+    );
+    const backgroundSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/entrypoints/background.ts'),
+      'utf8'
+    );
+    const popupSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/entrypoints/popup/App.tsx'),
+      'utf8'
+    );
+
+    expect(pickerSource).not.toContain('../utils/webext');
+    expect(pickerSource).not.toContain('builtin-portal-scripts');
+    expect(pickerSource).toContain('applyElementBlockerStyle(');
+    expect(pickerSource).not.toContain('if (w.__autobrowPendingBlockerPickerStart)');
+    expect(pickerSource).toContain('instance.start();');
+
+    expect(backgroundSource).toContain('const targetTabId = message.tabId ?? sender.tab?.id;');
+    expect(popupSource).toContain("type: 'INJECT_ELEMENT_BLOCKER_PICKER'");
+  });
+});

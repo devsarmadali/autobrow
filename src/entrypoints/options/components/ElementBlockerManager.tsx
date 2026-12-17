@@ -6,7 +6,7 @@ import {
   sanitizeBlockSelector,
 } from '../../../utils/element-blocker';
 import { storage } from '../../../utils/storage';
-import { getExtApi, queryTabs, sendTabMessage } from '../../../utils/webext';
+import { getExtApi, queryTabs, sendRuntimeMessage, sendTabMessage } from '../../../utils/webext';
 import {
   Cloud,
   Crosshair,
@@ -152,11 +152,15 @@ export const ElementBlockerManager: React.FC<ElementBlockerManagerProps> = ({
     try {
       await Promise.resolve(api?.tabs?.update?.(targetTab.id, { active: true }));
     } catch {}
-    const res = await sendTabMessage(targetTab.id, { type: 'START_ELEMENT_BLOCKER_PICKER' });
+    let res = await sendRuntimeMessage({ type: 'INJECT_ELEMENT_BLOCKER_PICKER', tabId: targetTab.id });
+    if (!res?.success) {
+      const tabRes = await sendTabMessage(targetTab.id, { type: 'START_ELEMENT_BLOCKER_PICKER' });
+      if (tabRes?.success) res = tabRes;
+    }
     if (res?.success) {
       flashNotice('ok', `Picker opened on ${new URL(targetTab.url || '').hostname || 'tab'}.`);
     } else {
-      flashNotice('err', 'Reload the target webpage tab once, then click Pick Element.');
+      flashNotice('err', res?.error || 'Cannot inject picker on this page.');
     }
   };
 

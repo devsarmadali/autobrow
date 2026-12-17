@@ -2,6 +2,7 @@ import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
 import { ElementBlockScope } from '../types/script';
 import {
   applyElementBlockerStyle,
+  buildElementBlockerCss,
   buildScopeTarget,
   describeElementForRule,
   ELEMENT_BLOCKER_PREVIEW_STYLE_ID,
@@ -9,7 +10,32 @@ import {
   removeElementBlockerStyle,
   sanitizeBlockSelector,
 } from '../utils/element-blocker';
-import { sendRuntimeMessage } from '../utils/webext';
+
+/**
+ * Lightweight runtime message helper kept local to avoid pulling heavy utility modules
+ * into this injected picker script.
+ */
+async function sendBgMessage(message: any): Promise<any> {
+  const g = globalThis as any;
+  const api = g.browser ?? g.chrome;
+  if (!api?.runtime?.sendMessage) return null;
+  try {
+    if (g.browser?.runtime?.sendMessage) {
+      return await g.browser.runtime.sendMessage(message);
+    }
+    return await new Promise((resolve) => {
+      api.runtime.sendMessage(message, (res: any) => {
+        if (api.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(res);
+      });
+    });
+  } catch {
+    return null;
+  }
+}
 
 const PICKER_OVERLAY_ID = 'autobrow-eb-overlay';
 const PICKER_TOOLTIP_ID = 'autobrow-eb-tooltip';
@@ -520,7 +546,7 @@ class VisualElementBlockerPicker {
       const sourceUrl = window.location.href;
       const { hostname, urlPattern } = buildScopeTarget(sourceUrl, scope);
       const label = this.currentEl ? describeElementForRule(this.currentEl) : clean;
-      await sendRuntimeMessage({
+      const res = await sendBgMessage({
         type: 'ADD_ELEMENT_BLOCK_RULE',
         rule: {
           selector: clean,
@@ -532,6 +558,14 @@ class VisualElementBlockerPicker {
           enabled: true,
         },
       });
+      if (res?.enabled !== false && Array.isArray(res?.rules)) {
+        applyElementBlockerStyle(document, buildElementBlockerCss(res.rules, sourceUrl));
+      } else {
+        applyElementBlockerStyle(
+          document,
+          `${clean} { display: none !important; visibility: hidden !important; pointer-events: none !important; }`
+        );
+      }
       this.stop();
     });
 
@@ -553,8 +587,6 @@ export default defineUnlistedScript(() => {
     };
   }
 
-  if (w.__autobrowPendingBlockerPickerStart) {
-    delete w.__autobrowPendingBlockerPickerStart;
-    instance.start();
-  }
+  delete w.__autobrowPendingBlockerPickerStart;
+  instance.start();
 });

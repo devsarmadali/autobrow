@@ -599,14 +599,30 @@ async function handleMessage(
     }
 
     case 'INJECT_ELEMENT_BLOCKER_PICKER': {
-      if (!sender.tab?.id) return { success: false };
-      const res = await executeTabScript(sender.tab.id, { files: ['element-blocker-picker.js'] });
-      return { success: res !== null };
+      const targetTabId = message.tabId ?? sender.tab?.id;
+      if (!targetTabId) return { success: false, error: 'No target tab found.' };
+      try {
+        const res = await executeTabScript(targetTabId, { files: ['element-blocker-picker.js'] });
+        return res !== null
+          ? { success: true }
+          : { success: false, error: 'Cannot inject picker on this page.' };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Injection blocked on this page.' };
+      }
     }
 
     case 'ADD_ELEMENT_BLOCK_RULE': {
       const saved = await storage.saveElementBlockRule(message.rule);
-      return { success: true, rule: saved };
+      const [rules, settings] = await Promise.all([
+        storage.getElementBlockRules(),
+        storage.getSettings(),
+      ]);
+      return {
+        success: true,
+        rule: saved,
+        rules,
+        enabled: settings.enableElementBlocker !== false,
+      };
     }
 
     case 'GET_ELEMENT_BLOCK_RULES': {

@@ -346,9 +346,17 @@ export default function PopupApp() {
 
   async function handleStartElementBlockerPicker() {
     if (!currentTabId) return;
-    const res = await sendTabMessage(currentTabId, { type: 'START_ELEMENT_BLOCKER_PICKER' });
-    if (!res) {
-      flashMessage('Cannot block elements on protected browser page');
+    if (!currentUrl.startsWith('http://') && !currentUrl.startsWith('https://')) {
+      flashMessage('Element Blocker works on http/https web pages');
+      return;
+    }
+    let res = await sendRuntimeMessage({ type: 'INJECT_ELEMENT_BLOCKER_PICKER', tabId: currentTabId });
+    if (!res?.success) {
+      const tabRes = await sendTabMessage(currentTabId, { type: 'START_ELEMENT_BLOCKER_PICKER' });
+      if (tabRes?.success) res = tabRes;
+    }
+    if (!res?.success) {
+      flashMessage(res?.error || 'Cannot block elements on protected browser page');
     } else {
       window.close();
     }

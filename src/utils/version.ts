@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.0';
+export const EXTENSION_VERSION = '1.7.1';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.1',
+    date: '2026-12-17',
+    title: 'Direct Tab Injection & Instant Rule Apply for Visual Element Blocker',
+    tag: 'Latest',
+    highlights: [
+      'Fixed Pick Element failing on already-open tabs by injecting element-blocker-picker.js directly from background via message.tabId rather than requiring content.js to already be attached.',
+      'Removed heavy webext/builtin-portal-scripts transitive dependency from element-blocker-picker.ts so the injected picker stays lightweight and fast.',
+      'Applied updated element-blocker CSS directly to the active document upon saving a rule so already-open tabs hide picked elements immediately without a page reload.',
+    ],
+  },
+  {
     version: '1.7.0',
     date: '2026-12-17',
     title: 'Lightweight Visual Element Blocker & Google Drive Filter Sync',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added a lightweight uBlock-style Visual Element Blocker module that injects clean display:none CSS at document_start so picked elements never render on page load.',
       'Built an on-demand visual element picker with hover highlighting, parent/child depth stepping (mouse wheel or arrow keys), live match counter, preview-hide toggle, editable CSS selector, and scope selection (Domain, Exact URL, Prefix, All Sites).',

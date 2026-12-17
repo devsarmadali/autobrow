@@ -142,7 +142,7 @@ export type ExtensionMessage =
   | { type: 'INJECT_UTILITY_WIDGETS'; hardRefresh?: boolean; zoomProfiles?: boolean; openZoomPopover?: boolean }
   | { type: 'MOUNT_UTILITY_WIDGETS'; hardRefresh?: boolean; zoomProfiles?: boolean; openZoomPopover?: boolean }
   | { type: 'START_ELEMENT_BLOCKER_PICKER' }
-  | { type: 'INJECT_ELEMENT_BLOCKER_PICKER' }
+  | { type: 'INJECT_ELEMENT_BLOCKER_PICKER'; tabId?: number }
   | {
       type: 'ADD_ELEMENT_BLOCK_RULE';
       rule: Omit<ElementBlockRule, 'id' | 'createdAt' | 'updatedAt'> & { id?: string };
