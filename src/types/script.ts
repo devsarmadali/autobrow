@@ -1,5 +1,20 @@
 export type RunAt = 'document-start' | 'document-body' | 'document-end' | 'document-idle';
 
+export type ElementBlockScope = 'domain' | 'exact_url' | 'url_prefix' | 'all_sites';
+
+export interface ElementBlockRule {
+  id: string;
+  selector: string;
+  scope: ElementBlockScope;
+  hostname: string;
+  urlPattern: string;
+  sourceUrl: string;
+  label?: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ScriptMetadata {
   name: string;
   namespace?: string;
@@ -126,6 +141,15 @@ export type ExtensionMessage =
   | { type: 'INJECT_HIPT_HUD'; action?: 'mount' | 'mount_manual' | 'toggle' }
   | { type: 'INJECT_UTILITY_WIDGETS'; hardRefresh?: boolean; zoomProfiles?: boolean; openZoomPopover?: boolean }
   | { type: 'MOUNT_UTILITY_WIDGETS'; hardRefresh?: boolean; zoomProfiles?: boolean; openZoomPopover?: boolean }
+  | { type: 'START_ELEMENT_BLOCKER_PICKER' }
+  | { type: 'INJECT_ELEMENT_BLOCKER_PICKER' }
+  | {
+      type: 'ADD_ELEMENT_BLOCK_RULE';
+      rule: Omit<ElementBlockRule, 'id' | 'createdAt' | 'updatedAt'> & { id?: string };
+    }
+  | { type: 'GET_ELEMENT_BLOCK_RULES' }
+  | { type: 'DELETE_ELEMENT_BLOCK_RULE'; id: string }
+  | { type: 'TOGGLE_ELEMENT_BLOCK_RULE'; id: string; enabled: boolean }
   | { type: 'HARD_REFRESH_TAB'; tabId?: number }
   | { type: 'SET_TAB_ZOOM'; zoomFactor: number; tabId?: number }
   | { type: 'GET_TAB_ZOOM'; tabId?: number }

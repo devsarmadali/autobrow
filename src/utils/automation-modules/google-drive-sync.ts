@@ -12,8 +12,9 @@
  *   refreshes expired tokens, and polls lightweight Drive metadata across PCs.
  */
 
-import { UserScript, CVProfile, ScrapedDataset } from '../../types/script';
+import { UserScript, CVProfile, ScrapedDataset, ElementBlockRule } from '../../types/script';
 import { storage, ExtensionSettings, isStarterTemplateScript } from '../storage';
+import { mergeElementBlockRules } from '../element-blocker';
 import {
   ExcelBatchTask,
   getStoredActiveExcelTaskId,
@@ -61,6 +62,8 @@ export interface AutobrowCloudPayload {
   vault: any[];
   workflows: any[];
   datasets: ScrapedDataset[];
+  blockedElements?: ElementBlockRule[];
+  deletedBlockedElementIds?: Record<string, number>;
 }
 
 export const DEFAULT_GOOGLE_SYNC_CONFIG: GoogleSyncConfig = {
@@ -553,6 +556,8 @@ export class GoogleDriveSyncEngine {
       vault,
       workflows,
       datasets,
+      blockedElements,
+      deletedBlockedElementIds,
     ] = await Promise.all([
       this.getConfig(),
       storage.getScripts(),
@@ -565,6 +570,8 @@ export class GoogleDriveSyncEngine {
       storage.get<any[]>('autobrow_encrypted_vault', []),
       storage.get<any[]>('autobrow_workflows', []),
       storage.getDatasets(),
+      storage.getElementBlockRules(),
+      storage.getDeletedElementBlockIds(),
     ]);
 
     return {
@@ -584,6 +591,8 @@ export class GoogleDriveSyncEngine {
       vault,
       workflows,
       datasets,
+      blockedElements,
+      deletedBlockedElementIds,
     };
   }
 
@@ -879,6 +888,32 @@ export class GoogleDriveSyncEngine {
       ),
       mergeByIdArray('autobrow_datasets', remote.datasets),
     ]);
+
+    // 7. Visual Element Blocker rules & deletion tombstones
+    if (Array.isArray(remote.blockedElements) || remote.deletedBlockedElementIds) {
+      const localDeletedBlockIds = await storage.getDeletedElementBlockIds();
+      const mergedDeletedBlocks: Record<string, number> =
+        mergeMode === 'replace'
+          ? { ...(remote.deletedBlockedElementIds || {}) }
+          : { ...localDeletedBlockIds };
+      if (mergeMode === 'smart_merge' && remote.deletedBlockedElementIds) {
+        for (const [id, deletedAt] of Object.entries(remote.deletedBlockedElementIds)) {
+          if (!mergedDeletedBlocks[id] || deletedAt > mergedDeletedBlocks[id]) {
+            mergedDeletedBlocks[id] = deletedAt;
+          }
+        }
+      }
+      await storage.setDeletedElementBlockIds(mergedDeletedBlocks);
+
+      const localBlocks = await storage.getElementBlockRules();
+      const mergedBlocks = mergeElementBlockRules(
+        localBlocks,
+        remote.blockedElements,
+        mergedDeletedBlocks,
+        mergeMode
+      );
+      await storage.saveElementBlockRulesBulk(mergedBlocks, { syncCloud: false, replaceAll: true });
+    }
 
     const visibleScriptsCount = finalScripts.filter(
       (s) => effectiveSettings.enableStarterScripts || !isStarterTemplateScript(s)

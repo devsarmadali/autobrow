@@ -25,7 +25,7 @@ describe('v1.3.0 Behavior: On-Demand Excel HUD, Multi-Site Rules, 500-Row Limit,
   });
 
   it('keeps extension version unfrozen, synced with package.json, and tracks full release history', () => {
-    expect(EXTENSION_VERSION).toBe('1.6.6');
+    expect(EXTENSION_VERSION).toBe('1.7.0');
     expect(pkg.version).toBe(EXTENSION_VERSION);
     expect(getExtensionVersion()).toBe(EXTENSION_VERSION);
     expect(VERSION_HISTORY.length).toBeGreaterThanOrEqual(7);
@@ -43,6 +43,7 @@ describe('v1.3.0 Behavior: On-Demand Excel HUD, Multi-Site Rules, 500-Row Limit,
     const settings = await storage.getSettings();
     expect(settings.excelBatchAutoMount).toBe(false);
     expect(settings.hiptHudAutoMount).toBe(false);
+    expect(settings.enableElementBlocker).toBe(true);
     expect(settings.enableStarterScripts).toBe(false);
     expect(settings.excelMaxRows).toBe(500);
     expect(EXCEL_DEFAULT_MAX_ROWS).toBe(500);

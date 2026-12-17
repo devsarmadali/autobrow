@@ -305,6 +305,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
       const vault = await storage.get('autobrow_encrypted_vault', []);
       const workflows = await storage.get('autobrow_workflows', []);
       const datasets = await storage.get('autobrow_datasets', []);
+      const blockedElements = await storage.getElementBlockRules();
+      const deletedBlockedElementIds = await storage.getDeletedElementBlockIds();
 
       const backupData = {
         app: 'Autobrow',
@@ -320,6 +322,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
         workflows,
         macros: workflows,
         datasets,
+        blockedElements,
+        deletedBlockedElementIds,
       };
 
       if (encrypt) {
@@ -467,6 +471,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
         }
         if (Array.isArray(data.datasets)) {
           await storage.set('autobrow_datasets', data.datasets);
+        }
+        if (data.deletedBlockedElementIds && typeof data.deletedBlockedElementIds === 'object') {
+          await storage.setDeletedElementBlockIds(data.deletedBlockedElementIds);
+        }
+        if (Array.isArray(data.blockedElements)) {
+          await storage.saveElementBlockRulesBulk(data.blockedElements, { syncCloud: false });
         }
 
         setImportStatus('Complete backup restored successfully! Reloading...');

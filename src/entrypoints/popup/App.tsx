@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { storage, isStarterTemplateScript } from '../../utils/storage';
 import { doesScriptMatchUrl, isHiptTargetUrl } from '../../utils/matcher';
-import { UserScript } from '../../types/script';
+import { doesBlockRuleMatchUrl } from '../../utils/element-blocker';
+import { ElementBlockRule, UserScript } from '../../types/script';
 import { queryTabs, sendRuntimeMessage, sendTabMessage, storageLocalSet } from '../../utils/webext';
 import { getExtensionVersion } from '../../utils/version';
 import { GoogleDriveSyncEngine, GoogleUserProfile } from '../../utils/automation-modules/google-drive-sync';
@@ -66,6 +67,8 @@ export default function PopupApp() {
   const [enableStarterScripts, setEnableStarterScripts] = useState(false);
   const [enableHardRefreshWidget, setEnableHardRefreshWidget] = useState(false);
   const [enableZoomProfileWidget, setEnableZoomProfileWidget] = useState(false);
+  const [enableElementBlocker, setEnableElementBlocker] = useState(true);
+  const [blockedRules, setBlockedRules] = useState<ElementBlockRule[]>([]);
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const extensionVersion = useMemo(() => getExtensionVersion(), []);
 
@@ -99,11 +102,12 @@ export default function PopupApp() {
   }
 
   async function loadData() {
-    const [tabs, allScripts, settings, googleCfg] = await Promise.all([
+    const [tabs, allScripts, settings, googleCfg, blockerRules] = await Promise.all([
       queryTabs({ active: true, currentWindow: true }),
       storage.getScripts(),
       storage.getSettings(),
       GoogleDriveSyncEngine.getConfig(),
+      storage.getElementBlockRules(),
     ]);
 
     const activeTheme = settings?.theme || 'light';
@@ -112,6 +116,8 @@ export default function PopupApp() {
     setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
     setEnableHardRefreshWidget(Boolean(settings?.enableHardRefreshWidget));
     setEnableZoomProfileWidget(Boolean(settings?.enableZoomProfileWidget));
+    setEnableElementBlocker(settings?.enableElementBlocker !== false);
+    setBlockedRules(blockerRules);
     setGoogleUser(googleCfg?.signedIn && googleCfg.user ? googleCfg.user : null);
     setScripts(allScripts);
 
@@ -162,6 +168,11 @@ export default function PopupApp() {
   const isOnHiptSite = useMemo(
     () => isHiptTargetUrl(currentUrl),
     [currentUrl]
+  );
+
+  const matchedBlockedCount = useMemo(
+    () => blockedRules.filter((r) => r.enabled && doesBlockRuleMatchUrl(r, currentUrl)).length,
+    [blockedRules, currentUrl]
   );
 
   async function handleToggleScript(script: UserScript) {
@@ -331,6 +342,23 @@ export default function PopupApp() {
       });
     }
     flashMessage(`Zoom Profiles icon ${next ? 'enabled on all URLs' : 'hidden'}`);
+  }
+
+  async function handleStartElementBlockerPicker() {
+    if (!currentTabId) return;
+    const res = await sendTabMessage(currentTabId, { type: 'START_ELEMENT_BLOCKER_PICKER' });
+    if (!res) {
+      flashMessage('Cannot block elements on protected browser page');
+    } else {
+      window.close();
+    }
+  }
+
+  async function handleToggleElementBlocker() {
+    const next = !enableElementBlocker;
+    setEnableElementBlocker(next);
+    await storage.saveSettings({ enableElementBlocker: next });
+    flashMessage(next ? 'Visual Element Blocker enabled' : 'Visual Element Blocker paused');
   }
 
   async function handleStopRecording() {
@@ -844,6 +872,69 @@ export default function PopupApp() {
                   <span
                     className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition duration-150 ${
                       enableZoomProfileWidget ? 'translate-x-3' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Visual Element Blocker Row */}
+            <div className="px-3 py-2 flex items-center justify-between gap-2 transition-colors hover:bg-slate-50 dark:hover:bg-slate-850">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                    enableElementBlocker ? 'bg-rose-500' : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                />
+                <EyeOff className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                      Element Blocker
+                    </span>
+                    {blockedRules.length > 0 && (
+                      <span className="px-1.5 py-0 rounded-full text-[10px] font-mono bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                        {matchedBlockedCount > 0 ? `${matchedBlockedCount} here` : `${blockedRules.length}`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-4">
+                    Pick &amp; hide visual page elements
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openDashboard('element-blocker')}
+                  title="Manage blocked elements"
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors cursor-pointer"
+                >
+                  <Settings className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartElementBlockerPicker}
+                  title="Pick a visual element on this page to block"
+                  className={rowActionBtn}
+                >
+                  <Crosshair className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" />
+                  <span>Pick</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleElementBlocker}
+                  aria-label="Toggle Visual Element Blocker"
+                  title={enableElementBlocker ? 'Pause Element Blocker' : 'Enable Element Blocker'}
+                  className={`relative inline-flex h-4 w-7 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
+                    enableElementBlocker
+                      ? 'bg-rose-600 dark:bg-rose-500'
+                      : 'bg-slate-300 dark:bg-slate-700 ring-1 ring-inset ring-slate-400/30 dark:ring-slate-600/60'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition duration-150 ${
+                      enableElementBlocker ? 'translate-x-3' : 'translate-x-0'
                     }`}
                   />
                 </button>

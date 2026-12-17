@@ -598,6 +598,38 @@ async function handleMessage(
       return { success: res !== null };
     }
 
+    case 'INJECT_ELEMENT_BLOCKER_PICKER': {
+      if (!sender.tab?.id) return { success: false };
+      const res = await executeTabScript(sender.tab.id, { files: ['element-blocker-picker.js'] });
+      return { success: res !== null };
+    }
+
+    case 'ADD_ELEMENT_BLOCK_RULE': {
+      const saved = await storage.saveElementBlockRule(message.rule);
+      return { success: true, rule: saved };
+    }
+
+    case 'GET_ELEMENT_BLOCK_RULES': {
+      const [rules, settings] = await Promise.all([
+        storage.getElementBlockRules(),
+        storage.getSettings(),
+      ]);
+      return {
+        rules,
+        enabled: settings.enableElementBlocker !== false,
+      };
+    }
+
+    case 'DELETE_ELEMENT_BLOCK_RULE': {
+      await storage.deleteElementBlockRule(message.id);
+      return { success: true };
+    }
+
+    case 'TOGGLE_ELEMENT_BLOCK_RULE': {
+      await storage.toggleElementBlockRule(message.id, message.enabled);
+      return { success: true };
+    }
+
     case 'HARD_REFRESH_TAB': {
       const targetTabId = message.tabId ?? sender.tab?.id;
       if (!targetTabId) return { success: false };

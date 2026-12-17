@@ -1,7 +1,13 @@
-import { UserScript, CVProfile, ScriptLog, ScrapedDataset } from '../types/script';
+import { UserScript, CVProfile, ScriptLog, ScrapedDataset, ElementBlockRule } from '../types/script';
 import { sanitizeScriptCode } from './security';
 import { EXCEL_BATCH_MATCH_PATTERNS, EXCEL_BATCH_TARGET_URL, normalizeExcelUrlPatterns } from './matcher';
 import { sendRuntimeMessage } from './webext';
+import {
+  buildScopeTarget,
+  ELEMENT_BLOCKER_DELETED_KEY,
+  ELEMENT_BLOCKER_STORAGE_KEY,
+  sanitizeBlockSelector,
+} from './element-blocker';
 import {
   BUILTIN_PORTAL_SCRIPTS,
   findBuiltinPortalEntryByLegacyName,
@@ -18,6 +24,8 @@ const STORAGE_KEYS = {
   DATASETS: 'autobrow_datasets',
   MIGRATION_V13: 'autobrow_migration_v13_done',
   MIGRATION_V166: 'autobrow_migration_v166_done',
+  BLOCKED_ELEMENTS: ELEMENT_BLOCKER_STORAGE_KEY,
+  DELETED_BLOCKED_ELEMENTS: ELEMENT_BLOCKER_DELETED_KEY,
 };
 
 export const EXCEL_DEFAULT_MAX_ROWS = 500;
@@ -53,6 +61,8 @@ export interface ExtensionSettings {
   enableHardRefreshWidget?: boolean;
   /** When true, displays the tiny Per-URL Zoom Profiles mini-icon on all websites. */
   enableZoomProfileWidget?: boolean;
+  /** When true (default), Visual Element Blocker hides matching blocked DOM elements on matching URLs at document_start. */
+  enableElementBlocker?: boolean;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -67,6 +77,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   enableStarterScripts: false,
   enableHardRefreshWidget: false,
   enableZoomProfileWidget: false,
+  enableElementBlocker: true,
 };
 
 export const DEFAULT_CV_PROFILE: CVProfile = {
@@ -371,6 +382,7 @@ class ExtensionStorage {
   private inMemoryFallback = new Map<string, any>();
   private scriptsCache: UserScript[] | null = null;
   private settingsCache: ExtensionSettings | null = null;
+  private blockedElementsCache: ElementBlockRule[] | null = null;
 
   constructor() {
     if (typeof chrome !== 'undefined' && chrome?.storage?.onChanged?.addListener) {
@@ -378,6 +390,7 @@ class ExtensionStorage {
         if (areaName !== 'local') return;
         if (changes[STORAGE_KEYS.SCRIPTS]) this.scriptsCache = null;
         if (changes[STORAGE_KEYS.SETTINGS]) this.settingsCache = null;
+        if (changes[STORAGE_KEYS.BLOCKED_ELEMENTS]) this.blockedElementsCache = null;
       });
     }
   }
@@ -414,6 +427,7 @@ class ExtensionStorage {
   async set<T>(key: string, value: T): Promise<void> {
     if (key === STORAGE_KEYS.SCRIPTS) this.scriptsCache = null;
     if (key === STORAGE_KEYS.SETTINGS) this.settingsCache = null;
+    if (key === STORAGE_KEYS.BLOCKED_ELEMENTS) this.blockedElementsCache = null;
 
     if (this.hasChromeStorage()) {
       return new Promise((resolve) => {
@@ -435,6 +449,7 @@ class ExtensionStorage {
   async remove(key: string): Promise<void> {
     if (key === STORAGE_KEYS.SCRIPTS) this.scriptsCache = null;
     if (key === STORAGE_KEYS.SETTINGS) this.settingsCache = null;
+    if (key === STORAGE_KEYS.BLOCKED_ELEMENTS) this.blockedElementsCache = null;
 
     if (this.hasChromeStorage()) {
       return new Promise((resolve) => {
@@ -766,6 +781,199 @@ class ExtensionStorage {
     const profiles = await this.getCVProfiles();
     const filtered = profiles.filter((p) => p.id !== id);
     await this.set(STORAGE_KEYS.CV_PROFILES, filtered);
+  }
+
+  // --- Visual Element Blocker Rules (Synced with Google Drive alongside Scripts) ---
+
+  async getElementBlockRules(): Promise<ElementBlockRule[]> {
+    if (this.blockedElementsCache) {
+      return this.blockedElementsCache;
+    }
+    const raw = await this.get<ElementBlockRule[]>(STORAGE_KEYS.BLOCKED_ELEMENTS, []);
+    const normalized = Array.isArray(raw) ? raw.filter((r) => Boolean(r && r.id && r.selector)) : [];
+    this.blockedElementsCache = normalized;
+    return normalized;
+  }
+
+  async getDeletedElementBlockIds(): Promise<Record<string, number>> {
+    return this.get<Record<string, number>>(STORAGE_KEYS.DELETED_BLOCKED_ELEMENTS, {});
+  }
+
+  async setDeletedElementBlockIds(map: Record<string, number>): Promise<void> {
+    await this.set(STORAGE_KEYS.DELETED_BLOCKED_ELEMENTS, map);
+  }
+
+  private async unmarkDeletedElementBlockIds(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    const map = await this.getDeletedElementBlockIds();
+    let changed = false;
+    for (const id of ids) {
+      if (id && map[id] !== undefined) {
+        delete map[id];
+        changed = true;
+      }
+    }
+    if (changed) {
+      await this.set(STORAGE_KEYS.DELETED_BLOCKED_ELEMENTS, map);
+    }
+  }
+
+  async saveElementBlockRule(
+    input: Omit<ElementBlockRule, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+    options: { syncCloud?: boolean } = {}
+  ): Promise<ElementBlockRule> {
+    const selector = sanitizeBlockSelector(input.selector);
+    if (!selector) {
+      throw new Error('Invalid or unsafe CSS selector for Element Blocker.');
+    }
+
+    const scope = input.scope || 'domain';
+    const derived = buildScopeTarget(input.sourceUrl || input.urlPattern || input.hostname || '*', scope);
+    const hostname = (input.hostname || derived.hostname || '*').trim().toLowerCase();
+    const urlPattern = (input.urlPattern || derived.urlPattern || '*').trim();
+    const sourceUrl = String(input.sourceUrl || '').trim() || (urlPattern === '*' ? '' : urlPattern);
+    const now = Date.now();
+
+    const rules = [...(await this.getElementBlockRules())];
+    const existingIdx = rules.findIndex(
+      (r) =>
+        (input.id && r.id === input.id) ||
+        (r.selector === selector && r.scope === scope && r.urlPattern === urlPattern)
+    );
+
+    let saved: ElementBlockRule;
+    if (existingIdx >= 0) {
+      saved = {
+        ...rules[existingIdx],
+        selector,
+        scope,
+        hostname,
+        urlPattern,
+        sourceUrl: sourceUrl || rules[existingIdx].sourceUrl,
+        label: input.label !== undefined ? String(input.label).trim() : rules[existingIdx].label,
+        enabled: input.enabled !== undefined ? Boolean(input.enabled) : true,
+        updatedAt: now,
+      };
+      rules[existingIdx] = saved;
+    } else {
+      saved = {
+        id: input.id || `blk_${Math.random().toString(36).slice(2, 10)}_${now.toString(36)}`,
+        selector,
+        scope,
+        hostname,
+        urlPattern,
+        sourceUrl,
+        label: input.label ? String(input.label).trim() : undefined,
+        enabled: input.enabled !== undefined ? Boolean(input.enabled) : true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      rules.unshift(saved);
+    }
+
+    await this.set(STORAGE_KEYS.BLOCKED_ELEMENTS, rules);
+    this.blockedElementsCache = rules;
+    await this.unmarkDeletedElementBlockIds([saved.id]);
+    if (options.syncCloud !== false) {
+      this.notifyCloudSync();
+    }
+    return saved;
+  }
+
+  async saveElementBlockRulesBulk(
+    incoming: ElementBlockRule[],
+    options: { syncCloud?: boolean; replaceAll?: boolean } = {}
+  ): Promise<void> {
+    if (!Array.isArray(incoming)) return;
+    const now = Date.now();
+    const validIncoming: ElementBlockRule[] = [];
+    for (const raw of incoming) {
+      const sel = sanitizeBlockSelector(raw?.selector || '');
+      if (!sel) continue;
+      const scope = raw.scope || 'domain';
+      const derived = buildScopeTarget(raw.sourceUrl || raw.urlPattern || raw.hostname || '*', scope);
+      validIncoming.push({
+        ...raw,
+        id: raw.id || `blk_${Math.random().toString(36).slice(2, 10)}_${now.toString(36)}`,
+        selector: sel,
+        scope,
+        hostname: (raw.hostname || derived.hostname || '*').trim().toLowerCase(),
+        urlPattern: (raw.urlPattern || derived.urlPattern || '*').trim(),
+        sourceUrl: String(raw.sourceUrl || '').trim(),
+        enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : true,
+        createdAt: raw.createdAt || now,
+        updatedAt: raw.updatedAt || now,
+      });
+    }
+
+    if (options.replaceAll) {
+      await this.set(STORAGE_KEYS.BLOCKED_ELEMENTS, validIncoming);
+      this.blockedElementsCache = validIncoming;
+      if (options.syncCloud !== false) {
+        this.notifyCloudSync();
+      }
+      return;
+    }
+
+    if (validIncoming.length === 0) return;
+    const current = [...(await this.getElementBlockRules())];
+    for (const rule of validIncoming) {
+      const idx = current.findIndex(
+        (r) =>
+          r.id === rule.id ||
+          (r.selector === rule.selector && r.scope === rule.scope && r.urlPattern === rule.urlPattern)
+      );
+      if (idx >= 0) {
+        current[idx] = { ...current[idx], ...rule };
+      } else {
+        current.unshift(rule);
+      }
+    }
+    await this.set(STORAGE_KEYS.BLOCKED_ELEMENTS, current);
+    this.blockedElementsCache = current;
+    await this.unmarkDeletedElementBlockIds(validIncoming.map((r) => r.id));
+    if (options.syncCloud !== false) {
+      this.notifyCloudSync();
+    }
+  }
+
+  async toggleElementBlockRule(id: string, enabled: boolean): Promise<void> {
+    if (!id) return;
+    const rules = await this.getElementBlockRules();
+    const now = Date.now();
+    let changed = false;
+    const updated = rules.map((r) => {
+      if (r.id !== id) return r;
+      changed = true;
+      return { ...r, enabled: Boolean(enabled), updatedAt: now };
+    });
+    if (changed) {
+      await this.set(STORAGE_KEYS.BLOCKED_ELEMENTS, updated);
+      this.blockedElementsCache = updated;
+      this.notifyCloudSync();
+    }
+  }
+
+  async deleteElementBlockRule(id: string): Promise<void> {
+    await this.deleteElementBlockRulesBulk([id]);
+  }
+
+  async deleteElementBlockRulesBulk(ids: string[]): Promise<void> {
+    const idSet = new Set(ids.filter(Boolean));
+    if (idSet.size === 0) return;
+
+    const rules = await this.getElementBlockRules();
+    const filtered = rules.filter((r) => !idSet.has(r.id));
+    await this.set(STORAGE_KEYS.BLOCKED_ELEMENTS, filtered);
+    this.blockedElementsCache = filtered;
+
+    const deletedMap = await this.getDeletedElementBlockIds();
+    const deletedAt = Date.now();
+    for (const id of idSet) {
+      deletedMap[id] = deletedAt;
+    }
+    await this.set(STORAGE_KEYS.DELETED_BLOCKED_ELEMENTS, deletedMap);
+    this.notifyCloudSync();
   }
 
   // --- Per-Script GM Storage Bridge ---

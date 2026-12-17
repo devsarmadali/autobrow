@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { UserScript, CVProfile } from '../../types/script';
+import { ELEMENT_BLOCKER_STORAGE_KEY } from '../../utils/element-blocker';
 import { storage, isStarterTemplateScript } from '../../utils/storage';
 import { parseUserScript } from '../../utils/parser';
 import { validateScriptCode } from '../../utils/security';
@@ -47,6 +48,7 @@ import {
   ChevronDown,
   X,
   Cloud,
+  EyeOff,
 } from 'lucide-react';
 
 // Code-split heavy views and command palette for optimal initial paint performance
@@ -89,6 +91,9 @@ const BatchOrchestrator = React.lazy(() =>
 const TaskScheduler = React.lazy(() =>
   import('./components/TaskScheduler').then((m) => ({ default: m.TaskScheduler }))
 );
+const ElementBlockerManager = React.lazy(() =>
+  import('./components/ElementBlockerManager').then((m) => ({ default: m.ElementBlockerManager }))
+);
 
 function TabLoading() {
   return (
@@ -108,6 +113,7 @@ type NavigationTab =
   | 'macros'
   | 'batch'
   | 'scheduler'
+  | 'element-blocker'
   | 'datasets'
   | 'firewall'
   | 'diagnostics'
@@ -124,6 +130,7 @@ const VALID_TABS = new Set<NavigationTab>([
   'macros',
   'batch',
   'scheduler',
+  'element-blocker',
   'datasets',
   'firewall',
   'diagnostics',
@@ -158,6 +165,7 @@ export default function OptionsApp() {
   const [isPaletteOpen, setIsPaletteOpen] = useState<boolean>(false);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState<boolean>(false);
   const [enableStarterScripts, setEnableStarterScripts] = useState<boolean>(false);
+  const [blockedRulesCount, setBlockedRulesCount] = useState<number>(0);
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [userScriptsStatus, setUserScriptsStatus] = useState<UserScriptsSyncStatus | null>(null);
   const [importNotice, setImportNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -176,9 +184,11 @@ export default function OptionsApp() {
       storage.getSettings(),
       GoogleDriveSyncEngine.getConfig(),
       storage.get<UserScriptsSyncStatus | null>(USERSCRIPTS_STATUS_STORAGE_KEY, null),
-    ]).then(([loadedScripts, settings, gCfg, usStatus]) => {
+      storage.getElementBlockRules(),
+    ]).then(([loadedScripts, settings, gCfg, usStatus, blockerRules]) => {
       setScripts(loadedScripts);
       setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+      setBlockedRulesCount(blockerRules.length);
       setGoogleUser(gCfg?.signedIn && gCfg.user ? gCfg.user : null);
       if (usStatus) {
         setUserScriptsStatus(usStatus);
@@ -190,6 +200,15 @@ export default function OptionsApp() {
       applyTheme(settings?.theme || 'light');
     });
     checkPrefilledMatch();
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
+      const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+        if (areaName === 'local' && changes[ELEMENT_BLOCKER_STORAGE_KEY]) {
+          storage.getElementBlockRules().then((r) => setBlockedRulesCount(r.length));
+        }
+      };
+      chrome.storage.onChanged.addListener(listener);
+      return () => chrome.storage.onChanged.removeListener(listener);
+    }
   }, []);
 
   useEffect(() => {
@@ -284,14 +303,16 @@ export default function OptionsApp() {
   };
 
   async function loadData() {
-    const [loadedScripts, settings, gCfg, usStatus] = await Promise.all([
+    const [loadedScripts, settings, gCfg, usStatus, blockerRules] = await Promise.all([
       storage.getScripts(),
       storage.getSettings(),
       GoogleDriveSyncEngine.getConfig(),
       storage.get<UserScriptsSyncStatus | null>(USERSCRIPTS_STATUS_STORAGE_KEY, null),
+      storage.getElementBlockRules(),
     ]);
     setScripts(loadedScripts);
     setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+    setBlockedRulesCount(blockerRules.length);
     setGoogleUser(gCfg?.signedIn && gCfg.user ? gCfg.user : null);
     if (usStatus) setUserScriptsStatus(usStatus);
     applyTheme(settings?.theme || 'light');
@@ -768,6 +789,13 @@ export default function OptionsApp() {
       iconColor: 'text-violet-600 dark:text-violet-400',
     },
     {
+      id: 'element-blocker',
+      label: 'Element Blocker',
+      icon: EyeOff,
+      iconColor: 'text-rose-600 dark:text-rose-400',
+      count: blockedRulesCount,
+    },
+    {
       id: 'datasets',
       label: 'Datasets',
       icon: Database,
@@ -1196,6 +1224,12 @@ export default function OptionsApp() {
           {activeTab === 'scheduler' && (
             <div className="flex-1 h-full overflow-hidden min-w-0">
               <TaskScheduler scripts={scripts} />
+            </div>
+          )}
+
+          {activeTab === 'element-blocker' && (
+            <div className="flex-1 h-full overflow-hidden p-5 md:p-6 min-w-0">
+              <ElementBlockerManager onRulesCountChange={setBlockedRulesCount} />
             </div>
           )}
 

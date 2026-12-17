@@ -6,6 +6,12 @@ import {
   getBuiltinPortalEntry,
   isBuiltinPortalScriptUnmodified,
 } from '../utils/builtin-portal-scripts';
+import {
+  applyElementBlockerStyle,
+  buildElementBlockerCss,
+  ELEMENT_BLOCKER_STORAGE_KEY,
+  removeElementBlockerStyle,
+} from '../utils/element-blocker';
 
 let excelHudInjectionInFlight = false;
 let hiptHudInjectionInFlight = false;
@@ -19,7 +25,60 @@ let excelShortcutAttached = false;
 let recorderRuntimePromise: Promise<any> | null = null;
 let automationRuntimePromise: Promise<any> | null = null;
 let utilityWidgetInjectionInFlight = false;
+let elementBlockerPickerInFlight = false;
+let elementBlockerStorageHooked = false;
 const injectedBuiltinPortalIds = new Set<string>();
+
+function applyElementBlockerForUrl(targetUrl?: string) {
+  if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const url = targetUrl || window.location.href;
+  if (!url.startsWith('http')) return;
+  try {
+    chrome.storage.local.get(['autobrow_settings', ELEMENT_BLOCKER_STORAGE_KEY], (res) => {
+      if (chrome.runtime?.lastError) return;
+      const settings = res?.autobrow_settings;
+      if (settings && settings.enableElementBlocker === false) {
+        removeElementBlockerStyle(document);
+        return;
+      }
+      const rules = Array.isArray(res?.[ELEMENT_BLOCKER_STORAGE_KEY])
+        ? res[ELEMENT_BLOCKER_STORAGE_KEY]
+        : [];
+      const css = buildElementBlockerCss(rules, url);
+      applyElementBlockerStyle(document, css);
+    });
+  } catch {}
+}
+
+function attachElementBlockerStorageListener() {
+  if (elementBlockerStorageHooked) return;
+  if (typeof chrome === 'undefined' || !chrome.storage?.onChanged?.addListener) return;
+  elementBlockerStorageHooked = true;
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes.autobrow_settings || changes[ELEMENT_BLOCKER_STORAGE_KEY]) {
+      applyElementBlockerForUrl(window.location.href);
+    }
+  });
+}
+
+function triggerElementBlockerPicker() {
+  const w = window as any;
+  if (w.__autobrowElementBlockerPicker) {
+    w.__autobrowElementBlockerPicker.start();
+    return;
+  }
+  w.__autobrowPendingBlockerPickerStart = true;
+  if (elementBlockerPickerInFlight) return;
+  elementBlockerPickerInFlight = true;
+  if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
+    sendRuntimeMessage({ type: 'INJECT_ELEMENT_BLOCKER_PICKER' }).finally(() => {
+      elementBlockerPickerInFlight = false;
+    });
+  } else {
+    elementBlockerPickerInFlight = false;
+  }
+}
 
 function isHardRefreshUserScript(script: UserScript): boolean {
   const lowerName = (script.name || '').toLowerCase();
@@ -356,8 +415,15 @@ function listenForExtensionEvents() {
       return false;
     }
 
+    if (message.type === 'START_ELEMENT_BLOCKER_PICKER') {
+      waitForBody(() => triggerElementBlockerPicker());
+      sendResponse({ success: true });
+      return false;
+    }
+
     if (message.type === 'CHATGPT_ROUTE_CHANGED') {
       const nextUrl: string = message.url || window.location.href;
+      applyElementBlockerForUrl(nextUrl);
       const w = window as any;
       if (w.__autobrowHiptBridge) {
         w.__autobrowHiptBridge.handleRouteChange(nextUrl);
@@ -447,6 +513,8 @@ async function initContentScript() {
   }
 
   const currentUrl = window.location.href;
+  attachElementBlockerStorageListener();
+  applyElementBlockerForUrl(currentUrl);
 
   const hasActiveHiptBulkSession =
     isHiptTargetUrl(currentUrl) && hasActiveHiptAutonomousSession();

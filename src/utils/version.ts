@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.6.6';
+export const EXTENSION_VERSION = '1.7.0';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.0',
+    date: '2026-12-17',
+    title: 'Lightweight Visual Element Blocker & Google Drive Filter Sync',
+    tag: 'Latest',
+    highlights: [
+      'Added a lightweight uBlock-style Visual Element Blocker module that injects clean display:none CSS at document_start so picked elements never render on page load.',
+      'Built an on-demand visual element picker with hover highlighting, parent/child depth stepping (mouse wheel or arrow keys), live match counter, preview-hide toggle, editable CSS selector, and scope selection (Domain, Exact URL, Prefix, All Sites).',
+      'Added full management in the Toolbar Popup and Dashboard (Element Blocker tab) with global pause/enable toggle, per-rule enable/remove switches, JSON import/export, and automatic Google Drive AppData cloud sync alongside scripts (including deletion tombstones).',
+    ],
+  },
+  {
     version: '1.6.6',
     date: '2026-12-17',
     title: 'User-Initiated HIPT HUD, Session-Scoped Bulk Resume & Pending-Only Processing',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Gated HIPT Property HUD behind off-by-default hiptHudAutoMount setting (matching Excel Batch HUD) and disabled legacy built-in HIPT userscripts by default with one-time v1.6.6 upgrade migration.',
       'Set Single-mode singleAutoRun default to false so Punjab Highway pages never auto-fill uninvited; user-started Autonomous Bulk sessions stay active across back-and-forth URL transitions until stopped or browser close.',
