@@ -17,6 +17,7 @@ const STORAGE_KEYS = {
   SCRIPT_STORAGE_PREFIX: 'autobrow_gm_',
   DATASETS: 'autobrow_datasets',
   MIGRATION_V13: 'autobrow_migration_v13_done',
+  MIGRATION_V166: 'autobrow_migration_v166_done',
 };
 
 export const EXCEL_DEFAULT_MAX_ROWS = 500;
@@ -42,6 +43,8 @@ export interface ExtensionSettings {
   excelBatchUrlPatterns?: string[];
   /** When false (default), Excel Batch HUD never auto-opens on page load; user launches it manually via Popup or Alt+Shift+H. */
   excelBatchAutoMount?: boolean;
+  /** When false (default), HIPT Property HUD never auto-opens on page load unless user launches it manually or has an active autonomous bulk session in this browser session. */
+  hiptHudAutoMount?: boolean;
   /** Maximum spreadsheet rows loaded per Excel Batch session (default 500). */
   excelMaxRows?: number;
   /** When false (default), built-in starter/template scripts stay disabled unless enabled here or remixed into a custom script. */
@@ -59,6 +62,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   logRetentionLimit: 200,
   excelBatchUrlPatterns: [...EXCEL_BATCH_MATCH_PATTERNS],
   excelBatchAutoMount: false,
+  hiptHudAutoMount: false,
   excelMaxRows: EXCEL_DEFAULT_MAX_ROWS,
   enableStarterScripts: false,
   enableHardRefreshWidget: false,
@@ -486,6 +490,23 @@ class ExtensionStorage {
             };
             modified = true;
           }
+        }
+      }
+    }
+
+    // One-time v1.6.6 migration: disable legacy built-in HIPT userscripts by default so
+    // they never auto-fill Punjab Highway forms behind the scenes unless re-enabled explicitly.
+    const migratedV166 = await this.get<boolean>(STORAGE_KEYS.MIGRATION_V166, false);
+    if (!migratedV166) {
+      await this.set(STORAGE_KEYS.MIGRATION_V166, true);
+      for (let i = 0; i < scripts.length; i++) {
+        const s = scripts[i];
+        if (
+          (s.id === 'builtin-hipt-add-property' || s.id === 'builtin-hipt-owner-occupier') &&
+          s.enabled
+        ) {
+          scripts[i] = { ...s, enabled: false };
+          modified = true;
         }
       }
     }

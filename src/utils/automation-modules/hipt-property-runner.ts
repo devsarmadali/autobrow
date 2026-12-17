@@ -16,6 +16,7 @@ import {
   buildUpdatedHiptCsv,
   DEFAULT_HIPT_STATIC_CONFIG,
   formatCnicDashed,
+  formatStatusForSheet,
   HIPT_DROPDOWN_CATALOG,
   HiptBulkUnitRecord,
   HiptFieldAuditItem,
@@ -71,6 +72,7 @@ const STORAGE_KEYS = {
   MODE: 'autobrow_hipt_mode_v1',
   LEDGER: 'autobrow_hipt_completed_ledger_v1',
   AUTO_RUN: 'autobrow_hipt_autonomous_active_v1',
+  MIGRATION_V166: 'autobrow_hipt_migration_v166_done',
 };
 
 const PLACEHOLDER_REGEX = /^(please\s*select|--|choose)/i;
@@ -339,6 +341,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 .badge.filled { background: var(--blue-wash); color: var(--blue); }
 .badge.saved { background: var(--teal-wash); color: var(--teal); }
 .badge.error { background: var(--red-wash); color: var(--red); }
+.badge.skipped { background: var(--amber-wash); color: var(--amber); }
 
 .msg {
   margin: 8px 0 0;
@@ -538,6 +541,15 @@ export class HiptPropertyRunner {
         const parsed = JSON.parse(rawCfg);
         this.config = { ...DEFAULT_HIPT_STATIC_CONFIG, ...parsed };
       }
+      if (localStorage.getItem(STORAGE_KEYS.MIGRATION_V166) !== '1') {
+        localStorage.setItem(STORAGE_KEYS.MIGRATION_V166, '1');
+        if (this.config.singleAutoRun) {
+          this.config.singleAutoRun = false;
+          if (rawCfg) {
+            localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(this.config));
+          }
+        }
+      }
       const rawLedger = localStorage.getItem(STORAGE_KEYS.LEDGER);
       if (rawLedger) {
         const parsedLedger = JSON.parse(rawLedger);
@@ -613,6 +625,7 @@ export class HiptPropertyRunner {
         STORAGE_KEYS.CONFIG,
         STORAGE_KEYS.MODE,
         STORAGE_KEYS.CATALOG,
+        STORAGE_KEYS.MIGRATION_V166,
       ]);
 
       let changed = false;
@@ -638,6 +651,16 @@ export class HiptPropertyRunner {
       if (data[STORAGE_KEYS.CONFIG] && typeof data[STORAGE_KEYS.CONFIG] === 'object' && !hasLsCfg) {
         this.config = { ...DEFAULT_HIPT_STATIC_CONFIG, ...data[STORAGE_KEYS.CONFIG] };
         changed = true;
+      }
+
+      if (!data[STORAGE_KEYS.MIGRATION_V166]) {
+        const updates: Record<string, any> = { [STORAGE_KEYS.MIGRATION_V166]: true };
+        if (this.config.singleAutoRun || data[STORAGE_KEYS.CONFIG]?.singleAutoRun) {
+          this.config.singleAutoRun = false;
+          updates[STORAGE_KEYS.CONFIG] = this.config;
+          changed = true;
+        }
+        this.extStorageSet(updates);
       }
 
       const hasLsCat = typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEYS.CATALOG);
@@ -3303,13 +3326,20 @@ export class HiptPropertyRunner {
     return this.bulkState.records[idx] || null;
   }
 
+  private isRecordStrictlyPending(rec: HiptBulkUnitRecord | null | undefined): boolean {
+    if (!rec || rec.status !== 'pending') return false;
+    const ledgerKey = normalizeUnitKey(rec.unitKey);
+    if (ledgerKey && Boolean(this.completedLedger[ledgerKey])) return false;
+    return true;
+  }
+
   private findNextPendingIndex(): number {
     const { records, activeIndex } = this.bulkState;
     for (let i = activeIndex; i < records.length; i++) {
-      if (records[i].status === 'pending' || records[i].status === 'error') return i;
+      if (this.isRecordStrictlyPending(records[i])) return i;
     }
     for (let i = 0; i < records.length; i++) {
-      if (records[i].status === 'pending' || records[i].status === 'error') return i;
+      if (this.isRecordStrictlyPending(records[i])) return i;
     }
     return -1;
   }
@@ -3341,16 +3371,19 @@ export class HiptPropertyRunner {
     }
     const ledgerKey = normalizeUnitKey(rec.unitKey);
     const alreadyDone = rec.status === 'saved' || (ledgerKey !== '' && Boolean(this.completedLedger[ledgerKey]));
-    if (alreadyDone) {
+    if (!this.isRecordStrictlyPending(rec)) {
+      const unitDesc = `${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`} (Prop ${rec.unit.propertyNo || '—'})`;
+      const reasonMsg = alreadyDone
+        ? `Unit ${unitDesc} is already marked DONE. Fill it again anyway?`
+        : `Unit ${unitDesc} has status "${formatStatusForSheet(rec.status)}" (only Pending rows are processed by default). Fill it anyway?`;
       const confirmed =
         typeof window !== 'undefined' && typeof window.confirm === 'function'
-          ? window.confirm(
-              `Unit ${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`} (Prop ${rec.unit.propertyNo || '—'}) is already marked DONE. Fill it again anyway?`
-            )
+          ? window.confirm(reasonMsg)
           : false;
       if (!confirmed) {
-        this.setStatus(`Skipped already-done unit ${rec.unitKey || ''}.`.trim(), 'warn');
-        this.addLog(`Blocked duplicate fill for ${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`}.`, 'warn');
+        const statusLabel = alreadyDone ? 'already-done' : formatStatusForSheet(rec.status).toLowerCase();
+        this.setStatus(`Skipped ${statusLabel} unit ${rec.unitKey || ''}. Only Pending rows run by default.`.trim(), 'warn');
+        this.addLog(`Skipped non-pending unit ${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`} (${statusLabel}).`, 'warn');
         return;
       }
     }
@@ -3406,12 +3439,14 @@ export class HiptPropertyRunner {
 
         this.bulkState.activeIndex = nextIdx;
         const rec = this.bulkState.records[nextIdx];
-        const ledgerKey = normalizeUnitKey(rec.unitKey);
-        if (ledgerKey && this.completedLedger[ledgerKey] && rec.status !== 'error') {
-          rec.status = 'saved';
-          rec.updatedAt = this.completedLedger[ledgerKey].savedAt;
-          this.saveBulkState();
-          this.renderBulkQueue();
+        if (!this.isRecordStrictlyPending(rec)) {
+          const ledgerKey = normalizeUnitKey(rec.unitKey);
+          if (ledgerKey && this.completedLedger[ledgerKey] && rec.status === 'pending') {
+            rec.status = 'saved';
+            rec.updatedAt = this.completedLedger[ledgerKey].savedAt;
+            this.saveBulkState();
+            this.renderBulkQueue();
+          }
           continue;
         }
 
@@ -4228,8 +4263,8 @@ export class HiptPropertyRunner {
       this.sheetWrapEl.hidden = sheetNames.length <= 1;
     }
 
-    const counts = { total: records.length, pending: 0, filled: 0, saved: 0, error: 0 };
-    for (const r of records) counts[r.status]++;
+    const counts: Record<string, number> = { total: records.length, pending: 0, filled: 0, saved: 0, error: 0, skipped: 0 };
+    for (const r of records) counts[r.status] = (counts[r.status] || 0) + 1;
     for (const [k, v] of Object.entries(counts)) {
       if (this.statsEls[k]) this.statsEls[k].textContent = String(v);
     }
@@ -4262,7 +4297,7 @@ export class HiptPropertyRunner {
         ),
         this.el('span', {
           className: `badge ${rec.status}`,
-          text: rec.status === 'saved' ? 'Done' : rec.status,
+          text: rec.status === 'saved' ? 'Done' : rec.status === 'skipped' ? 'Skipped' : rec.status,
         })
       );
       item.addEventListener('click', () => {

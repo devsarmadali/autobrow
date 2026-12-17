@@ -13,6 +13,7 @@ let excelAutoMountTimer: number | null = null;
 let lastExcelToggleAt = 0;
 let hasMatchedExcelScriptOnPage = false;
 let allowExcelAutoMountOnPage = false;
+let allowHiptAutoMountOnPage = false;
 let configuredExcelUrlPatterns: string[] | undefined = undefined;
 let excelShortcutAttached = false;
 let recorderRuntimePromise: Promise<any> | null = null;
@@ -142,6 +143,17 @@ function triggerExcelHudAction(action: 'mount' | 'mount_manual' | 'toggle' = 'mo
     });
   } else {
     excelHudInjectionInFlight = false;
+  }
+}
+
+function hasActiveHiptAutonomousSession(): boolean {
+  try {
+    return (
+      typeof window.sessionStorage !== 'undefined' &&
+      window.sessionStorage.getItem('autobrow_hipt_autonomous_active_v1') === '1'
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -349,12 +361,16 @@ function listenForExtensionEvents() {
       const w = window as any;
       if (w.__autobrowHiptBridge) {
         w.__autobrowHiptBridge.handleRouteChange(nextUrl);
-      } else if (isHiptTargetUrl(nextUrl)) {
+      } else if (
+        isHiptTargetUrl(nextUrl) &&
+        (hasActiveHiptAutonomousSession() || allowHiptAutoMountOnPage)
+      ) {
         waitForBody(() => triggerHiptHudAction('mount'));
       }
       sendRuntimeMessage<{
         scripts?: UserScript[];
         excelAutoMount?: boolean;
+        hiptAutoMount?: boolean;
         excelUrlPatterns?: string[];
       }>({ type: 'GET_SCRIPTS_FOR_URL', url: nextUrl }).then((res) => {
         if (!res) {
@@ -364,6 +380,10 @@ function listenForExtensionEvents() {
           return;
         }
         allowExcelAutoMountOnPage = Boolean(res.excelAutoMount);
+        allowHiptAutoMountOnPage = Boolean(res.hiptAutoMount);
+        if (!w.__autobrowHiptBridge && allowHiptAutoMountOnPage && isHiptTargetUrl(nextUrl)) {
+          waitForBody(() => triggerHiptHudAction('mount'));
+        }
         if (Array.isArray(res.excelUrlPatterns)) {
           configuredExcelUrlPatterns = res.excelUrlPatterns;
         }
@@ -428,7 +448,9 @@ async function initContentScript() {
 
   const currentUrl = window.location.href;
 
-  if (isHiptTargetUrl(currentUrl)) {
+  const hasActiveHiptBulkSession =
+    isHiptTargetUrl(currentUrl) && hasActiveHiptAutonomousSession();
+  if (hasActiveHiptBulkSession) {
     waitForBody(() => triggerHiptHudAction('mount'));
   }
 
@@ -437,6 +459,7 @@ async function initContentScript() {
       scripts?: UserScript[];
       hasActiveRecording?: boolean;
       excelAutoMount?: boolean;
+      hiptAutoMount?: boolean;
       excelUrlPatterns?: string[];
       enableHardRefreshWidget?: boolean;
       enableZoomProfileWidget?: boolean;
@@ -444,6 +467,11 @@ async function initContentScript() {
       type: 'GET_SCRIPTS_FOR_URL',
       url: currentUrl,
     });
+
+    allowHiptAutoMountOnPage = Boolean(response?.hiptAutoMount);
+    if (!hasActiveHiptBulkSession && allowHiptAutoMountOnPage && isHiptTargetUrl(currentUrl)) {
+      waitForBody(() => triggerHiptHudAction('mount'));
+    }
 
     if (response?.enableHardRefreshWidget || response?.enableZoomProfileWidget) {
       waitForBody(() => {

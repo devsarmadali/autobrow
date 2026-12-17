@@ -20,6 +20,7 @@ import {
   normalizePositiveAreaValue,
   parseRowsToHiptUnits,
   parseShareFraction,
+  parseUnitStatus,
   parseWorkbookToTable,
   splitPipeValues,
   workbookToUint8Array,
@@ -1532,4 +1533,157 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       expect(src).not.toMatch(/insertAdjacentHTML\s*\(/);
     }
   });
+
+  it('defaults singleAutoRun to false and migrates legacy singleAutoRun=true configs on v1.6.6 load', () => {
+    expect(DEFAULT_HIPT_STATIC_CONFIG.singleAutoRun).toBe(false);
+
+    const origLs = (globalThis as any).localStorage;
+    const store = new Map<string, string>();
+    store.set('autobrow_hipt_config_v1', JSON.stringify({ singleAutoRun: true, delayMs: 250 }));
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+
+    try {
+      HiptPropertyRunner.resetForTests();
+      const runner = HiptPropertyRunner.getInstance();
+      expect((runner as any).config.singleAutoRun).toBe(false);
+      expect(store.get('autobrow_hipt_migration_v166_done')).toBe('1');
+      const persistedCfg = JSON.parse(store.get('autobrow_hipt_config_v1') || '{}');
+      expect(persistedCfg.singleAutoRun).toBe(false);
+    } finally {
+      (globalThis as any).localStorage = origLs;
+    }
+  });
+
+  it('parses only Pending/Todo/New/blank as pending and strictly skips Done, Filled, Error, Skipped, and ledger-completed rows', async () => {
+    expect(parseUnitStatus('')).toBe('pending');
+    expect(parseUnitStatus('Pending')).toBe('pending');
+    expect(parseUnitStatus('Todo')).toBe('pending');
+    expect(parseUnitStatus('New')).toBe('pending');
+    expect(parseUnitStatus('Done')).toBe('saved');
+    expect(parseUnitStatus('Filled')).toBe('filled');
+    expect(parseUnitStatus('Error')).toBe('error');
+    expect(parseUnitStatus('Failed')).toBe('error');
+    expect(parseUnitStatus('Skipped')).toBe('skipped');
+    expect(parseUnitStatus('Hold')).toBe('skipped');
+    expect(formatStatusForSheet('skipped')).toBe('Skipped');
+
+    const origSess = (globalThis as any).sessionStorage;
+    const sessMap = new Map<string, string>();
+    (globalThis as any).sessionStorage = {
+      getItem: (k: string) => sessMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        sessMap.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        sessMap.delete(k);
+      },
+    };
+
+    try {
+      const runner = HiptPropertyRunner.getInstance();
+      (runner as any).config = {
+        ...DEFAULT_HIPT_STATIC_CONFIG,
+        settleMs: 5,
+        dropdownReadyDelayMs: 5,
+        gapMs: 5,
+        interUnitDelayMs: 10,
+        waitTimeoutMs: 2500,
+        clickAddOwner: true,
+        clickAddOccupier: true,
+        autoSaveInBulk: true,
+        autonomousBulkMode: true,
+      };
+      (runner as any).completedLedger = {
+        'v-8-4': {
+          unitKey: 'V-8-4',
+          propertyNo: '104',
+          serialNo: '104',
+          savedAt: Date.now(),
+        },
+      };
+
+      const doc = (globalThis as any).document;
+      const body = doc.body as MockNode;
+      const toastContainer = makeMockNode('div', { id: 'toast-container' });
+      body.appendChild(toastContainer);
+
+      const saveBtn = body.querySelectorAll('button[type="submit"], button.btn-success').find((b: MockNode) =>
+        b.textContent.trim() === 'Save'
+      )!;
+      const savedSerials: string[] = [];
+      saveBtn.addEventListener('click', () => {
+        savedSerials.push((HiptPropertyRunner.findFormControl('serialNo') as any).value);
+        setTimeout(() => {
+          toastContainer.appendChild(makeMockNode('div', { class: 'toast toast-success' }, 'Property added successfully'));
+        }, 10);
+      });
+
+      const csv = [
+        'PIN,Status,Serial No,Property No,Total Land Area,Construction Type,Owner Name,Owner Share,Owner CNIC/NTN,Occupier Name,Cover Area,Known For,Killa No',
+        'V-8-1,Done,101,101,120,RCC,Ali,1/1,3660312345671,Ali,450,Shop 1,14;16;18;24-25',
+        'V-8-2,Error,102,102,120,RCC,Bilal,1/1,3660312345672,Bilal,450,Shop 2,14;16;18;24-25',
+        'V-8-3,Skipped,103,103,120,RCC,Zaid,1/1,3660312345673,Zaid,450,Shop 3,14;16;18;24-25',
+        'V-8-4,Pending,104,104,120,RCC,Usman,1/1,3660312345674,Usman,450,Shop 4,14;16;18;24-25',
+        'V-8-5,Filled,105,105,120,RCC,Hassan,1/1,3660312345675,Hassan,450,Shop 5,14;16;18;24-25',
+        'V-8-6,Pending,106,106,120,RCC,Sumreen Kamran,1/1,3660368343146,Sumreen Kamran,8364,College 6,14;16;18;24-25',
+      ].join('\n');
+
+      await (runner as any).handleWorkbookUpload({
+        name: 'pending_only.csv',
+        arrayBuffer: async () => new TextEncoder().encode(csv).buffer,
+      });
+      (runner as any).bulkState.records.forEach((r: any) => {
+        r.unit.dcRateKhasraNo = '';
+      });
+
+      // Strictly Pending index must skip Done (0), Error (1), Skipped (2), Ledger-Done (3), Filled (4) -> index 5 (V-8-6)
+      expect((runner as any).findNextPendingIndex()).toBe(5);
+      expect(sessMap.get('autobrow_hipt_autonomous_active_v1')).toBeUndefined();
+
+      await runner.startAutonomousBulkRun();
+
+      // Only V-8-6 (serial 106) ran and saved; non-pending rows untouched; session flag cleared when batch finished
+      expect(savedSerials).toEqual(['106']);
+      expect((runner as any).bulkState.records[1].status).toBe('error');
+      expect((runner as any).bulkState.records[2].status).toBe('skipped');
+      expect((runner as any).bulkState.records[3].status).toBe('saved');
+      expect((runner as any).bulkState.records[4].status).toBe('filled');
+      expect((runner as any).bulkState.records[5].status).toBe('saved');
+      expect(sessMap.get('autobrow_hipt_autonomous_active_v1')).toBeUndefined();
+
+      // Simulate active same-session bulk transition across URL navigation vs closed browser (cleared sessionStorage)
+      (runner as any).mode = 'bulk';
+      (runner as any).host = makeMockNode('div');
+      (runner as any).bulkState.records[5].status = 'pending';
+      delete (runner as any).completedLedger['v-8-6'];
+      (runner as any).setAutonomousActive(true);
+      expect(sessMap.get('autobrow_hipt_autonomous_active_v1')).toBe('1');
+      const schedSpy = vi.spyOn(runner as any, 'scheduleAutonomousResume').mockImplementation(() => {});
+      (runner as any).mountInternal(false);
+      expect(schedSpy).toHaveBeenCalledTimes(1);
+
+      // Simulate browser reopen (sessionStorage wiped) -> mount(false) must NOT resume automatically
+      schedSpy.mockClear();
+      sessMap.clear();
+      HiptPropertyRunner.resetForTests();
+      const reopenedRunner = HiptPropertyRunner.getInstance();
+      (reopenedRunner as any).host = makeMockNode('div');
+      (reopenedRunner as any).mode = 'bulk';
+      const reopenedSchedSpy = vi.spyOn(reopenedRunner as any, 'scheduleAutonomousResume').mockImplementation(() => {});
+      const autoSingleSpy = vi.spyOn(reopenedRunner as any, 'maybeTriggerAutoSingleFill').mockImplementation(async () => {});
+      (reopenedRunner as any).mountInternal(false);
+      expect(reopenedSchedSpy).not.toHaveBeenCalled();
+      expect(autoSingleSpy).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as any).sessionStorage = origSess;
+    }
+  }, 20000);
 });

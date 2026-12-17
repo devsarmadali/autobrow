@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.6.5';
+export const EXTENSION_VERSION = '1.6.6';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.6.6',
+    date: '2026-12-17',
+    title: 'User-Initiated HIPT HUD, Session-Scoped Bulk Resume & Pending-Only Processing',
+    tag: 'Latest',
+    highlights: [
+      'Gated HIPT Property HUD behind off-by-default hiptHudAutoMount setting (matching Excel Batch HUD) and disabled legacy built-in HIPT userscripts by default with one-time v1.6.6 upgrade migration.',
+      'Set Single-mode singleAutoRun default to false so Punjab Highway pages never auto-fill uninvited; user-started Autonomous Bulk sessions stay active across back-and-forth URL transitions until stopped or browser close.',
+      'Enforced strictly Pending-only bulk row execution (skipping Done, Filled, Error, Skipped, and completed-ledger units unless explicitly overridden).',
+    ],
+  },
+  {
     version: '1.6.5',
     date: '2026-12-16',
     title: 'Multi-Select Scripts, Cleaned Macros & Autobrow Script Branding',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Removed the redundant Tags filter strip from Scripts and added multi-select checkboxes (including Shift+Click range select and Select all) with a bulk toolbar to Enable, Disable, Export ZIP, or Delete multiple scripts in one action.',
       'Removed redundant demo preset workflows from Macros & Flows with one-time auto-cleanup, support for deleting the final workflow, and a clean empty state for recording or creating new flows.',

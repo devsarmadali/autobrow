@@ -26,11 +26,13 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
 
     const enabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => s.enabled).length;
     const disabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => !s.enabled).length;
-    expect(enabledCount).toBe(9);
-    expect(disabledCount).toBe(2);
+    expect(enabledCount).toBe(7);
+    expect(disabledCount).toBe(4);
 
     expect(getBuiltinPortalEntry('builtin-pt10-combined')?.defaultEnabled).toBe(false);
     expect(getBuiltinPortalEntry('builtin-pt10-current')?.defaultEnabled).toBe(false);
+    expect(getBuiltinPortalEntry('builtin-hipt-add-property')?.defaultEnabled).toBe(false);
+    expect(getBuiltinPortalEntry('builtin-hipt-owner-occupier')?.defaultEnabled).toBe(false);
 
     for (const entry of BUILTIN_PORTAL_ENTRIES) {
       const diskPath = path.resolve(process.cwd(), 'src', entry.file);
@@ -239,5 +241,26 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     for (const id of targetIds) {
       expect(reloaded.some((s) => s.id === id)).toBe(false);
     }
+  });
+
+  it('migrates previously enabled legacy built-in HIPT scripts to disabled on v1.6.6 upgrade while preserving user toggles afterward', async () => {
+    await storage.remove('autobrow_migration_v166_done');
+    await storage.set(
+      'autobrow_scripts',
+      BUILTIN_PORTAL_SCRIPTS.map((s) =>
+        s.id === 'builtin-hipt-add-property' || s.id === 'builtin-hipt-owner-occupier'
+          ? { ...s, enabled: true }
+          : { ...s }
+      )
+    );
+
+    const upgraded = await storage.getScripts();
+    expect(upgraded.find((s) => s.id === 'builtin-hipt-add-property')?.enabled).toBe(false);
+    expect(upgraded.find((s) => s.id === 'builtin-hipt-owner-occupier')?.enabled).toBe(false);
+
+    // If user explicitly re-enables one later, subsequent reads respect it because migration v1.6.6 already ran
+    await storage.toggleScriptsBulk(['builtin-hipt-add-property'], true);
+    const reenabled = await storage.getScripts();
+    expect(reenabled.find((s) => s.id === 'builtin-hipt-add-property')?.enabled).toBe(true);
   });
 });

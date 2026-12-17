@@ -225,6 +225,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
     setTimeout(() => setSavedAlert(false), 2000);
   };
 
+  const handleToggleHiptAutoMount = async () => {
+    const next = !settings.hiptHudAutoMount;
+    const updated = await storage.saveSettings({ hiptHudAutoMount: next });
+    setSettings(updated);
+    onSettingsChanged?.(updated);
+    setSavedAlert(true);
+    setTimeout(() => setSavedAlert(false), 2000);
+  };
+
   const handleToggleStarterScripts = async () => {
     const next = !settings.enableStarterScripts;
     const updated = await storage.saveSettings({ enableStarterScripts: next });
@@ -800,6 +809,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
               <span
                 className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs ring-0 transition duration-150 ease-in-out ${
                   settings.excelBatchAutoMount ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* HIPT Property HUD Auto-Load Toggle */}
+          <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                Auto-Open HIPT Property HUD on Punjab Highway
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                <strong>Off by default</strong> — matches Excel HUD behavior so Punjab Highway pages never open or fill uninvited. Launch anytime from the toolbar popup; active Autonomous Bulk runs stay attached across URL transitions until you stop or close the browser.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleHiptAutoMount}
+              aria-label="Toggle HIPT Property HUD auto-open"
+              className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ease-in-out mt-0.5 ${
+                settings.hiptHudAutoMount
+                  ? 'bg-emerald-600 dark:bg-emerald-500'
+                  : 'bg-slate-300 dark:bg-slate-700 ring-1 ring-inset ring-slate-400/30 dark:ring-slate-600/60'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs ring-0 transition duration-150 ease-in-out ${
+                  settings.hiptHudAutoMount ? 'translate-x-4' : 'translate-x-0'
                 }`}
               />
             </button>

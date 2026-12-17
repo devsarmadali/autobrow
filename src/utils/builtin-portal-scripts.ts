@@ -86,14 +86,14 @@ const SPECS: RawSpec[] = [
   {
     id: 'builtin-hipt-add-property',
     slug: 'hipt-add-property',
-    defaultEnabled: true,
+    defaultEnabled: false,
     tags: ['excise', 'punjab-highway', 'hipt', 'autofill'],
     rawCode: hiptAddPropertyCode,
   },
   {
     id: 'builtin-hipt-owner-occupier',
     slug: 'hipt-owner-occupier',
-    defaultEnabled: true,
+    defaultEnabled: false,
     tags: ['excise', 'punjab-highway', 'hipt', 'owner-occupier'],
     rawCode: hiptOwnerOccupierCode,
   },

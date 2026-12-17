@@ -226,6 +226,7 @@ async function handleMessage(
         scripts: matched,
         hasActiveRecording: activeRecordingCached,
         excelAutoMount: Boolean(settings.excelBatchAutoMount),
+        hiptAutoMount: Boolean(settings.hiptHudAutoMount),
         excelUrlPatterns: settings.excelBatchUrlPatterns,
         enableHardRefreshWidget: Boolean(settings.enableHardRefreshWidget),
         enableZoomProfileWidget: Boolean(settings.enableZoomProfileWidget),

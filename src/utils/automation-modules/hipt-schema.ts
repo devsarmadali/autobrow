@@ -3,7 +3,7 @@ import type * as XLSXTypes from 'xlsx';
 import * as XLSXMini from 'xlsx/dist/xlsx.mini.min.js';
 const XLSX: typeof XLSXTypes = ((XLSXMini as any)?.default || XLSXMini) as typeof XLSXTypes;
 
-export type HiptUnitStatus = 'pending' | 'filled' | 'saved' | 'error';
+export type HiptUnitStatus = 'pending' | 'filled' | 'saved' | 'error' | 'skipped';
 
 export interface HiptStaticDefaults {
   // Location & Highway
@@ -202,7 +202,7 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   buildingType: '',
   occupancyStatus: 'Self',
 
-  singleAutoRun: true,
+  singleAutoRun: false,
   singleIncludeOwnerOccupier: false,
   clickAddOwner: true,
   clickAddOccupier: true,
@@ -628,16 +628,18 @@ export function normalizeUnitKey(raw: string): string {
 
 export function parseUnitStatus(raw: string): HiptUnitStatus {
   const s = normalizeCompareText(raw);
+  if (!s || s === 'pending' || s === 'todo' || s === 'new') return 'pending';
   if (s === 'done' || s === 'saved' || s === 'completed' || s === 'fed') return 'saved';
   if (s === 'filled') return 'filled';
   if (s === 'error' || s === 'failed') return 'error';
-  return 'pending';
+  return 'skipped';
 }
 
 export function formatStatusForSheet(status: HiptUnitStatus): string {
   if (status === 'saved') return 'Done';
   if (status === 'filled') return 'Filled';
   if (status === 'error') return 'Error';
+  if (status === 'skipped') return 'Skipped';
   return 'Pending';
 }
 
