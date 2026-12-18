@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.1';
+export const EXTENSION_VERSION = '1.7.2';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.2',
+    date: '2026-12-18',
+    title: 'In-Place Built-in Script Updates & Automatic Duplicate Cleanup',
+    tag: 'Latest',
+    highlights: [
+      'Updated script import, New Script save, bulk restore, Google Drive smart-merge, and Gist sync to match built-in portal scripts by canonical identity regardless of third-party or missing @namespace, replacing them in-place instead of creating duplicates.',
+      'Added automatic built-in deduplication in storage.getScripts() that collapses co-existing built-in + legacy duplicate copies, keeps the highest semantic version while preserving enabled state and createdAt, and tombstones removed duplicate IDs.',
+      'Added builtinUserModified tracking and semantic version comparison so unmodified built-in scripts upgrade automatically with new releases without overwriting user-edited or higher-version copies.',
+    ],
+  },
+  {
     version: '1.7.1',
     date: '2026-12-17',
     title: 'Direct Tab Injection & Instant Rule Apply for Visual Element Blocker',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Fixed Pick Element failing on already-open tabs by injecting element-blocker-picker.js directly from background via message.tabId rather than requiring content.js to already be attached.',
       'Removed heavy webext/builtin-portal-scripts transitive dependency from element-blocker-picker.ts so the injected picker stays lightweight and fast.',

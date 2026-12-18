@@ -263,4 +263,93 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     const reenabled = await storage.getScripts();
     expect(reenabled.find((s) => s.id === 'builtin-hipt-add-property')?.enabled).toBe(true);
   });
+
+  it('collapses co-existing built-in + legacy duplicates, keeps highest version without downgrading, leaves (Copy)/(Remix) intact, and replaces in-place on saveScript/saveScriptsBulk', async () => {
+    const baseBuiltin = BUILTIN_PORTAL_SCRIPTS.find((s) => s.id === 'builtin-uipt-pt5-challan')!;
+
+    // Case 1: canonical v2.0.2 co-exists with stale legacy v2.0.0 (even with newer updatedAt) -> v2.0.2 wins and legacy ID is tombstoned
+    await storage.set('autobrow_scripts', [
+      { ...baseBuiltin, enabled: false },
+      {
+        ...baseBuiltin,
+        id: 'script_legacy_stale',
+        namespace: 'http://tampermonkey.net/',
+        version: '2.0.0',
+        updatedAt: Date.now(),
+        code: '// stale 2.0.0',
+      },
+      {
+        ...baseBuiltin,
+        id: 'script_user_copy',
+        name: `${baseBuiltin.name} (Copy)`,
+        version: '2.0.0',
+      },
+      {
+        ...baseBuiltin,
+        id: 'script_user_remix',
+        name: `${baseBuiltin.name} (Remix)`,
+        version: '2.0.0',
+      },
+    ]);
+
+    const collapsed = await storage.getScripts();
+    const matches = collapsed.filter((s) => s.name === baseBuiltin.name);
+    expect(matches.length).toBe(1);
+    expect(matches[0].id).toBe(baseBuiltin.id);
+    expect(matches[0].version).toBe(baseBuiltin.version);
+    expect(matches[0].enabled).toBe(false);
+    expect(collapsed.some((s) => s.id === 'script_user_copy')).toBe(true);
+    expect(collapsed.some((s) => s.id === 'script_user_remix')).toBe(true);
+    const deleted1 = await storage.getDeletedScriptIds();
+    expect(deleted1['script_legacy_stale']).toBeTypeOf('number');
+
+    // Case 2: refined higher-version legacy copy (v2.0.3) beats bundled v2.0.2 without being downgraded
+    await storage.remove('autobrow_deleted_script_ids');
+    await storage.set('autobrow_scripts', [
+      { ...baseBuiltin, enabled: true },
+      {
+        ...baseBuiltin,
+        id: 'script_refined_203',
+        namespace: 'Violentmonkey Scripts',
+        version: '2.0.3',
+        updatedAt: Date.now(),
+        code: baseBuiltin.code.replace('2.0.2', '2.0.3'),
+      },
+    ]);
+    const upgraded = await storage.getScripts();
+    const after203 = upgraded.filter((s) => s.name === baseBuiltin.name);
+    expect(after203.length).toBe(1);
+    expect(after203[0].id).toBe(baseBuiltin.id);
+    expect(after203[0].version).toBe('2.0.3');
+
+    // Case 3: New Script paste + saveScript() with random ID replaces canonical built-in in-place
+    const saved = await storage.saveScript({
+      ...baseBuiltin,
+      id: 'script_random_paste',
+      namespace: 'http://tampermonkey.net/',
+      version: '2.0.4',
+      code: baseBuiltin.code.replace('2.0.2', '2.0.4'),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    expect(saved.id).toBe(baseBuiltin.id);
+    const afterSave = await storage.getScripts();
+    expect(afterSave.filter((s) => s.name === baseBuiltin.name).length).toBe(1);
+    expect(afterSave.some((s) => s.id === 'script_random_paste')).toBe(false);
+    expect(afterSave.find((s) => s.id === baseBuiltin.id)?.version).toBe('2.0.4');
+
+    // Case 4: saveScriptsBulk() (e.g., backup restore / Gist pull) replaces without duplicating
+    await storage.saveScriptsBulk([
+      {
+        ...baseBuiltin,
+        id: 'script_bulk_legacy',
+        namespace: 'Violentmonkey Scripts',
+        version: '2.0.5',
+        code: baseBuiltin.code.replace('2.0.2', '2.0.5'),
+      },
+    ]);
+    const afterBulk = await storage.getScripts();
+    expect(afterBulk.filter((s) => s.name === baseBuiltin.name).length).toBe(1);
+    expect(afterBulk.find((s) => s.id === baseBuiltin.id)?.version).toBe('2.0.5');
+  });
 });

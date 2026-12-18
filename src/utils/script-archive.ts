@@ -1,6 +1,13 @@
 import { UserScript } from '../types/script';
 import { parseUserScript } from './parser';
 import { isStarterTemplateScript } from './storage';
+import {
+  compareScriptVersions,
+  findBuiltinPortalEntryByLegacyName,
+  getBuiltinPortalEntry,
+  isBuiltinPortalScript,
+  normalizeScriptName,
+} from './builtin-portal-scripts';
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8');
@@ -460,8 +467,9 @@ export async function parseImportedScriptFiles(
 }
 
 /**
- * Deduplicates imported scripts against existing installed scripts by ID or (name + namespace),
- * preserving existing script IDs on updates.
+ * Deduplicates imported scripts against existing installed scripts by ID, canonical built-in
+ * portal match, or (name + namespace), preserving existing script IDs on updates and collapsing
+ * duplicate entries within the same import batch.
  */
 export function mergeImportedScripts(
   existing: UserScript[],
@@ -469,12 +477,28 @@ export function mergeImportedScripts(
 ): { mergedToSave: UserScript[]; addedCount: number; updatedCount: number } {
   const byId = new Map<string, UserScript>();
   const byNameNs = new Map<string, UserScript>();
+  const byBuiltinId = new Map<string, UserScript>();
+  const mergedIndexById = new Map<string, number>();
+  const fromBatchIds = new Set<string>();
 
   const makeNameKey = (s: Pick<UserScript, 'name' | 'namespace'>) =>
-    `${(s.name || '').trim().toLowerCase()}::${(s.namespace || '').trim().toLowerCase()}`;
+    `${normalizeScriptName(s.name)}::${(s.namespace || '').trim().toLowerCase()}`;
 
   for (const s of existing) {
     byId.set(s.id, s);
+    const builtinMatch = isBuiltinPortalScript(s)
+      ? getBuiltinPortalEntry(s.id)
+      : findBuiltinPortalEntryByLegacyName(s.name);
+    if (builtinMatch) {
+      const prev = byBuiltinId.get(builtinMatch.id);
+      if (
+        !prev ||
+        s.id === builtinMatch.id ||
+        compareScriptVersions(s.version, prev.version) > 0
+      ) {
+        byBuiltinId.set(builtinMatch.id, s);
+      }
+    }
     if (!isStarterTemplateScript(s)) {
       byNameNs.set(makeNameKey(s), s);
     }
@@ -485,25 +509,56 @@ export function mergeImportedScripts(
   const mergedToSave: UserScript[] = [];
 
   for (const raw of imported) {
+    const builtinEntry = isBuiltinPortalScript(raw)
+      ? getBuiltinPortalEntry(raw.id)
+      : findBuiltinPortalEntryByLegacyName(raw.name);
     const matchById = byId.get(raw.id);
+    const matchByBuiltin = builtinEntry ? byBuiltinId.get(builtinEntry.id) : undefined;
     const matchByName = byNameNs.get(makeNameKey(raw));
-    const existingMatch = matchById || matchByName;
+    const existingMatch = matchById || matchByBuiltin || matchByName;
+    const targetId = builtinEntry ? builtinEntry.id : existingMatch ? existingMatch.id : raw.id;
 
     if (existingMatch) {
+      if (fromBatchIds.has(targetId)) {
+        if (compareScriptVersions(raw.version, existingMatch.version) >= 0) {
+          const updated: UserScript = {
+            ...raw,
+            id: targetId,
+            enabled: builtinEntry ? existingMatch.enabled : raw.enabled,
+            createdAt: existingMatch.createdAt || raw.createdAt,
+            updatedAt: Date.now(),
+          };
+          const idx = mergedIndexById.get(targetId);
+          if (idx !== undefined) mergedToSave[idx] = updated;
+          byId.set(targetId, updated);
+          byNameNs.set(makeNameKey(updated), updated);
+          if (builtinEntry) byBuiltinId.set(builtinEntry.id, updated);
+        }
+        continue;
+      }
+
       const updated: UserScript = {
         ...raw,
-        id: existingMatch.id,
+        id: targetId,
+        enabled: builtinEntry ? existingMatch.enabled : raw.enabled,
         createdAt: existingMatch.createdAt || raw.createdAt,
         updatedAt: Date.now(),
       };
       byId.set(updated.id, updated);
       byNameNs.set(makeNameKey(updated), updated);
+      if (builtinEntry) byBuiltinId.set(builtinEntry.id, updated);
+      mergedIndexById.set(updated.id, mergedToSave.length);
       mergedToSave.push(updated);
+      fromBatchIds.add(updated.id);
       updatedCount += 1;
     } else {
-      byId.set(raw.id, raw);
-      byNameNs.set(makeNameKey(raw), raw);
-      mergedToSave.push(raw);
+      const entry: UserScript = { ...raw, id: targetId };
+      byId.set(entry.id, entry);
+      byNameNs.set(makeNameKey(entry), entry);
+      if (builtinEntry) byBuiltinId.set(builtinEntry.id, entry);
+      mergedIndexById.set(entry.id, mergedToSave.length);
+      mergedToSave.push(entry);
+      fromBatchIds.add(entry.id);
       addedCount += 1;
     }
   }

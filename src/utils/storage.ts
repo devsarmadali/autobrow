@@ -10,8 +10,13 @@ import {
 } from './element-blocker';
 import {
   BUILTIN_PORTAL_SCRIPTS,
+  compareScriptVersions,
+  deduplicateBuiltinPortalScripts,
   findBuiltinPortalEntryByLegacyName,
+  getBuiltinPortalEntry,
+  hasLegacyThirdPartyNamespace,
   isBuiltinPortalScript,
+  isBuiltinPortalScriptUnmodified,
 } from './builtin-portal-scripts';
 
 const STORAGE_KEYS = {
@@ -476,7 +481,7 @@ class ExtensionStorage {
     if (!scripts || scripts.length === 0) {
       // Seed built-in portal scripts and starter templates on first load
       const seeded = [
-        ...BUILTIN_PORTAL_SCRIPTS.map((s) => ({ ...s })),
+        ...BUILTIN_PORTAL_SCRIPTS.map((s) => ({ ...s, builtinUserModified: false })),
         ...INITIAL_SCRIPTS.map((s) => ({ ...s })),
       ];
       await this.set(STORAGE_KEYS.SCRIPTS, seeded);
@@ -536,31 +541,54 @@ class ExtensionStorage {
       return s;
     });
 
-    // Seed newly introduced built-in utility modules (disabled by default) if not explicitly deleted
+    // Deduplicate and upgrade pre-loaded cross-browser portal scripts in-place
     const deletedMap = await this.getDeletedScriptIds();
+    let deletedMapChanged = false;
+    const now = Date.now();
+
+    const deduped = deduplicateBuiltinPortalScripts(sanitized, { deletedMap });
+    let working = deduped.scripts;
+    if (deduped.changed) {
+      modified = true;
+      for (const rid of deduped.removedIds) {
+        if (rid && deletedMap[rid] === undefined) {
+          deletedMap[rid] = now;
+          deletedMapChanged = true;
+        }
+      }
+    }
+
+    // Seed newly introduced built-in utility modules (disabled by default) if not explicitly deleted
     for (const starter of INITIAL_SCRIPTS) {
-      if (!sanitized.some((s) => s.id === starter.id) && !(starter.id in deletedMap)) {
-        sanitized.push({ ...starter });
+      if (!working.some((s) => s.id === starter.id) && !(starter.id in deletedMap)) {
+        working.push({ ...starter });
         modified = true;
       }
     }
 
-    // Seed or upgrade pre-loaded cross-browser portal scripts (upgrading legacy copies in-place)
     const missingBuiltins: UserScript[] = [];
     for (const builtin of BUILTIN_PORTAL_SCRIPTS) {
-      const existingIdx = sanitized.findIndex((s) => s.id === builtin.id);
+      const existingIdx = working.findIndex((s) => s.id === builtin.id);
       if (existingIdx >= 0) {
-        const existing = sanitized[existingIdx];
-        const hasLegacyNamespace =
-          existing.namespace === 'http://tampermonkey.net/' ||
-          existing.namespace === 'Violentmonkey Scripts' ||
-          /@namespace\s+(?:http:\/\/tampermonkey\.net\/|Violentmonkey Scripts)/i.test(
-            existing.code || ''
-          );
-        if (hasLegacyNamespace) {
-          sanitized[existingIdx] = {
+        const existing = working[existingIdx];
+        const verCmp = compareScriptVersions(builtin.version, existing.version);
+        const isLegacyNs = hasLegacyThirdPartyNamespace(existing);
+
+        if (
+          (isLegacyNs && verCmp > 0) ||
+          (isLegacyNs && verCmp === 0 && (existing.updatedAt || 0) <= builtin.updatedAt) ||
+          (verCmp > 0 && existing.builtinUserModified !== true && !isLegacyNs)
+        ) {
+          working[existingIdx] = {
             ...builtin,
             enabled: existing.enabled,
+            builtinUserModified: false,
+          };
+          modified = true;
+        } else if (verCmp === 0 && existing.builtinUserModified === undefined) {
+          working[existingIdx] = {
+            ...existing,
+            builtinUserModified: !isBuiltinPortalScriptUnmodified(existing),
           };
           modified = true;
         }
@@ -569,33 +597,24 @@ class ExtensionStorage {
       if (builtin.id in deletedMap) {
         continue;
       }
-      const legacyIdx = sanitized.findIndex(
-        (s) =>
-          !isBuiltinPortalScript(s) &&
-          findBuiltinPortalEntryByLegacyName(s.name)?.id === builtin.id
-      );
-      if (legacyIdx >= 0) {
-        sanitized[legacyIdx] = {
-          ...builtin,
-          enabled: sanitized[legacyIdx].enabled,
-        };
-        modified = true;
-      } else {
-        missingBuiltins.push({ ...builtin });
-        modified = true;
-      }
+      missingBuiltins.push({ ...builtin, builtinUserModified: false });
+      modified = true;
     }
     if (missingBuiltins.length > 0) {
-      sanitized.unshift(...missingBuiltins);
+      working.unshift(...missingBuiltins);
+    }
+
+    if (deletedMapChanged) {
+      await this.set(STORAGE_KEYS.DELETED_SCRIPTS, deletedMap);
     }
 
     if (modified) {
-      this.set(STORAGE_KEYS.SCRIPTS, sanitized).catch(() => {});
+      await this.set(STORAGE_KEYS.SCRIPTS, working);
       sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
     }
 
-    this.scriptsCache = sanitized;
-    return sanitized;
+    this.scriptsCache = working;
+    return working;
   }
 
   async getScript(id: string): Promise<UserScript | null> {
@@ -603,24 +622,77 @@ class ExtensionStorage {
     return scripts.find((s) => s.id === id) || null;
   }
 
-  async saveScript(script: UserScript): Promise<void> {
-    const scripts = await this.getScripts();
-    const index = scripts.findIndex((s) => s.id === script.id);
-    script.updatedAt = Date.now();
-    if (script.code) {
-      script.code = sanitizeScriptCode(script.code);
+  async saveScript(script: UserScript): Promise<UserScript> {
+    const scripts = [...(await this.getScripts())];
+    const originalId = script.id;
+    const builtinEntry = isBuiltinPortalScript(script)
+      ? getBuiltinPortalEntry(script.id)
+      : findBuiltinPortalEntryByLegacyName(script.name);
+    const targetId = builtinEntry ? builtinEntry.id : script.id;
+    const now = Date.now();
+    const existing =
+      scripts.find((s) => s.id === targetId) ||
+      (originalId !== targetId ? scripts.find((s) => s.id === originalId) : undefined);
+
+    const cleanCode = script.code ? sanitizeScriptCode(script.code) : script.code;
+    const toSave: UserScript = {
+      ...script,
+      id: targetId,
+      createdAt: existing?.createdAt || script.createdAt || now,
+      updatedAt: now,
+      code: cleanCode,
+    };
+    if (builtinEntry) {
+      toSave.builtinUserModified = !isBuiltinPortalScriptUnmodified(toSave);
     }
 
-    if (index >= 0) {
-      scripts[index] = script;
+    const removedIds: string[] = [];
+    const replaceIdx = scripts.findIndex((s) => s.id === targetId);
+    if (replaceIdx >= 0) {
+      scripts[replaceIdx] = toSave;
     } else {
-      scripts.unshift(script);
+      const origIdx =
+        originalId !== targetId ? scripts.findIndex((s) => s.id === originalId) : -1;
+      if (origIdx >= 0) {
+        scripts[origIdx] = toSave;
+        removedIds.push(originalId);
+      } else {
+        scripts.unshift(toSave);
+      }
+    }
+
+    for (let i = scripts.length - 1; i >= 0; i--) {
+      const s = scripts[i];
+      if (s === toSave) continue;
+      const isDuplicateTarget =
+        s.id === targetId ||
+        (originalId !== targetId && s.id === originalId) ||
+        Boolean(builtinEntry && findBuiltinPortalEntryByLegacyName(s.name)?.id === builtinEntry.id);
+      if (isDuplicateTarget) {
+        if (s.id !== targetId) removedIds.push(s.id);
+        scripts.splice(i, 1);
+      }
+    }
+
+    if (removedIds.length > 0) {
+      const deletedMap = await this.getDeletedScriptIds();
+      let changed = false;
+      for (const rid of removedIds) {
+        if (rid && rid !== targetId) {
+          deletedMap[rid] = now;
+          changed = true;
+        }
+      }
+      if (changed) {
+        await this.set(STORAGE_KEYS.DELETED_SCRIPTS, deletedMap);
+      }
     }
 
     await this.set(STORAGE_KEYS.SCRIPTS, scripts);
     this.scriptsCache = scripts;
-    await this.unmarkDeletedScriptIds([script.id]);
+    await this.unmarkDeletedScriptIds([targetId]);
     this.notifyCloudSync();
+    return toSave;
   }
 
   async saveScriptsBulk(
@@ -630,13 +702,28 @@ class ExtensionStorage {
     if (!Array.isArray(incoming)) return;
     const now = Date.now();
     if (options.replaceAll) {
-      const sanitizedList = incoming.map((rawScript) => ({
-        ...rawScript,
-        updatedAt: rawScript.updatedAt || now,
-        code: rawScript.code ? sanitizeScriptCode(rawScript.code) : rawScript.code,
-      }));
-      await this.set(STORAGE_KEYS.SCRIPTS, sanitizedList);
-      this.scriptsCache = sanitizedList;
+      const sanitizedList = incoming.map((rawScript) => {
+        const cleanCode = rawScript.code ? sanitizeScriptCode(rawScript.code) : rawScript.code;
+        const next: UserScript = {
+          ...rawScript,
+          updatedAt: rawScript.updatedAt || now,
+          code: cleanCode,
+        };
+        if (isBuiltinPortalScript(next) && next.builtinUserModified === undefined) {
+          next.builtinUserModified = !isBuiltinPortalScriptUnmodified(next);
+        }
+        return next;
+      });
+      const deduped = deduplicateBuiltinPortalScripts(sanitizedList);
+      if (deduped.removedIds.length > 0) {
+        const deletedMap = await this.getDeletedScriptIds();
+        for (const rid of deduped.removedIds) {
+          if (rid) deletedMap[rid] = now;
+        }
+        await this.set(STORAGE_KEYS.DELETED_SCRIPTS, deletedMap);
+      }
+      await this.set(STORAGE_KEYS.SCRIPTS, deduped.scripts);
+      this.scriptsCache = deduped.scripts;
       if (options.syncCloud !== false) {
         this.notifyCloudSync();
       }
@@ -645,22 +732,62 @@ class ExtensionStorage {
 
     if (incoming.length === 0) return;
     const scripts = [...(await this.getScripts())];
+    const keptIds = new Set<string>();
+    const extraRemovedIds: string[] = [];
+
     for (const rawScript of incoming) {
+      const builtinEntry = isBuiltinPortalScript(rawScript)
+        ? getBuiltinPortalEntry(rawScript.id)
+        : findBuiltinPortalEntryByLegacyName(rawScript.name);
+      const targetId = builtinEntry ? builtinEntry.id : rawScript.id;
+      const cleanCode = rawScript.code ? sanitizeScriptCode(rawScript.code) : rawScript.code;
+
+      if (rawScript.id !== targetId && scripts.some((s) => s.id === rawScript.id)) {
+        extraRemovedIds.push(rawScript.id);
+      }
+
+      const existingIdx = scripts.findIndex((s) => s.id === targetId);
+      const legacyIdx =
+        existingIdx < 0 && rawScript.id !== targetId
+          ? scripts.findIndex((s) => s.id === rawScript.id)
+          : -1;
+      const baseIdx = existingIdx >= 0 ? existingIdx : legacyIdx;
+      const base = baseIdx >= 0 ? scripts[baseIdx] : undefined;
+
       const script: UserScript = {
         ...rawScript,
+        id: targetId,
+        createdAt: base?.createdAt || rawScript.createdAt || now,
         updatedAt: rawScript.updatedAt || now,
-        code: rawScript.code ? sanitizeScriptCode(rawScript.code) : rawScript.code,
+        code: cleanCode,
       };
-      const index = scripts.findIndex((s) => s.id === script.id);
-      if (index >= 0) {
-        scripts[index] = script;
+      if (builtinEntry) {
+        script.builtinUserModified = !isBuiltinPortalScriptUnmodified(script);
+      }
+      keptIds.add(targetId);
+
+      if (baseIdx >= 0) {
+        scripts[baseIdx] = script;
       } else {
         scripts.unshift(script);
       }
     }
-    await this.set(STORAGE_KEYS.SCRIPTS, scripts);
-    this.scriptsCache = scripts;
-    await this.unmarkDeletedScriptIds(incoming.map((s) => s.id));
+
+    const deduped = deduplicateBuiltinPortalScripts(scripts);
+    const removedToTombstone = Array.from(
+      new Set([...extraRemovedIds, ...deduped.removedIds])
+    ).filter((id) => id && !keptIds.has(id));
+    if (removedToTombstone.length > 0) {
+      const deletedMap = await this.getDeletedScriptIds();
+      for (const rid of removedToTombstone) {
+        deletedMap[rid] = now;
+      }
+      await this.set(STORAGE_KEYS.DELETED_SCRIPTS, deletedMap);
+    }
+
+    await this.set(STORAGE_KEYS.SCRIPTS, deduped.scripts);
+    this.scriptsCache = deduped.scripts;
+    await this.unmarkDeletedScriptIds(Array.from(keptIds));
     if (options.syncCloud !== false) {
       this.notifyCloudSync();
     }

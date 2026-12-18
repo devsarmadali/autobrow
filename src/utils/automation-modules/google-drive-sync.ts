@@ -24,6 +24,11 @@ import {
 } from '../excel-task-storage';
 import { EXTENSION_VERSION } from '../version';
 import { sendRuntimeMessage } from '../webext';
+import {
+  compareScriptVersions,
+  findBuiltinPortalEntryByLegacyName,
+  isBuiltinPortalScript,
+} from '../builtin-portal-scripts';
 
 export interface GoogleUserProfile {
   sub: string;
@@ -788,7 +793,7 @@ export class GoogleDriveSyncEngine {
       effectiveSettings = await storage.saveSettings(remote.settings, { syncCloud: false });
     }
 
-    // 3. Scripts (smart merge by ID + updatedAt while respecting deletion tombstones)
+    // 3. Scripts (smart merge by canonical built-in / ID + version + updatedAt while respecting deletion tombstones)
     let finalScripts: UserScript[] = [];
     const remoteScripts = Array.isArray(remote.scripts) ? remote.scripts : [];
     if (mergeMode === 'replace') {
@@ -796,25 +801,78 @@ export class GoogleDriveSyncEngine {
     } else {
       const localScripts = await storage.getScripts();
       const byId = new Map<string, UserScript>();
+      let mergedDeletedChanged = false;
+      const now = Date.now();
+      const resolveKey = (s: UserScript) =>
+        isBuiltinPortalScript(s) ? s.id : findBuiltinPortalEntryByLegacyName(s.name)?.id || s.id;
 
       for (const ls of localScripts) {
-        const deletedAt = mergedDeleted[ls.id];
+        const key = resolveKey(ls);
+        const deletedAt = Math.max(mergedDeleted[ls.id] || 0, mergedDeleted[key] || 0);
         if (deletedAt && deletedAt >= (ls.updatedAt || 0)) continue;
-        byId.set(ls.id, ls);
+        if (key !== ls.id) {
+          mergedDeleted[ls.id] = now;
+          mergedDeletedChanged = true;
+        }
+        const candidate: UserScript = key !== ls.id ? { ...ls, id: key } : ls;
+        const existing = byId.get(key);
+        if (!existing) {
+          byId.set(key, candidate);
+        } else if (isBuiltinPortalScript({ id: key })) {
+          const verCmp = compareScriptVersions(candidate.version, existing.version);
+          if (
+            verCmp > 0 ||
+            (verCmp === 0 && (candidate.updatedAt || 0) >= (existing.updatedAt || 0))
+          ) {
+            byId.set(key, {
+              ...candidate,
+              enabled: ls.id === key ? candidate.enabled : existing.enabled,
+            });
+          }
+        } else if (
+          isStarterTemplateScript(candidate) ||
+          (candidate.updatedAt || 0) >= (existing.updatedAt || 0)
+        ) {
+          byId.set(key, candidate);
+        }
       }
 
       for (const rs of remoteScripts) {
-        const deletedAt = mergedDeleted[rs.id];
+        const key = resolveKey(rs);
+        const deletedAt = Math.max(mergedDeleted[rs.id] || 0, mergedDeleted[key] || 0);
         if (deletedAt && deletedAt >= (rs.updatedAt || 0)) continue;
-        const existing = byId.get(rs.id);
-        // Remote wins on starter templates or when remote is newer/equal
-        if (
-          !existing ||
-          isStarterTemplateScript(rs) ||
-          (rs.updatedAt || 0) >= (existing.updatedAt || 0)
-        ) {
-          byId.set(rs.id, rs);
+        if (key !== rs.id) {
+          mergedDeleted[rs.id] = now;
+          mergedDeletedChanged = true;
         }
+        const candidate: UserScript = key !== rs.id ? { ...rs, id: key } : rs;
+        const existing = byId.get(key);
+        if (!existing) {
+          byId.set(key, candidate);
+        } else if (isBuiltinPortalScript({ id: key })) {
+          const verCmp = compareScriptVersions(candidate.version, existing.version);
+          if (
+            verCmp > 0 ||
+            (verCmp === 0 && (candidate.updatedAt || 0) >= (existing.updatedAt || 0))
+          ) {
+            byId.set(key, {
+              ...candidate,
+              enabled:
+                rs.id === key && (rs.updatedAt || 0) > (existing.updatedAt || 0)
+                  ? candidate.enabled
+                  : existing.enabled,
+            });
+          }
+        } else if (
+          isStarterTemplateScript(candidate) ||
+          (candidate.updatedAt || 0) >= (existing.updatedAt || 0)
+        ) {
+          byId.set(key, candidate);
+        }
+      }
+
+      if (mergedDeletedChanged) {
+        await storage.setDeletedScriptIds(mergedDeleted);
       }
       finalScripts = Array.from(byId.values());
     }

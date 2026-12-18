@@ -338,4 +338,61 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     expect(cfgAfter.clientId).toBe('');
     bundledSpy.mockRestore();
   });
+
+  it('deduplicates legacy built-in copies and preserves higher semantic versions during Drive smart_merge', async () => {
+    const builtin = (await storage.getScripts()).find((s) => s.id === 'builtin-uipt-pt5-challan')!;
+
+    // Scenario A: remote has stale legacy script_* v2.0.0 with newer updatedAt -> keep local v2.0.2, tombstone remote ID
+    const remoteStalePayload: any = {
+      app: 'Autobrow',
+      schemaVersion: 1,
+      version: '1.7.2',
+      timestamp: Date.now(),
+      exportDate: new Date().toISOString(),
+      accountEmail: 'alex@example.com',
+      scripts: [
+        {
+          ...builtin,
+          id: 'script_remote_legacy_stale',
+          namespace: 'http://tampermonkey.net/',
+          version: '2.0.0',
+          updatedAt: Date.now() + 50000,
+          code: '// stale remote 2.0.0',
+        },
+      ],
+      deletedScriptIds: {},
+      cvProfiles: [],
+      settings: {},
+    };
+
+    await GoogleDriveSyncEngine.applyCloudPayloadLocally(remoteStalePayload, 'smart_merge');
+    const afterStale = await storage.getScripts();
+    const staleMatches = afterStale.filter((s) => s.name === builtin.name);
+    expect(staleMatches.length).toBe(1);
+    expect(staleMatches[0].id).toBe('builtin-uipt-pt5-challan');
+    expect(staleMatches[0].version).toBe(builtin.version);
+    expect((await storage.getDeletedScriptIds())['script_remote_legacy_stale']).toBeTypeOf('number');
+
+    // Scenario B: remote has refined v2.0.3 -> upgrades canonical builtin in-place
+    const remoteRefinedPayload: any = {
+      ...remoteStalePayload,
+      scripts: [
+        {
+          ...builtin,
+          id: 'script_remote_refined_203',
+          namespace: 'Violentmonkey Scripts',
+          version: '2.0.3',
+          updatedAt: Date.now() + 60000,
+          code: builtin.code.replace('2.0.2', '2.0.3'),
+        },
+      ],
+    };
+
+    await GoogleDriveSyncEngine.applyCloudPayloadLocally(remoteRefinedPayload, 'smart_merge');
+    const afterRefined = await storage.getScripts();
+    const refinedMatches = afterRefined.filter((s) => s.name === builtin.name);
+    expect(refinedMatches.length).toBe(1);
+    expect(refinedMatches[0].id).toBe('builtin-uipt-pt5-challan');
+    expect(refinedMatches[0].version).toBe('2.0.3');
+  });
 });

@@ -195,6 +195,51 @@ describe('Script Archive (Bulk ZIP/JSON/Multi-File Import & Export)', () => {
     expect(merged.mergedToSave[1].id).toBe('script_vm_b');
   });
 
+  it('updates canonical built-in portal scripts in-place across mismatched namespaces and collapses same-batch duplicates', () => {
+    const existingBuiltin: UserScript = {
+      id: 'builtin-uipt-pt5-challan',
+      name: 'UIPT: Issue PT5 Challan Bulk + PIN-wise',
+      namespace: 'autobrow',
+      version: '2.0.2',
+      matches: ['http://116.0.52.52:82/Property/SearchPropertyETI*'],
+      includes: [],
+      excludes: [],
+      runAt: 'document-idle',
+      grants: ['none'],
+      enabled: false,
+      createdAt: 100,
+      updatedAt: 100,
+      code: '// v2.0.2',
+    };
+
+    const batchOlder: UserScript = {
+      ...existingBuiltin,
+      id: 'script_rand_1',
+      namespace: 'http://tampermonkey.net/',
+      version: '2.0.3',
+      enabled: true,
+      code: '// v2.0.3',
+    };
+
+    const batchNewer: UserScript = {
+      ...existingBuiltin,
+      id: 'script_rand_2',
+      namespace: '',
+      version: '2.0.4',
+      enabled: true,
+      code: '// v2.0.4',
+    };
+
+    const merged = mergeImportedScripts([existingBuiltin], [batchOlder, batchNewer]);
+    expect(merged.updatedCount).toBe(1);
+    expect(merged.addedCount).toBe(0);
+    expect(merged.mergedToSave.length).toBe(1);
+    expect(merged.mergedToSave[0].id).toBe('builtin-uipt-pt5-challan');
+    expect(merged.mergedToSave[0].version).toBe('2.0.4');
+    expect(merged.mergedToSave[0].enabled).toBe(false);
+    expect(merged.mergedToSave[0].code).toBe('// v2.0.4');
+  });
+
   it('writes single STORE entry ZIP cleanly', async () => {
     const bytes = createZipBytes([{ name: 'hello.txt', content: 'world' }]);
     const copy = new Uint8Array(bytes.byteLength);

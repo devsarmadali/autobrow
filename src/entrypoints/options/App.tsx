@@ -416,8 +416,8 @@ export default function OptionsApp() {
       updatedAt: Date.now(),
     };
 
-    await storage.saveScript(updatedScript);
-    setCurrentScript(updatedScript);
+    const savedScript = await storage.saveScript(updatedScript);
+    setCurrentScript(savedScript);
     await loadData();
     await syncAndRefreshUserScriptsStatus();
 

@@ -166,8 +166,12 @@ const ENTRY_BY_ID = new Map<string, BuiltinPortalScriptEntry>(
   BUILTIN_PORTAL_ENTRIES.map((entry) => [entry.id, entry])
 );
 
+export function normalizeScriptName(name: string | undefined): string {
+  return (name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 const ENTRY_BY_LEGACY_NAME = new Map<string, BuiltinPortalScriptEntry>(
-  BUILTIN_PORTAL_ENTRIES.map((entry) => [entry.script.name.trim().toLowerCase(), entry])
+  BUILTIN_PORTAL_ENTRIES.map((entry) => [normalizeScriptName(entry.script.name), entry])
 );
 
 export function getBuiltinPortalEntry(id: string): BuiltinPortalScriptEntry | undefined {
@@ -190,5 +194,165 @@ export function findBuiltinPortalEntryByLegacyName(
   name: string | undefined
 ): BuiltinPortalScriptEntry | undefined {
   if (!name) return undefined;
-  return ENTRY_BY_LEGACY_NAME.get(name.trim().toLowerCase());
+  return ENTRY_BY_LEGACY_NAME.get(normalizeScriptName(name));
+}
+
+export function compareScriptVersions(a: string | undefined, b: string | undefined): number {
+  const parseParts = (v: string | undefined) =>
+    String(v || '0')
+      .trim()
+      .replace(/^v/i, '')
+      .split('.')
+      .map((part) => {
+        const n = parseInt(part, 10);
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      });
+  const pa = parseParts(a);
+  const pb = parseParts(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = pa[i] ?? 0;
+    const nb = pb[i] ?? 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+export function hasLegacyThirdPartyNamespace(
+  script: Pick<UserScript, 'namespace' | 'code'>
+): boolean {
+  return (
+    script.namespace === 'http://tampermonkey.net/' ||
+    script.namespace === 'Violentmonkey Scripts' ||
+    /@namespace\s+(?:http:\/\/tampermonkey\.net\/|Violentmonkey Scripts)/i.test(
+      script.code || ''
+    )
+  );
+}
+
+export function deduplicateBuiltinPortalScripts(
+  input: UserScript[],
+  options: { deletedMap?: Record<string, number> } = {}
+): { scripts: UserScript[]; removedIds: string[]; changed: boolean } {
+  const removedIds: string[] = [];
+  let changed = false;
+
+  const pickPreferred = (a: UserScript, b: UserScript, canonicalId?: string): number => {
+    const verCmp = compareScriptVersions(a.version, b.version);
+    if (verCmp !== 0) return verCmp > 0 ? -1 : 1;
+
+    const aUpdated = a.updatedAt || 0;
+    const bUpdated = b.updatedAt || 0;
+    if (aUpdated !== bUpdated) return aUpdated > bUpdated ? -1 : 1;
+
+    const aLegacy = hasLegacyThirdPartyNamespace(a) ? 1 : 0;
+    const bLegacy = hasLegacyThirdPartyNamespace(b) ? 1 : 0;
+    if (aLegacy !== bLegacy) return aLegacy - bLegacy;
+
+    if (canonicalId) {
+      const aCanon = a.id === canonicalId ? 0 : 1;
+      const bCanon = b.id === canonicalId ? 0 : 1;
+      if (aCanon !== bCanon) return aCanon - bCanon;
+
+      const aUnmod = isBuiltinPortalScriptUnmodified({ id: canonicalId, code: a.code }) ? 0 : 1;
+      const bUnmod = isBuiltinPortalScriptUnmodified({ id: canonicalId, code: b.code }) ? 0 : 1;
+      if (aUnmod !== bUnmod) return aUnmod - bUnmod;
+    }
+
+    return 0;
+  };
+
+  // Pass 1: collapse any exact duplicate IDs
+  const seenIdxById = new Map<string, number>();
+  const working: UserScript[] = [];
+  for (const s of input) {
+    const prevIdx = seenIdxById.get(s.id);
+    if (prevIdx === undefined) {
+      seenIdxById.set(s.id, working.length);
+      working.push(s);
+    } else {
+      changed = true;
+      if (pickPreferred(s, working[prevIdx], s.id) < 0) {
+        working[prevIdx] = s;
+      }
+    }
+  }
+
+  // Pass 2: collapse canonical + legacy/duplicate copies for each built-in portal script
+  const deletedMap = options.deletedMap || {};
+  for (const builtin of BUILTIN_PORTAL_SCRIPTS) {
+    const indices: number[] = [];
+    for (let i = 0; i < working.length; i++) {
+      const s = working[i];
+      if (
+        s.id === builtin.id ||
+        (!isBuiltinPortalScript(s) && findBuiltinPortalEntryByLegacyName(s.name)?.id === builtin.id)
+      ) {
+        indices.push(i);
+      }
+    }
+    if (indices.length === 0) continue;
+    if (indices.length === 1 && working[indices[0]].id === builtin.id) continue;
+
+    if (indices.length === 1) {
+      const single = working[indices[0]];
+      const deletedAt = deletedMap[builtin.id];
+      if (deletedAt !== undefined && (single.updatedAt || 0) < deletedAt) {
+        continue;
+      }
+    }
+
+    const candidates = indices.map((idx) => working[idx]);
+    const sorted = [...candidates].sort((a, b) => pickPreferred(a, b, builtin.id));
+    const winner = sorted[0];
+
+    const canonicalCandidate = candidates.find((c) => c.id === builtin.id);
+    const mostRecentByTime = [...candidates].sort(
+      (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+    )[0];
+    const preservedEnabled = canonicalCandidate
+      ? canonicalCandidate.enabled
+      : mostRecentByTime.enabled;
+
+    const positiveCreated = candidates
+      .map((c) => c.createdAt)
+      .filter((t): t is number => typeof t === 'number' && t > 0);
+    const preservedCreatedAt =
+      positiveCreated.length > 0 ? Math.min(...positiveCreated) : winner.createdAt;
+
+    const collapsed: UserScript = {
+      ...winner,
+      id: builtin.id,
+      enabled: preservedEnabled,
+      createdAt: preservedCreatedAt,
+      builtinUserModified:
+        winner.builtinUserModified !== undefined
+          ? winner.builtinUserModified
+          : !isBuiltinPortalScriptUnmodified({ id: builtin.id, code: winner.code }),
+    };
+
+    const canonicalIdxInWorking = indices.find((idx) => working[idx].id === builtin.id);
+    const keepIdx = canonicalIdxInWorking !== undefined ? canonicalIdxInWorking : indices[0];
+    working[keepIdx] = collapsed;
+
+    for (const c of candidates) {
+      if (c.id !== builtin.id) {
+        removedIds.push(c.id);
+      }
+    }
+
+    for (let i = indices.length - 1; i >= 0; i--) {
+      if (indices[i] !== keepIdx) {
+        working.splice(indices[i], 1);
+      }
+    }
+    changed = true;
+  }
+
+  return {
+    scripts: working,
+    removedIds: Array.from(new Set(removedIds)),
+    changed,
+  };
 }

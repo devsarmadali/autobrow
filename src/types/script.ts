@@ -43,6 +43,7 @@ export interface UserScript extends ScriptMetadata {
   lastExecutedAt?: number;
   executionCount?: number;
   sha256?: string;
+  builtinUserModified?: boolean;
 }
 
 export interface ScrapedDataset {
