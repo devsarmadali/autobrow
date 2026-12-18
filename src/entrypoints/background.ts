@@ -14,8 +14,6 @@ import {
   RequestRateLimiter,
 } from '../utils/security';
 import { ScheduleEngine } from '../utils/automation-modules/scheduler';
-import { WebhookDispatcher } from '../utils/automation-modules/webhook-dispatcher';
-import { GistSyncEngine } from '../utils/automation-modules/gist-sync';
 import { GoogleDriveSyncEngine } from '../utils/automation-modules/google-drive-sync';
 import { loadZoomProfilesConfig, resolveZoomForUrl } from '../utils/automation-modules/page-utilities';
 import {
@@ -234,60 +232,7 @@ async function handleMessage(
     }
 
     case 'EXECUTE_GM_XHR': {
-      const { details } = message;
-
-      // 1. Rate limiting check (protects against DOS / runaway script loops)
-      if (!rateLimiter.tryAcquire()) {
-        return { error: 'Autobrow Rate Limit: Too many requests. Please throttle your script.' };
-      }
-
-      // 2. Security check: Validate URL
-      const urlValidation = validateUrl(details.url);
-      if (!urlValidation.valid) {
-        return { error: `Blocked by Autobrow Security: ${urlValidation.error}` };
-      }
-
-      // 3. Egress Firewall: Validate against script's @connect directives
-      if (details.scriptId) {
-        const script = await storage.getScript(details.scriptId);
-        if (script?.connects && script.connects.length > 0) {
-          const connectCheck = validateScriptConnect(details.url, script.connects, sender.url);
-          if (!connectCheck.permitted) {
-            return { error: connectCheck.reason };
-          }
-        }
-      }
-
-      // 4. Security check: Sanitize headers against CRLF injection and forbidden headers
-      const { cleanHeaders } = sanitizeRequestHeaders(details.headers);
-
-      try {
-        const fetchOptions: RequestInit = {
-          method: details.method || 'GET',
-          headers: cleanHeaders,
-        };
-
-        if (details.data && !['GET', 'HEAD'].includes((details.method || '').toUpperCase())) {
-          fetchOptions.body = typeof details.data === 'string' ? details.data : JSON.stringify(details.data);
-        }
-
-        const resp = await fetch(details.url, fetchOptions);
-        const responseText = await resp.text();
-        const headers: Record<string, string> = {};
-        resp.headers.forEach((val, key) => {
-          headers[key] = val;
-        });
-
-        return {
-          status: resp.status,
-          statusText: resp.statusText,
-          responseText,
-          headers,
-          finalUrl: resp.url,
-        };
-      } catch (err: any) {
-        return { error: err.message || 'Network request failed' };
-      }
+      return { error: 'GM_xmlhttpRequest is disabled in Autobrow Store-Safe Local Mode.' };
     }
 
     case 'DOWNLOAD_FILE': {
@@ -460,20 +405,8 @@ async function handleMessage(
       return { success: true };
     }
 
-    case 'DISPATCH_WEBHOOK': {
-      const result = await WebhookDispatcher.dispatch(message.config, message.payload, message.options);
-      return result;
-    }
-
-    case 'GET_WEBHOOK_LOGS': {
-      const logs = WebhookDispatcher.getDeliveryLogs();
-      return { logs };
-    }
-
-    case 'GIST_TRIGGER_AUTO_SYNC':
     case 'CLOUD_TRIGGER_AUTO_SYNC': {
       GoogleDriveSyncEngine.triggerDebouncedAutoSync();
-      GistSyncEngine.triggerDebouncedAutoSync();
       return { success: true };
     }
 

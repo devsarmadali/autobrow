@@ -33,7 +33,6 @@ export const TEMPLATES = [
 // @description  Loads an Excel (.xlsx / .csv) file, loops through up to 500 rows, pastes into input, triggers generation, waits, downloads image, and proceeds to next row.
 // @match        *://*/*
 // @run-at       document-idle
-// @require      https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js
 // @grant        GM_download
 // @grant        GM_notification
 // @grant        GM_log

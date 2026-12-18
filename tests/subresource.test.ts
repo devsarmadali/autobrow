@@ -47,7 +47,7 @@ console.log('Main user script');`;
     expect(invalidCheck.valid).toBe(false);
   });
 
-  it('bundles verified dependencies in front of userscript code', async () => {
+  it('blocks remote @require fetching in bundleWithDependencies and loadSubresource for store compliance', async () => {
     const sampleLib = 'window.__myLib = { version: "1.0" };';
     const libHash = await SubresourceManager.computeHash(sampleLib, 'SHA-256');
 
@@ -57,29 +57,24 @@ console.log('Main user script');`;
 // ==/UserScript==
 console.log('App running');`;
 
-    const mockFetch = async () => sampleLib;
+    let fetchCalled = false;
+    const mockFetch = async () => {
+      fetchCalled = true;
+      return sampleLib;
+    };
 
     const bundleResult = await SubresourceManager.bundleWithDependencies(scriptCode, mockFetch);
-    expect(bundleResult.errors.length).toBe(0);
-    expect(bundleResult.loadedCount).toBe(1);
-    expect(bundleResult.bundledCode).toContain(sampleLib);
-    expect(bundleResult.bundledCode).toContain('console.log(\'App running\');');
-  });
+    expect(fetchCalled).toBe(false);
+    expect(bundleResult.loadedCount).toBe(0);
+    expect(bundleResult.errors.length).toBe(1);
+    expect(bundleResult.errors[0]).toContain('Remote @require/@resource fetching is disabled');
 
-  it('blocks execution when subresource hash does not match (tampering attempt)', async () => {
-    const taintedLib = 'window.__myLib = { hacked: true };';
-    const fakeHash = '1111111111111111111111111111111111111111111111111111111111111111';
-
-    const scriptCode = `// ==UserScript==
-// @name Test
-// @require https://cdn.test.org/lib.js#sha256=${fakeHash}
-// ==/UserScript==
-console.log('App');`;
-
-    const mockFetch = async () => taintedLib;
-
-    const bundleResult = await SubresourceManager.bundleWithDependencies(scriptCode, mockFetch);
-    expect(bundleResult.errors.length).toBeGreaterThan(0);
-    expect(bundleResult.errors[0]).toContain('Cryptographic Subresource Integrity check failed');
+    await expect(
+      SubresourceManager.loadSubresource(
+        { type: 'require', url: 'https://cdn.test.org/lib.js', rawLine: '' },
+        mockFetch
+      )
+    ).rejects.toThrow(/Remote @require\/@resource fetching is disabled/i);
+    expect(fetchCalled).toBe(false);
   });
 });

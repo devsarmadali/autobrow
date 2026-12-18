@@ -87,32 +87,13 @@ export function createGMBridge(
     },
 
     async xmlHttpRequest(details: any): Promise<any> {
-      return new Promise((resolve, reject) => {
-        sendMessage({
-          type: 'EXECUTE_GM_XHR',
-          details: {
-            scriptId: script.id,
-            method: details.method || 'GET',
-            url: details.url,
-            headers: details.headers || {},
-            data: details.data,
-            timeout: details.timeout,
-          },
-        })
-          .then((response) => {
-            if (response.error) {
-              if (details.onerror) details.onerror(response.error);
-              reject(response.error);
-            } else {
-              if (details.onload) details.onload(response);
-              resolve(response);
-            }
-          })
-          .catch((err) => {
-            if (details.onerror) details.onerror(err);
-            reject(err);
-          });
-      });
+      const err = new Error('GM_xmlhttpRequest is disabled in Autobrow Store-Safe Local Mode.');
+      if (typeof details?.onerror === 'function') {
+        try {
+          details.onerror({ error: err.message });
+        } catch {}
+      }
+      return Promise.reject(err);
     },
   };
 

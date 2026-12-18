@@ -39,10 +39,9 @@ export function SystemDiagnostics() {
     { id: 'egress', name: 'Outbound Egress Network Firewall', category: 'security', status: 'pending', details: 'Enforces @connect domain permissions and blocks unauthorized C2 exfiltration' },
     { id: 'xss', name: 'DOM XSS HTML Sanitizer', category: 'security', status: 'pending', details: 'Neutralizes malicious <script> tags, iframes, and on* event injection' },
     { id: 'stealth', name: 'Stealth Anti-Detection Engine', category: 'core', status: 'pending', details: 'Verifies navigator.webdriver masking and Canvas fingerprint noise protection' },
-    { id: 'sri', name: 'Subresource SRI Cryptographic Hash Guard', category: 'security', status: 'pending', details: 'Validates SHA-256 integrity verification and remote code tampering rejection' },
+    { id: 'sri', name: 'Subresource SRI & Remote Code Lock', category: 'security', status: 'pending', details: 'Validates SHA-256 verification and confirms remote @require fetching is blocked' },
     { id: 'pipeline', name: 'Data Pipeline & Deduplication Engine', category: 'core', status: 'pending', details: 'Validates primary key deduplication and numeric normalization' },
     { id: 'sandbox', name: 'Context Isolation & PostMessage Guard', category: 'security', status: 'pending', details: 'Enforces strict scope boundaries and blocks wildcard postMessage leaks' },
-    { id: 'webhook', name: 'HMAC-SHA256 Webhook & Outbound Signer', category: 'security', status: 'pending', details: 'Validates cryptographic payload signing and private SSRF rejection' },
     { id: 'recorder', name: 'Visual Action Recorder & Synthesizer', category: 'core', status: 'pending', details: 'Validates action flow capture, selector synthesis, and userscript generation' },
   ]);
 
@@ -88,7 +87,6 @@ export function SystemDiagnostics() {
       { SubresourceManager },
       { DataPipelineEngine },
       { CSPGuard },
-      { WebhookDispatcher },
       { ActionRecorderEngine },
     ] = await Promise.all([
       import('../../../utils/automation-modules/vault'),
@@ -98,7 +96,6 @@ export function SystemDiagnostics() {
       import('../../../utils/automation-modules/subresource-manager'),
       import('../../../utils/automation-modules/data-pipeline'),
       import('../../../utils/automation-modules/csp-guard'),
-      import('../../../utils/automation-modules/webhook-dispatcher'),
       import('../../../utils/automation-modules/action-recorder'),
     ]);
 
@@ -233,11 +230,11 @@ export function SystemDiagnostics() {
     updateDiag('egress', { status: 'running' });
     const egressStart = performance.now();
     try {
-      const allowed = validateScriptConnect('https://api.github.com/repos', ['github.com']);
-      const blocked = validateScriptConnect('https://evil-c2.net/steal', ['github.com']);
+      const allowed = validateScriptConnect('https://example.com/data', ['example.com']);
+      const blocked = validateScriptConnect('https://untrusted.example.org/steal', ['example.com']);
       const egressTime = Math.round(performance.now() - egressStart);
       if (allowed.permitted && !blocked.permitted) {
-        updateDiag('egress', { status: 'pass', durationMs: egressTime, details: `Egress rules correctly permitted github.com and blocked rogue host in ${egressTime}ms` });
+        updateDiag('egress', { status: 'pass', durationMs: egressTime, details: `Egress rules correctly validated allowlist and blocked rogue host in ${egressTime}ms` });
       } else {
         updateDiag('egress', { status: 'fail', error: 'Egress firewall rule validation failure' });
       }
@@ -294,11 +291,15 @@ export function SystemDiagnostics() {
         hash: '0000000000000000000000000000000000000000000000000000000000000000',
       });
 
+      const blockRemote = await SubresourceManager.bundleWithDependencies(
+        '// ==UserScript==\n// @name Diag\n// @require https://cdn.example.com/lib.js\n// ==/UserScript==\n'
+      );
+
       const sriTime = Math.round(performance.now() - sriStart);
-      if (passCheck.valid && !failCheck.valid) {
-        updateDiag('sri', { status: 'pass', durationMs: sriTime, details: `SHA-256 digest validated and altered hash rejected in ${sriTime}ms` });
+      if (passCheck.valid && !failCheck.valid && blockRemote.errors.length > 0) {
+        updateDiag('sri', { status: 'pass', durationMs: sriTime, details: `SHA-256 verified and remote @require blocked in ${sriTime}ms` });
       } else {
-        updateDiag('sri', { status: 'fail', error: 'SRI cryptographic hash verification failure' });
+        updateDiag('sri', { status: 'fail', error: 'SRI verification or remote code lock check failed' });
       }
     } catch (err: any) {
       updateDiag('sri', { status: 'fail', error: err.message });
@@ -336,7 +337,7 @@ export function SystemDiagnostics() {
     try {
       const wrapped = CSPGuard.wrapScript('console.log("isolated");', 'test-script-1');
       const starCheck = CSPGuard.validatePostMessageOrigin('*');
-      const safeOriginCheck = CSPGuard.validatePostMessageOrigin('https://api.github.com');
+      const safeOriginCheck = CSPGuard.validatePostMessageOrigin('https://example.com');
       const sandboxTime = Math.round(performance.now() - sandboxStart);
 
       if (
@@ -357,44 +358,7 @@ export function SystemDiagnostics() {
       updateDiag('sandbox', { status: 'fail', error: err.message });
     }
 
-    // 13. HMAC-SHA256 Webhook & Outbound Signer
-    updateDiag('webhook', { status: 'running' });
-    const webhookStart = performance.now();
-    try {
-      const samplePayload = JSON.stringify({ event: 'diagnostic_ping', time: Date.now() });
-      const signature = await WebhookDispatcher.signPayload(samplePayload, 'autobrow-diag-secret');
-      const ssrfCheck = await WebhookDispatcher.dispatch(
-        {
-          id: 'diag_ssrf',
-          name: 'Blocked SSRF Target',
-          url: 'http://169.254.169.254/latest/meta-data/',
-          enabled: true,
-          events: ['manual_test'],
-        },
-        {
-          event: 'manual_test',
-          timestamp: Date.now(),
-          status: 'info',
-          source: 'diagnostics',
-          data: {},
-        }
-      );
-      const webhookTime = Math.round(performance.now() - webhookStart);
-
-      if (signature.length === 64 && !ssrfCheck.success && ssrfCheck.error?.includes('security firewall')) {
-        updateDiag('webhook', {
-          status: 'pass',
-          durationMs: webhookTime,
-          details: `HMAC-SHA256 signed (64-char hex) and private metadata IP blocked in ${webhookTime}ms`,
-        });
-      } else {
-        updateDiag('webhook', { status: 'fail', error: 'Webhook cryptographic signature or SSRF filter failed' });
-      }
-    } catch (err: any) {
-      updateDiag('webhook', { status: 'fail', error: err.message });
-    }
-
-    // 14. Visual Action Recorder & Synthesizer
+    // 13. Visual Action Recorder & Synthesizer
     updateDiag('recorder', { status: 'running' });
     const recStart = performance.now();
     try {

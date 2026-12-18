@@ -145,11 +145,12 @@ export class SubresourceManager {
   }
 
   /**
-   * Loads a subresource from local cache, or fetches, verifies, and caches it.
+   * Remote @require/@resource network loading is disabled for Chrome Web Store & Mozilla AMO
+   * Remote Hosted Code compliance. Cached local-only entries still work when present.
    */
   static async loadSubresource(
     ref: SubresourceReference,
-    fetchFn: (url: string) => Promise<string> = this.defaultFetch
+    _fetchFn?: (url: string) => Promise<string>
   ): Promise<{ content: string; fromCache: boolean; hash: string }> {
     // 1. SSRF & Protocol validation
     const urlValidation = validateUrl(ref.url);
@@ -157,50 +158,23 @@ export class SubresourceManager {
       throw new Error(`[Autobrow SRI] Blocked unsafe subresource URL (${ref.url}): ${urlValidation.error || 'Invalid URL'}`);
     }
 
-    // 2. Check in-memory or storage cache
+    // 2. Check in-memory or local storage cache only (zero network fetching)
     const cached = await this.getCached(ref.url);
     if (cached) {
-      // If expected hash is specified, verify cached copy
       if (ref.expectedHash) {
         const verify = await this.verifyIntegrity(cached.content, ref.expectedHash);
         if (verify.valid) {
           return { content: cached.content, fromCache: true, hash: cached.sha256 };
         }
-        // Cache corrupted or hash changed; invalidate
         await this.invalidateCache(ref.url);
       } else {
         return { content: cached.content, fromCache: true, hash: cached.sha256 };
       }
     }
 
-    // 3. Fetch from remote
-    const content = await fetchFn(ref.url);
-
-    // 4. Verify cryptographic hash if specified
-    if (ref.expectedHash) {
-      const { valid, actualHash } = await this.verifyIntegrity(content, ref.expectedHash);
-      if (!valid) {
-        throw new Error(
-          `[Autobrow SRI] Cryptographic Subresource Integrity check failed for ${ref.url}!\n` +
-          `Expected ${ref.expectedHash.algorithm.toUpperCase()}: ${ref.expectedHash.hash}\n` +
-          `Received: ${actualHash}\n` +
-          `Execution blocked to protect against remote code tampering.`
-        );
-      }
-    }
-
-    // 5. AST scan subresource for obvious prototype pollution vectors
-    const scan = validateScriptCode(content);
-    const criticalWarning = scan.warnings.find((w) => w.severity === 'high');
-    if (!scan.safe && criticalWarning) {
-      throw new Error(`[Autobrow SRI] Remote subresource (${ref.url}) contains high-severity security vectors: ${criticalWarning.message}`);
-    }
-
-    // 6. Save in cache
-    const sha256 = await this.computeHash(content, 'SHA-256');
-    await this.setCached(ref.url, content, sha256);
-
-    return { content, fromCache: false, hash: sha256 };
+    throw new Error(
+      `[Autobrow Store-Safe Policy] Remote @require/@resource fetching is disabled for Chrome Web Store & Mozilla AMO compliance (${ref.url}).`
+    );
   }
 
   /**
@@ -268,11 +242,11 @@ export class SubresourceManager {
   }
 
   /**
-   * Bundles verified `@require` libraries in front of the userscript code.
+   * Remote @require bundling is blocked; only scripts without uncached remote dependencies pass cleanly.
    */
   static async bundleWithDependencies(
     scriptCode: string,
-    fetchFn?: (url: string) => Promise<string>
+    _fetchFn?: (url: string) => Promise<string>
   ): Promise<{ bundledCode: string; loadedCount: number; errors: string[] }> {
     const refs = this.parseSubresources(scriptCode);
     const requires = refs.filter((r) => r.type === 'require');
@@ -281,31 +255,10 @@ export class SubresourceManager {
       return { bundledCode: scriptCode, loadedCount: 0, errors: [] };
     }
 
-    const loadedChunks: string[] = [];
-    const errors: string[] = [];
-
-    for (const req of requires) {
-      try {
-        const { content } = await this.loadSubresource(req, fetchFn);
-        loadedChunks.push(`// --- Start of Verified @require: ${req.url} ---\n${content}\n// --- End of @require ---\n`);
-      } catch (err: any) {
-        errors.push(err.message || String(err));
-      }
-    }
-
-    if (errors.length > 0) {
-      return { bundledCode: scriptCode, loadedCount: loadedChunks.length, errors };
-    }
-
-    const bundledCode = `${loadedChunks.join('\n')}\n${scriptCode}`;
-    return { bundledCode, loadedCount: loadedChunks.length, errors: [] };
-  }
-
-  private static async defaultFetch(url: string): Promise<string> {
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} fetching ${url}`);
-    }
-    return await resp.text();
+    const errors = requires.map(
+      (req) =>
+        `Remote @require/@resource fetching is disabled for Chrome Web Store & Mozilla AMO compliance (${req.url}).`
+    );
+    return { bundledCode: scriptCode, loadedCount: 0, errors };
   }
 }

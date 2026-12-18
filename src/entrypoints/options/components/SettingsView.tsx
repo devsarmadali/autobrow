@@ -3,8 +3,6 @@ import { storage, ExtensionSettings, EXCEL_DEFAULT_MAX_ROWS } from '../../../uti
 import { queryTabs, sendRuntimeMessage } from '../../../utils/webext';
 import { EXCEL_BATCH_MATCH_PATTERNS, normalizeExcelUrlPatterns } from '../../../utils/matcher';
 import { getStoredExcelTasks, setStoredExcelTasks } from '../../../utils/excel-task-storage';
-import { WebhookDispatcher, WebhookLogEntry } from '../../../utils/automation-modules/webhook-dispatcher';
-import { GistSyncEngine, GistSyncConfig } from '../../../utils/automation-modules/gist-sync';
 import {
   GoogleDriveSyncEngine,
   GoogleSyncConfig,
@@ -17,8 +15,6 @@ import {
   Upload,
   Check,
   AlertCircle,
-  Bell,
-  Send,
   Key,
   Activity,
   RefreshCw,
@@ -28,7 +24,6 @@ import {
   Monitor,
   Cloud,
   ExternalLink,
-  GitBranch,
   Globe,
   History,
   Sparkles,
@@ -55,28 +50,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
   const [savedAlert, setSavedAlert] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const extensionVersion = getExtensionVersion();
-
-  // Webhook Tester State
-  const [testWebhookUrl, setTestWebhookUrl] = useState('https://webhook.site/test-autobrow-endpoint');
-  const [testSecret, setTestSecret] = useState('');
-  const [isSendingWebhook, setIsSendingWebhook] = useState(false);
-  const [webhookResult, setWebhookResult] = useState<{
-    success: boolean;
-    statusText: string;
-    durationMs: number;
-    signature?: string;
-  } | null>(null);
-  const [deliveryLogs, setDeliveryLogs] = useState<WebhookLogEntry[]>([]);
-
-  // GitHub Gist Cloud Sync State
-  const [gistConfig, setGistConfig] = useState<GistSyncConfig | null>(null);
-  const [gistToken, setGistToken] = useState('');
-  const [gistId, setGistId] = useState('');
-  const [gistAutoSync, setGistAutoSync] = useState(false);
-  const [isGistTesting, setIsGistTesting] = useState(false);
-  const [isGistPushing, setIsGistPushing] = useState(false);
-  const [isGistPulling, setIsGistPulling] = useState(false);
-  const [gistStatus, setGistStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Google Account Drive AppData Sync State
   const [googleConfig, setGoogleConfig] = useState<GoogleSyncConfig | null>(null);
@@ -118,72 +91,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
         }
       });
     }
-    refreshWebhookLogs();
-    GistSyncEngine.getConfig().then((cfg) => {
-      setGistConfig(cfg);
-      setGistToken(cfg.token || '');
-      setGistId(cfg.gistId || '');
-      setGistAutoSync(cfg.autoSync || false);
-      if (cfg.lastSyncStatus) {
-        setGistStatus({
-          type: cfg.lastSyncStatus.includes('failed') || cfg.lastSyncStatus.includes('error') ? 'error' : 'success',
-          message: cfg.lastSyncStatus,
-        });
-      }
-    });
   }, []);
-
-  function refreshWebhookLogs() {
-    setDeliveryLogs(WebhookDispatcher.getDeliveryLogs());
-  }
-
-  async function handleSendTestWebhook() {
-    if (!testWebhookUrl.trim()) return;
-    setIsSendingWebhook(true);
-    setWebhookResult(null);
-
-    try {
-      const config = {
-        id: 'test_webhook',
-        name: 'Settings Test Dispatcher',
-        url: testWebhookUrl.trim(),
-        secret: testSecret.trim() || undefined,
-        enabled: true,
-        events: ['manual_test' as const],
-      };
-
-      const payload = {
-        event: 'manual_test' as const,
-        timestamp: Date.now(),
-        status: 'info' as const,
-        source: 'Autobrow Settings Panel',
-        data: {
-          browser: typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown',
-          testId: 'wh_test_' + Math.random().toString(36).slice(2, 8),
-          timestampIso: new Date().toISOString(),
-        },
-      };
-
-      const result = await WebhookDispatcher.dispatch(config, payload);
-      setWebhookResult({
-        success: result.success,
-        statusText: result.success
-          ? `HTTP ${result.statusCode || 200} OK`
-          : result.error || `HTTP ${result.statusCode || 'Failed'}`,
-        durationMs: result.durationMs,
-        signature: result.signature,
-      });
-      refreshWebhookLogs();
-    } catch (err: any) {
-      setWebhookResult({
-        success: false,
-        statusText: err.message || 'Dispatch error',
-        durationMs: 0,
-      });
-    } finally {
-      setIsSendingWebhook(false);
-    }
-  }
 
   if (!settings) return null;
 
@@ -486,83 +394,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
       }
     };
     reader.readAsText(file);
-  };
-
-  const handleTestGistToken = async () => {
-    if (!gistToken.trim()) return;
-    setIsGistTesting(true);
-    setGistStatus(null);
-    try {
-      const res = await GistSyncEngine.testToken(gistToken);
-      if (res.success) {
-        await GistSyncEngine.saveConfig({ token: gistToken.trim(), username: res.username });
-        setGistStatus({
-          type: 'success',
-          message: `Connected to GitHub as @${res.username}! ${res.hasGistScope ? '(Gist scope verified ✓)' : '(Fine-grained or classic token ✓)'}`,
-        });
-      } else {
-        setGistStatus({ type: 'error', message: res.error || 'Authentication failed' });
-      }
-    } catch (err: any) {
-      setGistStatus({ type: 'error', message: err.message || 'Network error' });
-    } finally {
-      setIsGistTesting(false);
-    }
-  };
-
-  const handlePushToGist = async () => {
-    if (!gistToken.trim()) return;
-    setIsGistPushing(true);
-    setGistStatus(null);
-    try {
-      await GistSyncEngine.saveConfig({ token: gistToken.trim(), gistId: gistId.trim() });
-      const res = await GistSyncEngine.pushToGist({ token: gistToken.trim(), gistId: gistId.trim() });
-      if (res.success) {
-        setGistId(res.gistId || '');
-        const updated = await GistSyncEngine.getConfig();
-        setGistConfig(updated);
-        setGistStatus({
-          type: 'success',
-          message: `Successfully synchronized to Private Gist! (${res.gistId})`,
-        });
-      } else {
-        setGistStatus({ type: 'error', message: res.error || 'Failed to push to Gist' });
-      }
-    } catch (err: any) {
-      setGistStatus({ type: 'error', message: err.message || 'Push error' });
-    } finally {
-      setIsGistPushing(false);
-    }
-  };
-
-  const handlePullFromGist = async () => {
-    if (!gistToken.trim() || !gistId.trim()) return;
-    if (typeof confirm !== 'undefined' && !confirm('Pulling from Gist will restore remote scripts, settings, and tasks. Proceed?')) {
-      return;
-    }
-    setIsGistPulling(true);
-    setGistStatus(null);
-    try {
-      const res = await GistSyncEngine.pullFromGist({ token: gistToken.trim(), gistId: gistId.trim() });
-      if (res.success) {
-        setGistStatus({
-          type: 'success',
-          message: `Restored ${res.restored?.scriptsCount} scripts and ${res.restored?.tasksCount} tasks! Refreshing...`,
-        });
-        setTimeout(() => window.location.reload(), 1500);
-      } else {
-        setGistStatus({ type: 'error', message: res.error || 'Failed to pull from Gist' });
-      }
-    } catch (err: any) {
-      setGistStatus({ type: 'error', message: err.message || 'Pull error' });
-    } finally {
-      setIsGistPulling(false);
-    }
-  };
-
-  const handleToggleGistAutoSync = async (enabled: boolean) => {
-    setGistAutoSync(enabled);
-    await GistSyncEngine.saveConfig({ autoSync: enabled, token: gistToken.trim(), gistId: gistId.trim() });
   };
 
   const handleCopyRedirectUri = async () => {
@@ -1218,255 +1049,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
         </div>
       </div>
 
-      {/* GitHub Private Gist Cloud Sync (Optional Secondary Backup) */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="ui-section-label flex items-center gap-2">
-            <GitBranch className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-            <span>Optional Developer Backup: GitHub Private Gist</span>
-          </h2>
-          {gistConfig?.gistUrl && (
-            <a
-              href={gistConfig.gistUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 font-medium"
-            >
-              <ExternalLink className="w-3 h-3" />
-              <span>View Gist on GitHub</span>
-            </a>
-          )}
-        </div>
-
-        <div className="p-4 ui-card space-y-4">
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Synchronize all userscripts, macros, Excel batch sessions, CV profiles, and settings to a private GitHub Gist with full Git version history.
-          </p>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1">
-                  <Key className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-                  <span>GitHub Personal Access Token</span>
-                </label>
-                <a
-                  href="https://github.com/settings/tokens/new?scopes=gist&description=Autobrow%20Cloud%20Sync"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5"
-                >
-                  <span>Generate Token</span>
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </a>
-              </div>
-              <input
-                type="password"
-                value={gistToken}
-                onChange={(e) => setGistToken(e.target.value)}
-                placeholder="ghp_... or github_pat_..."
-                className="ui-input font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="ui-label flex items-center gap-1">
-                <GitBranch className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                <span>Private Gist ID (Optional)</span>
-              </label>
-              <input
-                type="text"
-                value={gistId}
-                onChange={(e) => setGistId(e.target.value)}
-                placeholder="Leave blank to auto-create on first push"
-                className="ui-input font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-            <label className="text-xs text-slate-700 dark:text-slate-300 flex items-center gap-2 cursor-pointer font-medium select-none">
-              <input
-                type="checkbox"
-                checked={gistAutoSync}
-                onChange={(e) => handleToggleGistAutoSync(e.target.checked)}
-                className="accent-indigo-600 rounded h-4 w-4 cursor-pointer"
-              />
-              <span>Auto-sync to cloud when scripts or batch tasks update</span>
-            </label>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleTestGistToken}
-                disabled={isGistTesting || !gistToken.trim()}
-                className="ui-btn-secondary"
-              >
-                {isGistTesting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Key className="w-3.5 h-3.5" />}
-                <span>Test Token</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handlePushToGist}
-                disabled={isGistPushing || !gistToken.trim()}
-                className="ui-btn-primary"
-              >
-                {isGistPushing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                <span>Push to Gist</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handlePullFromGist}
-                disabled={isGistPulling || !gistToken.trim() || !gistId.trim()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-medium shadow-xs transition-colors cursor-pointer"
-              >
-                {isGistPulling ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>Pull from Gist</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Gist Status & Audit Banner */}
-          {gistStatus && (
-            <div
-              className={`p-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
-                gistStatus.type === 'success'
-                  ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
-                  : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                {gistStatus.type === 'success' ? <Check className="w-4 h-4 flex-shrink-0" /> : <AlertCircle className="w-4 h-4 flex-shrink-0" />}
-                <span>{gistStatus.message}</span>
-              </div>
-              {gistConfig?.lastSyncTimestamp && (
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                  {new Date(gistConfig.lastSyncTimestamp).toLocaleTimeString()}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Outbound Webhooks & Alerting */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="ui-section-label flex items-center gap-2">
-            <Bell className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-            <span>Outbound Webhook Tester &amp; Signer</span>
-          </h2>
-          <button
-            type="button"
-            onClick={refreshWebhookLogs}
-            className="text-xs text-slate-600 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-300 flex items-center gap-1 font-medium cursor-pointer"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>Refresh Logs</span>
-          </button>
-        </div>
-
-        <div className="p-4 ui-card space-y-4">
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Configure external endpoints (Discord, Slack, local API) to receive signed notifications. Outbound requests include an HMAC-SHA256 digest in <code className="text-indigo-600 dark:text-indigo-300">X-Autobrow-Signature</code>.
-          </p>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label className="ui-label">Webhook Target URL</label>
-              <input
-                type="url"
-                value={testWebhookUrl}
-                onChange={(e) => setTestWebhookUrl(e.target.value)}
-                placeholder="https://discord.com/api/webhooks/... or https://webhook.site/..."
-                className="ui-input font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="ui-label flex items-center gap-1">
-                <Lock className="w-3 h-3 text-amber-500" />
-                <span>HMAC-SHA256 Signing Secret (Optional)</span>
-              </label>
-              <input
-                type="password"
-                value={testSecret}
-                onChange={(e) => setTestSecret(e.target.value)}
-                placeholder="Secret key to sign payload"
-                className="ui-input font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <button
-              type="button"
-              onClick={handleSendTestWebhook}
-              disabled={isSendingWebhook || !testWebhookUrl.trim()}
-              className="ui-btn-primary"
-            >
-              {isSendingWebhook ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Send className="w-3.5 h-3.5" />
-              )}
-              <span>{isSendingWebhook ? 'Dispatching…' : 'Send Signed Test Ping'}</span>
-            </button>
-
-            {webhookResult && (
-              <div
-                className={
-                  webhookResult.success
-                    ? 'ui-badge-emerald py-1.5 px-3 font-mono'
-                    : 'ui-badge-rose py-1.5 px-3 font-mono'
-                }
-              >
-                {webhookResult.success ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <AlertCircle className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {webhookResult.statusText} ({webhookResult.durationMs}ms)
-                </span>
-                {webhookResult.signature && (
-                  <span className="opacity-80">
-                    · Sig: {webhookResult.signature.slice(0, 12)}…
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Delivery Audit History */}
-          {deliveryLogs.length > 0 && (
-            <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-              <div className="ui-section-label">Recent Webhook Deliveries</div>
-              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1 font-mono text-[11px]">
-                {deliveryLogs.slice(0, 5).map((log) => (
-                  <div
-                    key={log.id}
-                    className="p-2 ui-subcard flex items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-2 truncate max-w-[78%]">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                          log.success ? 'bg-emerald-500' : 'bg-rose-500'
-                        }`}
-                      />
-                      <span className="text-slate-800 dark:text-slate-200 font-medium">{log.event}</span>
-                      <span className="text-slate-500 dark:text-slate-400 truncate">{log.url}</span>
-                    </div>
-                    <span className="text-slate-500 dark:text-slate-400 flex-shrink-0 tabular-nums">
-                      {log.durationMs}ms · {log.statusCode ? `HTTP ${log.statusCode}` : 'Failed'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+      {/* Store-Safe Local Mode Notice (replaced GitHub Gist Sync & Outbound Webhooks) */}
+      <div className="p-4 ui-card flex items-start gap-3">
+        <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
+        <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          <strong className="text-slate-900 dark:text-slate-100">Store-Safe Local Network Policy:</strong> Arbitrary outbound webhook dispatchers, GitHub Gist uploads, remote <code className="text-indigo-600 dark:text-indigo-300">@require</code> downloads, and cross-origin <code className="text-indigo-600 dark:text-indigo-300">GM_xmlhttpRequest</code> proxying are disabled to guarantee Chrome Web Store &amp; Mozilla AMO compliance. Use <strong>Google Account Sync</strong> or local <strong>JSON Backup &amp; Restore</strong> above.
         </div>
       </div>
 

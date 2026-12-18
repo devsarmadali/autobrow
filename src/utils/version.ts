@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.3';
+export const EXTENSION_VERSION = '1.7.4';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.4',
+    date: '2026-12-18',
+    title: 'Store-Safe Network Lockdown (Local Automation & Google Drive Sync Only)',
+    tag: 'Latest',
+    highlights: [
+      'Disabled remote @require/@resource fetching in SubresourceManager and removed CDN @require directives from built-in templates for strict Chrome Web Store & Mozilla AMO compliance.',
+      'Removed outbound Webhook Dispatcher, Discord/Slack Notifier, GitHub Gist Sync, and disabled cross-origin GM_xmlhttpRequest proxying so user-initiated Google Drive AppData sync is the only outbound network integration.',
+      'Removed hardcoded demo egress logs from Firewall & Defense and marked disabled built-in starter templates accurately as low risk.',
+    ],
+  },
+  {
     version: '1.7.3',
     date: '2026-12-18',
     title: 'Hardened Element Blocker Picker Across All Feasible Pages & Root Mounting',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Enabled Visual Element Blocker and the visual picker on all feasible pages (HTTP, HTTPS, non-standard ports such as http://116.0.52.43:90/PunjabHighway/, and local file:// pages) while rejecting only protected internal browser URLs and extension stores.',
       'Added direct activeTab executeTabScript fallback in the Popup before background/tab messaging, window focus + activeTab/file:// support in the Dashboard picker launcher, and clear separation from the "Copy CSS Selector" developer tool.',

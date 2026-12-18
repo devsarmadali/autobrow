@@ -210,14 +210,10 @@ export const VaultManager: React.FC = () => {
           </div>
           <pre className="p-3.5 bg-slate-950 rounded-lg font-mono text-xs text-emerald-300 overflow-x-auto border border-slate-800">
 {`// Retrieve decrypted secret safely without exposing it in code:
-const secretToken = await autobrow.vault.get('my_api_key');
+const secretValue = await autobrow.vault.get('my_portal_credential');
 
-// Use in authenticated request:
-await GM_xmlhttpRequest({
-  url: 'https://api.example.com/v1/jobs',
-  headers: { 'Authorization': \`Bearer \${secretToken}\` },
-  onload: (res) => console.log(res.responseText)
-});`}
+// Use locally inside page form inputs (no outbound network calls):
+await autobrow.type('#password-input', secretValue);`}
           </pre>
         </div>
       </div>

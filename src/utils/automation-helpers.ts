@@ -8,7 +8,6 @@ import { ScraperEngine, FieldMapping } from './automation-modules/scraper-engine
 import { HumanMimicEngine, HumanClickOptions, HumanTypeOptions } from './automation-modules/human-mimic';
 import { PersistentQueueEngine, PersistentJob } from './automation-modules/persistent-queue';
 import { VaultEngine } from './automation-modules/vault';
-import { NotifierEngine } from './automation-modules/notifier';
 import { FileUploadEngine } from './automation-modules/file-uploader';
 import { InfiniteScrollEngine, InfiniteScrollOptions, InfiniteScrollResult } from './automation-modules/infinite-scroll';
 import { NetworkInterceptor, InterceptFilter, NetworkResponseEvent, NetworkRequestEvent } from './automation-modules/network-interceptor';
@@ -20,7 +19,6 @@ import { StealthEngine } from './automation-modules/stealth-engine';
 import { AutomationHUDEngine, HUDInitOptions } from './automation-modules/automation-hud';
 import { DataPipelineEngine, PipelineRule, FilterOperator, TransformAction } from './automation-modules/data-pipeline';
 import { CSPGuard } from './automation-modules/csp-guard';
-import { WebhookDispatcher, WebhookConfig, WebhookPayload } from './automation-modules/webhook-dispatcher';
 import type { ActionRecorderConfig, RecordedAction } from './automation-modules/action-recorder';
 import { appendSegments, clearElement } from './dom-safe';
 
@@ -34,7 +32,6 @@ export {
   HumanMimicEngine,
   PersistentQueueEngine,
   VaultEngine,
-  NotifierEngine,
   FileUploadEngine,
   InfiniteScrollEngine,
   NetworkInterceptor,
@@ -46,7 +43,6 @@ export {
   AutomationHUDEngine,
   DataPipelineEngine,
   CSPGuard,
-  WebhookDispatcher,
   type MacroWorkflow,
   type MacroStep,
   type ElementFingerprint,
@@ -68,8 +64,6 @@ export {
   type PipelineRule,
   type FilterOperator,
   type TransformAction,
-  type WebhookConfig,
-  type WebhookPayload,
   type ActionRecorderConfig,
   type RecordedAction,
 };
@@ -512,19 +506,6 @@ export function createAutobrowHelper(
     },
 
     /**
-     * Webhook and notification dispatchers.
-     */
-    notifyDiscord(webhookUrl: string, content: string, embeds?: any[]): Promise<{ success: boolean; error?: string }> {
-      return NotifierEngine.sendDiscord(webhookUrl, content, embeds);
-    },
-    notifySlack(webhookUrl: string, text: string): Promise<{ success: boolean; error?: string }> {
-      return NotifierEngine.sendSlack(webhookUrl, text);
-    },
-    notifyWebhook(url: string, data: any, headers?: Record<string, string>): Promise<{ success: boolean; status?: number; error?: string }> {
-      return NotifierEngine.sendCustom(url, data, headers);
-    },
-
-    /**
      * Runs a batch queue of tasks with concurrency, automatic retries, and delay pacing.
      */
     queue<T, R = any>(
@@ -855,18 +836,6 @@ export function createAutobrowHelper(
       executePipeline(records: Record<string, any>[], rules: PipelineRule[]) {
         return DataPipelineEngine.executePipeline(records, rules);
       },
-    },
-
-    /**
-     * Outbound webhook dispatcher with HMAC-SHA256 signature and SSRF protection.
-     */
-    async dispatchWebhook(config: WebhookConfig, payload: WebhookPayload, options?: any) {
-      return sendMessage({
-        type: 'DISPATCH_WEBHOOK',
-        config,
-        payload,
-        options,
-      });
     },
 
     /**

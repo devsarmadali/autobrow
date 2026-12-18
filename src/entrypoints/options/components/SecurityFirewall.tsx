@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserScript } from '../../../types/script';
-import { storage } from '../../../utils/storage';
+import { isStarterTemplateScript, storage } from '../../../utils/storage';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -29,39 +29,15 @@ interface SecurityFirewallProps {
 export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewallProps) {
   const [strictEgress, setStrictEgress] = useState(true);
   const [rateLimitActive, setRateLimitActive] = useState(true);
-  const [customAllowedHosts, setCustomAllowedHosts] = useState<string[]>(['api.github.com', 'raw.githubusercontent.com']);
+  const [customAllowedHosts, setCustomAllowedHosts] = useState<string[]>([]);
   const [newHostInput, setNewHostInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [riskFilter, setRiskFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
-  const [auditLogs, setAuditLogs] = useState<Array<{ id: string; time: string; script: string; target: string; status: 'allowed' | 'blocked'; reason: string }>>([
-    {
-      id: 'log-1',
-      time: new Date(Date.now() - 1000 * 60 * 3).toLocaleTimeString(),
-      script: 'GitHub Enhanced Automation',
-      target: 'api.github.com',
-      status: 'allowed',
-      reason: 'Host matches declared @connect and egress whitelist',
-    },
-    {
-      id: 'log-2',
-      time: new Date(Date.now() - 1000 * 60 * 15).toLocaleTimeString(),
-      script: 'Form Auto-Fill Master',
-      target: '169.254.169.254',
-      status: 'blocked',
-      reason: 'SSRF Attack Guard: Cloud metadata IP strictly blocked',
-    },
-    {
-      id: 'log-3',
-      time: new Date(Date.now() - 1000 * 60 * 42).toLocaleTimeString(),
-      script: 'External Scraper v2',
-      target: 'http://evil-tracker.xyz/exfiltrate',
-      status: 'blocked',
-      reason: 'Egress Firewall: Undeclared remote endpoint blocked',
-    },
-  ]);
+  const [auditLogs, setAuditLogs] = useState<Array<{ id: string; time: string; script: string; target: string; status: 'allowed' | 'blocked'; reason: string }>>([]);
 
   // Analyze each script for potential cyber risks
   const scriptAudits = scripts.map((script) => {
+    const isDisabledStarter = isStarterTemplateScript(script) && !script.enabled;
     const hasBroadMatch = script.matches.some(
       (m) => m === '<all_urls>' || m === '*://*/*' || m === 'http*://*/*'
     );
@@ -75,19 +51,24 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
     let riskLevel: 'high' | 'medium' | 'low' = 'low';
     const riskReasons: string[] = [];
 
-    if (hasWildcardConnect) {
-      riskLevel = 'high';
-      riskReasons.push('Wildcard @connect (*) allows egress to any remote server');
-    }
-    if (hasBroadMatch && hasSensitiveGrants) {
-      riskLevel = 'high';
-      riskReasons.push('Broad URL match combined with network/storage GM grants');
-    } else if (hasBroadMatch) {
-      if (riskLevel !== 'high') riskLevel = 'medium';
-      riskReasons.push('Script injects into all domains (*://*/*)');
-    } else if (hasSensitiveGrants) {
-      if (riskLevel !== 'high') riskLevel = 'medium';
-      riskReasons.push('Requests elevated GM privileges');
+    if (isDisabledStarter) {
+      riskLevel = 'low';
+      riskReasons.push('Inactive starter template (disabled by default)');
+    } else {
+      if (hasWildcardConnect) {
+        riskLevel = 'high';
+        riskReasons.push('Wildcard @connect (*) declared (arbitrary outbound egress disabled in Store-Safe Local Mode)');
+      }
+      if (hasBroadMatch && hasSensitiveGrants) {
+        riskLevel = 'high';
+        riskReasons.push('Broad URL match combined with network/storage GM grants');
+      } else if (hasBroadMatch) {
+        if (riskLevel !== 'high') riskLevel = 'medium';
+        riskReasons.push('Script matches all domains (*://*/*) — runs locally in browser only');
+      } else if (hasSensitiveGrants) {
+        if (riskLevel !== 'high') riskLevel = 'medium';
+        riskReasons.push('Requests GM_xmlhttpRequest / elevated grant (blocked in Store-Safe Local Mode)');
+      }
     }
 
     return {
@@ -165,14 +146,14 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
 
         <div className="ui-card p-4">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
-            <span>Strict Egress Firewall</span>
+            <span>Store-Safe Network Policy</span>
             <Lock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <div className="text-xl font-semibold text-emerald-600 dark:text-emerald-400 mt-1">
-            {strictEgress ? 'Enforced' : 'Off'}
+            {strictEgress ? 'Locked Down' : 'Standard'}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Blocks undeclared @connect egress
+            Remote @require, Gist, Webhooks &amp; XHR disabled
           </div>
         </div>
 
@@ -210,7 +191,7 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
           <span>Global Egress Whitelist &amp; Trusted Domains</span>
         </h2>
         <p className="text-xs text-slate-600 dark:text-slate-300 mb-4 leading-relaxed">
-          Scripts making outbound requests via <code className="text-indigo-600 dark:text-indigo-300">GM_xmlhttpRequest</code> or <code className="text-indigo-600 dark:text-indigo-300">autobrow.request</code> are restricted to their declared <code className="text-indigo-600 dark:text-indigo-300">@connect</code> domains plus this trustlist.
+          <strong>Store-Safe Local Mode is active:</strong> arbitrary outbound <code className="text-indigo-600 dark:text-indigo-300">GM_xmlhttpRequest</code>, remote <code className="text-indigo-600 dark:text-indigo-300">@require</code> fetching, webhooks, and GitHub Gist uploads are disabled. Only optional user-initiated <strong>Google Account Drive AppData Sync</strong> makes external API calls.
         </p>
 
         <div className="flex flex-wrap gap-2 mb-3">
@@ -395,24 +376,30 @@ export function SecurityFirewall({ scripts, onRefreshScripts }: SecurityFirewall
         </div>
 
         <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-          {auditLogs.map((log) => (
-            <div key={log.id} className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-850">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px] tabular-nums">{log.time}</span>
-                <span
-                  className={log.status === 'allowed' ? 'ui-badge-emerald uppercase' : 'ui-badge-rose uppercase'}
-                >
-                  {log.status}
-                </span>
-                <span className="text-slate-900 dark:text-slate-100 font-medium truncate">{log.script}</span>
-                <span className="text-slate-400">→</span>
-                <span className="font-mono text-indigo-600 dark:text-indigo-300 truncate">{log.target}</span>
-              </div>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-sm" title={log.reason}>
-                {log.reason}
-              </span>
+          {auditLogs.length === 0 ? (
+            <div className="p-6 text-center text-slate-500 dark:text-slate-400">
+              No outbound script egress traffic recorded. Store-Safe Local Mode blocks arbitrary remote script requests, webhooks, and remote @require fetching. Only user-initiated Google Drive AppData sync is permitted.
             </div>
-          ))}
+          ) : (
+            auditLogs.map((log) => (
+              <div key={log.id} className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-850">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px] tabular-nums">{log.time}</span>
+                  <span
+                    className={log.status === 'allowed' ? 'ui-badge-emerald uppercase' : 'ui-badge-rose uppercase'}
+                  >
+                    {log.status}
+                  </span>
+                  <span className="text-slate-900 dark:text-slate-100 font-medium truncate">{log.script}</span>
+                  <span className="text-slate-400">→</span>
+                  <span className="font-mono text-indigo-600 dark:text-indigo-300 truncate">{log.target}</span>
+                </div>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-sm" title={log.reason}>
+                  {log.reason}
+                </span>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

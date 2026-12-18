@@ -38,7 +38,6 @@ function autobrowCompletions(context: CompletionContext) {
     { label: 'GM_getValue', type: 'function', info: 'Retrieve persistent value (name, defaultValue)' },
     { label: 'GM_deleteValue', type: 'function', info: 'Remove stored value' },
     { label: 'GM_listValues', type: 'function', info: 'List all stored keys for this script' },
-    { label: 'GM_xmlhttpRequest', type: 'function', info: 'Cross-origin fetch bypassing CORS' },
     { label: 'GM_addStyle', type: 'function', info: 'Inject CSS stylesheet into page' },
     { label: 'GM_notification', type: 'function', info: 'Display browser notification' },
     { label: 'GM_download', type: 'function', info: 'Trigger download with custom filename' },

@@ -127,8 +127,6 @@ export type ExtensionMessage =
   | { type: 'TAB_ORCHESTRATE_OPEN'; url: string; active?: boolean }
   | { type: 'TAB_ORCHESTRATE_CLOSE'; tabId: number }
   | { type: 'TAB_ORCHESTRATE_BROADCAST'; channel: string; payload: any }
-  | { type: 'DISPATCH_WEBHOOK'; config: any; payload: any; options?: any }
-  | { type: 'GET_WEBHOOK_LOGS' }
   | { type: 'FINISH_RECORDING_SESSION'; scriptCode: string; actions: any[]; macroWorkflow?: any }
   | { type: 'SAVE_RECORDED_SCRIPT'; script: Partial<UserScript> }
   | { type: 'SYNC_USER_SCRIPTS' }
@@ -160,7 +158,6 @@ export type ExtensionMessage =
   | { type: 'EXECUTE_MACRO_STEP'; step: any }
   | { type: 'EXECUTE_MACRO_WORKFLOW'; workflow: any }
   | { type: 'SNAPSHOT_FILLED_FIELDS' }
-  | { type: 'GIST_TRIGGER_AUTO_SYNC' }
   | { type: 'CLOUD_TRIGGER_AUTO_SYNC' }
   | { type: 'GOOGLE_SYNC_SIGN_IN'; clientId?: string }
   | { type: 'GOOGLE_SYNC_PUSH' }
