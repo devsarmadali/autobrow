@@ -295,3 +295,57 @@ describe('v1.7.1 Element Picker direct injection & bundle hygiene', () => {
     expect(popupSource).toContain("type: 'INJECT_ELEMENT_BLOCKER_PICKER'");
   });
 });
+
+describe('v1.7.3 Element Blocker URL feasibility, file:// support & hardened picker mounting', () => {
+  it('supports http, https, non-standard ports, and file:// URLs while excluding browser internals and extension stores', async () => {
+    const {
+      isBlockableUrl,
+      buildScopeTarget,
+      doesBlockRuleMatchUrl,
+    } = await import('../src/utils/element-blocker');
+
+    expect(isBlockableUrl('http://116.0.52.43:90/PunjabHighway/')).toBe(true);
+    expect(isBlockableUrl('https://example.com/path?a=1')).toBe(true);
+    expect(isBlockableUrl('file:///C:/test.html')).toBe(true);
+    expect(isBlockableUrl('chrome://extensions')).toBe(false);
+    expect(isBlockableUrl('about:config')).toBe(false);
+    expect(isBlockableUrl('moz-extension://abc/options.html')).toBe(false);
+    expect(isBlockableUrl('https://chromewebstore.google.com/detail/xyz')).toBe(false);
+    expect(isBlockableUrl('https://addons.mozilla.org/en-US/firefox/')).toBe(false);
+
+    const domainTarget = buildScopeTarget('file:///C:/Users/demo/page.html', 'domain');
+    expect(domainTarget).toEqual({ hostname: 'local-file', urlPattern: 'local-file' });
+    const exactTarget = buildScopeTarget('file:///C:/Users/demo/page.html', 'exact_url');
+    expect(
+      doesBlockRuleMatchUrl(
+        {
+          id: 'r_file',
+          selector: '.banner',
+          scope: 'exact_url',
+          hostname: exactTarget.hostname,
+          urlPattern: exactTarget.urlPattern,
+          sourceUrl: 'file:///C:/Users/demo/page.html',
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        'file:///C:/Users/demo/page.html'
+      )
+    ).toBe(true);
+  });
+
+  it('hardens element-blocker-picker.ts root mount, pointer blocking, and mounted return status', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const pickerSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/entrypoints/element-blocker-picker.ts'),
+      'utf8'
+    );
+
+    expect(pickerSource).toContain('document.documentElement || document.body');
+    expect(pickerSource).toContain("document.addEventListener('pointerdown', this.handlePointerBlock, true)");
+    expect(pickerSource).toContain("document.addEventListener('mousedown', this.handlePointerBlock, true)");
+    expect(pickerSource).toContain('return { mounted: true };');
+    expect(pickerSource).not.toContain("from '../utils/webext'");
+  });
+});

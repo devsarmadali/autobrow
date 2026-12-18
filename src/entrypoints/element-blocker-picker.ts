@@ -40,6 +40,7 @@ async function sendBgMessage(message: any): Promise<any> {
 const PICKER_OVERLAY_ID = 'autobrow-eb-overlay';
 const PICKER_TOOLTIP_ID = 'autobrow-eb-tooltip';
 const PICKER_BAR_HOST_ID = 'autobrow-eb-bar-host';
+const PICKER_CURSOR_STYLE_ID = 'autobrow-eb-cursor-style';
 
 const PICKER_BAR_CSS = `
 :host { all: initial; }
@@ -57,6 +58,7 @@ const PICKER_BAR_CSS = `
   box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.65);
   padding: 12px 14px;
   z-index: 2147483647;
+  pointer-events: auto;
   font-size: 12px;
   line-height: 1.4;
 }
@@ -188,16 +190,33 @@ class VisualElementBlockerPicker {
   private previewEnabled = false;
   private currentSelector = '';
 
-  public start(): void {
-    if (typeof document === 'undefined' || !document.body) return;
+  private getMountRoot(): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    return document.documentElement || document.body || null;
+  }
+
+  private isElementNode(node: unknown): node is Element {
+    return Boolean(node && typeof node === 'object' && (node as Node).nodeType === 1);
+  }
+
+  public start(): { mounted: boolean; error?: string } {
+    if (typeof document === 'undefined') {
+      return { mounted: false, error: 'Document is not available.' };
+    }
+    const root = this.getMountRoot();
+    if (!root) {
+      return { mounted: false, error: 'Document root not ready.' };
+    }
     this.stop();
     this.active = true;
     this.locked = false;
     this.previewEnabled = false;
     this.elementStack = [];
-    this.createOverlayAndTooltip();
+    this.createOverlayAndTooltip(root);
+    applyElementBlockerStyle(document, '* { cursor: crosshair !important; }', PICKER_CURSOR_STYLE_ID);
     this.showWaitingPrompt();
     this.bindEvents();
+    return { mounted: true };
   }
 
   public stop(): void {
@@ -207,7 +226,10 @@ class VisualElementBlockerPicker {
     this.elementStack = [];
     this.previewEnabled = false;
     removeElementBlockerStyle(document, ELEMENT_BLOCKER_PREVIEW_STYLE_ID);
+    removeElementBlockerStyle(document, PICKER_CURSOR_STYLE_ID);
     document.removeEventListener('mousemove', this.handleMouseMove, true);
+    document.removeEventListener('pointerdown', this.handlePointerBlock, true);
+    document.removeEventListener('mousedown', this.handlePointerBlock, true);
     document.removeEventListener('click', this.handleClick, true);
     document.removeEventListener('keydown', this.handleKeyDown, true);
     document.removeEventListener('wheel', this.handleWheel, { capture: true } as EventListenerOptions);
@@ -219,14 +241,26 @@ class VisualElementBlockerPicker {
     this.barHost = null;
   }
 
-  private isPickerOwnNode(el: Element | null): boolean {
-    if (!el) return false;
+  private isPickerOwnNode(el: unknown): boolean {
+    if (!this.isElementNode(el)) return false;
     const id = el.id || '';
     if (id.startsWith('autobrow-eb-') || id.startsWith('autobrow-picker-')) return true;
     return Boolean(el.closest?.(`#${PICKER_BAR_HOST_ID}, #${PICKER_OVERLAY_ID}, #${PICKER_TOOLTIP_ID}`));
   }
 
-  private createOverlayAndTooltip(): void {
+  private isEventFromPicker(e: Event): boolean {
+    if (typeof (e as any).composedPath === 'function') {
+      try {
+        const path = (e as any).composedPath();
+        if (Array.isArray(path) && path.some((n) => this.isPickerOwnNode(n))) {
+          return true;
+        }
+      } catch {}
+    }
+    return this.isPickerOwnNode(e.target);
+  }
+
+  private createOverlayAndTooltip(root: HTMLElement): void {
     const overlay = document.createElement('div');
     overlay.id = PICKER_OVERLAY_ID;
     overlay.style.cssText =
@@ -237,8 +271,8 @@ class VisualElementBlockerPicker {
     tooltip.style.cssText =
       'position:fixed;pointer-events:none;z-index:2147483647;background:rgba(15,23,42,0.96);color:#f8fafc;border:1px solid rgba(244,63,94,0.55);padding:5px 10px;border-radius:7px;font:11px/1.35 ui-monospace,Consolas,monospace;box-shadow:0 10px 24px -6px rgba(0,0,0,0.55);display:none;max-width:380px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
 
-    document.body.appendChild(overlay);
-    document.body.appendChild(tooltip);
+    root.appendChild(overlay);
+    root.appendChild(tooltip);
     this.overlayEl = overlay;
     this.tooltipEl = tooltip;
   }
@@ -247,11 +281,14 @@ class VisualElementBlockerPicker {
     document.getElementById(PICKER_BAR_HOST_ID)?.remove();
     const host = document.createElement('div');
     host.id = PICKER_BAR_HOST_ID;
+    host.style.cssText =
+      'all:initial !important;position:fixed !important;inset:0 !important;width:0 !important;height:0 !important;z-index:2147483647 !important;pointer-events:none !important;display:block !important;visibility:visible !important;opacity:1 !important;';
     const shadow = host.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
     style.textContent = PICKER_BAR_CSS;
     shadow.appendChild(style);
-    document.body.appendChild(host);
+    const root = this.getMountRoot();
+    if (root) root.appendChild(host);
     this.barHost = host;
     return shadow;
   }
@@ -286,10 +323,20 @@ class VisualElementBlockerPicker {
 
   private bindEvents(): void {
     document.addEventListener('mousemove', this.handleMouseMove, true);
+    document.addEventListener('pointerdown', this.handlePointerBlock, true);
+    document.addEventListener('mousedown', this.handlePointerBlock, true);
     document.addEventListener('click', this.handleClick, true);
     document.addEventListener('keydown', this.handleKeyDown, true);
     document.addEventListener('wheel', this.handleWheel, { capture: true, passive: false });
   }
+
+  private handlePointerBlock = (e: Event): void => {
+    if (!this.active || this.locked) return;
+    if (this.isEventFromPicker(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  };
 
   private highlightElement(el: Element): void {
     this.currentEl = el;
@@ -344,8 +391,9 @@ class VisualElementBlockerPicker {
 
   private handleMouseMove = (e: MouseEvent): void => {
     if (!this.active || this.locked) return;
+    if (this.isEventFromPicker(e)) return;
     const pointed = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(e.clientX, e.clientY) : null;
-    const target = pointed || (e.target instanceof Element ? e.target : null);
+    const target = pointed || (this.isElementNode(e.target) ? e.target : null);
     if (!target || this.isPickerOwnNode(target)) return;
     if (target.tagName === 'HTML' || target.tagName === 'BODY') return;
     if (target !== this.currentEl) {
@@ -356,9 +404,10 @@ class VisualElementBlockerPicker {
 
   private handleWheel = (e: WheelEvent): void => {
     if (!this.active || this.locked) return;
-    if (e.target instanceof Element && this.isPickerOwnNode(e.target)) return;
+    if (this.isEventFromPicker(e)) return;
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
     if (e.deltaY < 0) {
       this.stepParent();
     } else if (e.deltaY > 0) {
@@ -368,12 +417,21 @@ class VisualElementBlockerPicker {
 
   private handleClick = (e: MouseEvent): void => {
     if (!this.active) return;
-    if (e.target instanceof Element && this.isPickerOwnNode(e.target)) return;
+    if (this.isEventFromPicker(e)) return;
     if (this.locked) return;
     e.preventDefault();
     e.stopPropagation();
-    if (this.currentEl) {
-      this.lockTarget(this.currentEl);
+    e.stopImmediatePropagation();
+    let target = this.currentEl;
+    if (!target || !target.isConnected) {
+      const pointed = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(e.clientX, e.clientY) : null;
+      const cand = pointed || (this.isElementNode(e.target) ? e.target : null);
+      if (cand && !this.isPickerOwnNode(cand) && cand.tagName !== 'HTML' && cand.tagName !== 'BODY') {
+        target = cand;
+      }
+    }
+    if (target) {
+      this.lockTarget(target);
     }
   };
 
@@ -420,6 +478,7 @@ class VisualElementBlockerPicker {
 
   private lockTarget(el: Element): void {
     this.locked = true;
+    removeElementBlockerStyle(document, PICKER_CURSOR_STYLE_ID);
     this.highlightElement(el);
 
     const shadow = this.mountBarShell();
@@ -533,6 +592,7 @@ class VisualElementBlockerPicker {
     pickAgainBtn.addEventListener('click', () => {
       this.previewEnabled = false;
       removeElementBlockerStyle(document, ELEMENT_BLOCKER_PREVIEW_STYLE_ID);
+      applyElementBlockerStyle(document, '* { cursor: crosshair !important; }', PICKER_CURSOR_STYLE_ID);
       this.locked = false;
       this.showWaitingPrompt();
     });
@@ -588,5 +648,9 @@ export default defineUnlistedScript(() => {
   }
 
   delete w.__autobrowPendingBlockerPickerStart;
-  instance.start();
+  try {
+    return instance.start();
+  } catch (err: any) {
+    return { mounted: false, error: err?.message || String(err) };
+  }
 });

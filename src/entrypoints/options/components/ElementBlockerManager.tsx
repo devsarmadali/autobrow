@@ -3,10 +3,18 @@ import { ElementBlockRule, ElementBlockScope } from '../../../types/script';
 import {
   buildScopeTarget,
   ELEMENT_BLOCKER_STORAGE_KEY,
+  isBlockableUrl,
   sanitizeBlockSelector,
 } from '../../../utils/element-blocker';
 import { storage } from '../../../utils/storage';
-import { getExtApi, queryTabs, sendRuntimeMessage, sendTabMessage } from '../../../utils/webext';
+import {
+  executeTabScript,
+  focusWindow,
+  getExtApi,
+  queryTabs,
+  sendRuntimeMessage,
+  sendTabMessage,
+} from '../../../utils/webext';
 import {
   Cloud,
   Crosshair,
@@ -140,27 +148,62 @@ export const ElementBlockerManager: React.FC<ElementBlockerManagerProps> = ({
   const handlePickInActiveTab = async () => {
     const tabs = await queryTabs({});
     const targetTab = tabs
-      .filter((t) => t.id && t.url && (t.url.startsWith('http://') || t.url.startsWith('https://')))
+      .filter((t) => t.id && t.url && isBlockableUrl(t.url))
       .sort((a: any, b: any) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
 
     if (!targetTab?.id) {
-      flashNotice('err', 'No open http/https webpage tab found to pick from.');
+      flashNotice('err', 'No open web or file:// webpage tab found to pick from.');
       return;
     }
 
     const api = getExtApi();
     try {
+      if (targetTab.windowId != null) {
+        await focusWindow(targetTab.windowId);
+      }
       await Promise.resolve(api?.tabs?.update?.(targetTab.id, { active: true }));
     } catch {}
-    let res = await sendRuntimeMessage({ type: 'INJECT_ELEMENT_BLOCKER_PICKER', tabId: targetTab.id });
-    if (!res?.success) {
-      const tabRes = await sendTabMessage(targetTab.id, { type: 'START_ELEMENT_BLOCKER_PICKER' });
-      if (tabRes?.success) res = tabRes;
-    }
-    if (res?.success) {
-      flashNotice('ok', `Picker opened on ${new URL(targetTab.url || '').hostname || 'tab'}.`);
+
+    let ok = false;
+    let errMsg = '';
+    const bgRes = await sendRuntimeMessage({
+      type: 'INJECT_ELEMENT_BLOCKER_PICKER',
+      tabId: targetTab.id,
+    });
+    if (bgRes?.success) {
+      ok = true;
     } else {
-      flashNotice('err', res?.error || 'Cannot inject picker on this page.');
+      if (bgRes?.error) errMsg = bgRes.error;
+      try {
+        const directRes = await executeTabScript(targetTab.id, {
+          files: ['element-blocker-picker.js'],
+        });
+        const first = Array.isArray(directRes) ? (directRes[0] as any)?.result : undefined;
+        if (directRes !== null && first?.mounted !== false) ok = true;
+        else if (first?.error) errMsg = first.error;
+      } catch (err: any) {
+        errMsg = err?.message || errMsg;
+      }
+    }
+    if (!ok) {
+      const tabRes = await sendTabMessage(targetTab.id, {
+        type: 'START_ELEMENT_BLOCKER_PICKER',
+      });
+      if (tabRes?.success) ok = true;
+    }
+
+    if (ok) {
+      const hostLabel = (() => {
+        try {
+          const u = new URL(targetTab.url || '');
+          return u.protocol === 'file:' ? 'local file' : u.hostname || 'tab';
+        } catch {
+          return 'tab';
+        }
+      })();
+      flashNotice('ok', `Picker opened on ${hostLabel}.`);
+    } else {
+      flashNotice('err', errMsg || 'Cannot inject picker on this page.');
     }
   };
 

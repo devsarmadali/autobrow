@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { storage, isStarterTemplateScript } from '../../utils/storage';
 import { doesScriptMatchUrl, isHiptTargetUrl } from '../../utils/matcher';
-import { doesBlockRuleMatchUrl } from '../../utils/element-blocker';
+import { doesBlockRuleMatchUrl, isBlockableUrl } from '../../utils/element-blocker';
 import { ElementBlockRule, UserScript } from '../../types/script';
-import { queryTabs, sendRuntimeMessage, sendTabMessage, storageLocalSet } from '../../utils/webext';
+import {
+  executeTabScript,
+  queryTabs,
+  sendRuntimeMessage,
+  sendTabMessage,
+  storageLocalSet,
+} from '../../utils/webext';
 import { getExtensionVersion } from '../../utils/version';
 import { GoogleDriveSyncEngine, GoogleUserProfile } from '../../utils/automation-modules/google-drive-sync';
 import {
@@ -244,13 +250,24 @@ export default function PopupApp() {
   }
 
   async function handlePickElement() {
-    if (!currentTabId) return;
+    let targetTabId = currentTabId;
+    if (!targetTabId) {
+      const [tab] = await queryTabs({ active: true, currentWindow: true });
+      if (tab?.id) targetTabId = tab.id;
+    }
+    if (!targetTabId) {
+      flashMessage('No active tab found');
+      return;
+    }
 
-    sendTabMessage(currentTabId, { type: 'START_ELEMENT_PICKER' }).then((response) => {
-      if (response?.selector) {
-        flashMessage(`Copied: ${response.selector}`);
-      }
-    });
+    const res = await sendTabMessage(targetTabId, { type: 'START_ELEMENT_PICKER' });
+    if (!res) {
+      flashMessage('Cannot inspect selector on this page');
+      return;
+    }
+    if (res?.selector) {
+      flashMessage(`Copied: ${res.selector}`);
+    }
     window.close();
   }
 
@@ -345,21 +362,54 @@ export default function PopupApp() {
   }
 
   async function handleStartElementBlockerPicker() {
-    if (!currentTabId) return;
-    if (!currentUrl.startsWith('http://') && !currentUrl.startsWith('https://')) {
-      flashMessage('Element Blocker works on http/https web pages');
+    let targetTabId = currentTabId;
+    let targetUrl = currentUrl;
+    if (!targetTabId || !targetUrl) {
+      const [tab] = await queryTabs({ active: true, currentWindow: true });
+      if (tab?.id) targetTabId = targetTabId || tab.id;
+      if (tab?.url) targetUrl = targetUrl || tab.url;
+    }
+    if (!targetTabId) {
+      flashMessage('No active tab found');
       return;
     }
-    let res = await sendRuntimeMessage({ type: 'INJECT_ELEMENT_BLOCKER_PICKER', tabId: currentTabId });
-    if (!res?.success) {
-      const tabRes = await sendTabMessage(currentTabId, { type: 'START_ELEMENT_BLOCKER_PICKER' });
-      if (tabRes?.success) res = tabRes;
+    if (targetUrl && !isBlockableUrl(targetUrl)) {
+      flashMessage('Browser system/store pages cannot be modified');
+      return;
     }
-    if (!res?.success) {
-      flashMessage(res?.error || 'Cannot block elements on protected browser page');
-    } else {
+
+    let lastError = '';
+    try {
+      const directRes = await executeTabScript(targetTabId, {
+        files: ['element-blocker-picker.js'],
+      });
+      const first = Array.isArray(directRes) ? (directRes[0] as any)?.result : undefined;
+      if (directRes !== null && first?.mounted !== false) {
+        window.close();
+        return;
+      }
+      if (first?.error) lastError = first.error;
+    } catch (err: any) {
+      lastError = err?.message || '';
+    }
+
+    const res = await sendRuntimeMessage({
+      type: 'INJECT_ELEMENT_BLOCKER_PICKER',
+      tabId: targetTabId,
+    });
+    if (res?.success) {
       window.close();
+      return;
     }
+    if (res?.error) lastError = res.error;
+
+    const tabRes = await sendTabMessage(targetTabId, { type: 'START_ELEMENT_BLOCKER_PICKER' });
+    if (tabRes?.success) {
+      window.close();
+      return;
+    }
+
+    flashMessage(lastError || 'Cannot block elements on this page');
   }
 
   async function handleToggleElementBlocker() {
@@ -1014,9 +1064,9 @@ export default function PopupApp() {
               >
                 <span className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
                   <Crosshair className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                  <span>Element Picker</span>
+                  <span>Copy CSS Selector</span>
                 </span>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">Copy selector</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Pick selector</span>
               </button>
 
               <button

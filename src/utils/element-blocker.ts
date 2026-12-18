@@ -5,6 +5,35 @@ export const ELEMENT_BLOCKER_DELETED_KEY = 'autobrow_element_blocker_deleted_v1'
 export const ELEMENT_BLOCKER_STYLE_ID = 'autobrow-element-blocker-style';
 export const ELEMENT_BLOCKER_PREVIEW_STYLE_ID = 'autobrow-element-blocker-preview-style';
 
+/**
+ * Returns true when a page URL supports cosmetic element blocking (HTTP, HTTPS, or local file:// pages,
+ * excluding protected browser internal pages and extension stores).
+ */
+export function isBlockableUrl(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'file:') return true;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+
+  const hostname = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  if (hostname === 'chromewebstore.google.com' || hostname === 'addons.mozilla.org') {
+    return false;
+  }
+  if (hostname === 'chrome.google.com' && pathname.startsWith('/webstore')) {
+    return false;
+  }
+  if (hostname === 'microsoftedge.microsoft.com' && pathname.startsWith('/addons')) {
+    return false;
+  }
+  return true;
+}
+
 const UUID_OR_NUMERIC_ID_RE =
   /^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z_-]*\d{6,}[a-z0-9_-]*)$/i;
 const TRANSIENT_CLASS_RE =
@@ -51,7 +80,30 @@ export function buildScopeTarget(
     parsed = null;
   }
 
-  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+  if (!parsed) {
+    const cleaned = String(sourceUrl || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .split('/')[0];
+    return {
+      hostname: cleaned || '*',
+      urlPattern: String(sourceUrl || '').trim() || '*',
+    };
+  }
+
+  if (parsed.protocol === 'file:') {
+    const filePattern = `file://${parsed.pathname}`;
+    if (scope === 'domain') {
+      return { hostname: 'local-file', urlPattern: 'local-file' };
+    }
+    return {
+      hostname: 'local-file',
+      urlPattern: scope === 'exact_url' ? parsed.href : filePattern,
+    };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     const cleaned = String(sourceUrl || '')
       .trim()
       .toLowerCase()
@@ -84,12 +136,27 @@ export function doesBlockRuleMatchUrl(rule: ElementBlockRule, rawUrl: string): b
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+  if (rule.scope === 'all_sites' || rule.urlPattern === '*') {
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'file:';
+  }
+
+  if (parsed.protocol === 'file:') {
+    const filePrefix = `file://${parsed.pathname}`;
+    if (rule.scope === 'domain') {
+      const targetHost = String(rule.hostname || rule.urlPattern || '').trim().toLowerCase();
+      return targetHost === 'local-file' || targetHost === '*';
+    }
+    if (rule.scope === 'url_prefix') {
+      return parsed.href.startsWith(rule.urlPattern) || filePrefix.startsWith(rule.urlPattern);
+    }
+    if (rule.scope === 'exact_url') {
+      return parsed.href === rule.urlPattern || filePrefix === rule.urlPattern;
+    }
     return false;
   }
 
-  if (rule.scope === 'all_sites' || rule.urlPattern === '*') {
-    return true;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
   }
 
   const currentHost = parsed.host.toLowerCase();

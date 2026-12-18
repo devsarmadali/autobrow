@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.2';
+export const EXTENSION_VERSION = '1.7.3';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.3',
+    date: '2026-12-18',
+    title: 'Hardened Element Blocker Picker Across All Feasible Pages & Root Mounting',
+    tag: 'Latest',
+    highlights: [
+      'Enabled Visual Element Blocker and the visual picker on all feasible pages (HTTP, HTTPS, non-standard ports such as http://116.0.52.43:90/PunjabHighway/, and local file:// pages) while rejecting only protected internal browser URLs and extension stores.',
+      'Added direct activeTab executeTabScript fallback in the Popup before background/tab messaging, window focus + activeTab/file:// support in the Dashboard picker launcher, and clear separation from the "Copy CSS Selector" developer tool.',
+      'Hardened element-blocker-picker.ts to mount on documentElement, enforce inline fixed positioning + pointer events on its host, show a crosshair cursor, intercept pointerdown/mousedown on SPAs, lock elements even on direct clicks without prior mousemove, and return explicit { mounted } diagnostics.',
+    ],
+  },
+  {
     version: '1.7.2',
     date: '2026-12-18',
     title: 'In-Place Built-in Script Updates & Automatic Duplicate Cleanup',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Updated script import, New Script save, bulk restore, Google Drive smart-merge, and Gist sync to match built-in portal scripts by canonical identity regardless of third-party or missing @namespace, replacing them in-place instead of creating duplicates.',
       'Added automatic built-in deduplication in storage.getScripts() that collapses co-existing built-in + legacy duplicate copies, keeps the highest semantic version while preserving enabled state and createdAt, and tombstones removed duplicate IDs.',

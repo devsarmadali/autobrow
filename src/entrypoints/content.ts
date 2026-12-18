@@ -10,6 +10,7 @@ import {
   applyElementBlockerStyle,
   buildElementBlockerCss,
   ELEMENT_BLOCKER_STORAGE_KEY,
+  isBlockableUrl,
   removeElementBlockerStyle,
 } from '../utils/element-blocker';
 
@@ -32,7 +33,7 @@ const injectedBuiltinPortalIds = new Set<string>();
 function applyElementBlockerForUrl(targetUrl?: string) {
   if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage?.local) return;
   const url = targetUrl || window.location.href;
-  if (!url.startsWith('http')) return;
+  if (!isBlockableUrl(url)) return;
   try {
     chrome.storage.local.get(['autobrow_settings', ELEMENT_BLOCKER_STORAGE_KEY], (res) => {
       if (chrome.runtime?.lastError) return;

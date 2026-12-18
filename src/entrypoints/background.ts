@@ -603,6 +603,13 @@ async function handleMessage(
       if (!targetTabId) return { success: false, error: 'No target tab found.' };
       try {
         const res = await executeTabScript(targetTabId, { files: ['element-blocker-picker.js'] });
+        const first = Array.isArray(res) ? (res[0] as any)?.result : undefined;
+        if (first && first.mounted === false) {
+          return {
+            success: false,
+            error: first.error || 'Picker failed to mount on this page.',
+          };
+        }
         return res !== null
           ? { success: true }
           : { success: false, error: 'Cannot inject picker on this page.' };
