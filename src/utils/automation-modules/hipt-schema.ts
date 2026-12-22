@@ -543,7 +543,7 @@ export const HIPT_DROPDOWN_CATALOG = {
     'Chak No.34/WB (Pipli Adda CVT Area) - Off Road',
     'Chak No.34/WB (Pipli Adda CVT Area) - On Road',
   ],
-  dcRateSquares: ['64', '78'],
+  dcRateSquares: ['16', '45', '64', '78'],
   dcRateKillas: ['14;16;18;24-25'],
 };
 
@@ -957,6 +957,13 @@ export function parseRowsToHiptUnits(
       continue;
     }
 
+    const rowMauza = getFieldCell(row, colMap, 'dcRateMauza');
+    const sameMauzaAsDefault =
+      !rowMauza || normalizeCompareText(rowMauza) === normalizeCompareText(defaults.dcRateMauza);
+    const hasSquareCol = colMap.dcRateSquareNo !== undefined;
+    const hasKillaCol = colMap.dcRateKillaNo !== undefined;
+    const hasKhasraCol = colMap.dcRateKhasraNo !== undefined;
+
     const unit: HiptPropertyUnit = {
       division: getFieldCell(row, colMap, 'division') || defaults.division,
       district: getFieldCell(row, colMap, 'district') || defaults.district,
@@ -978,10 +985,22 @@ export function parseRowsToHiptUnits(
       dcRateTehsil: getFieldCell(row, colMap, 'dcRateTehsil') || defaults.dcRateTehsil,
       dcRateTown: getFieldCell(row, colMap, 'dcRateTown') || defaults.dcRateTown,
       dcRateCircle: getFieldCell(row, colMap, 'dcRateCircle') || defaults.dcRateCircle,
-      dcRateMauza: getFieldCell(row, colMap, 'dcRateMauza') || defaults.dcRateMauza,
-      dcRateSquareNo: getFieldCell(row, colMap, 'dcRateSquareNo') || defaults.dcRateSquareNo,
-      dcRateKillaNo: getFieldCell(row, colMap, 'dcRateKillaNo') || defaults.dcRateKillaNo,
-      dcRateKhasraNo: getFieldCell(row, colMap, 'dcRateKhasraNo') || defaults.dcRateKhasraNo,
+      dcRateMauza: rowMauza || defaults.dcRateMauza,
+      dcRateSquareNo: hasSquareCol
+        ? getFieldCell(row, colMap, 'dcRateSquareNo')
+        : sameMauzaAsDefault
+          ? defaults.dcRateSquareNo
+          : '',
+      dcRateKillaNo: hasKillaCol
+        ? getFieldCell(row, colMap, 'dcRateKillaNo')
+        : sameMauzaAsDefault
+          ? defaults.dcRateKillaNo
+          : '',
+      dcRateKhasraNo: hasKhasraCol
+        ? getFieldCell(row, colMap, 'dcRateKhasraNo')
+        : sameMauzaAsDefault
+          ? defaults.dcRateKhasraNo
+          : '',
     };
 
     records.push({

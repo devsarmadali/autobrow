@@ -1686,4 +1686,119 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       (globalThis as any).sessionStorage = origSess;
     }
   }, 20000);
+
+  it('keeps blank Square No for Off-Road Mauzas and only inherits default Square No when column is absent and Mauza matches default', () => {
+    const offRoadMauza = 'Chak No.24/WB (24 Adda CVT Area) For all Khasra Numbers - Off Road';
+
+    // 1. Explicit empty Square No column -> stays '' (never overwritten by default '64')
+    const tableWithSquareCol = [
+      ['PIN', 'Serial No', 'Property No', 'DC Mauza', 'Square No', 'Killa No', 'Khasra No'],
+      ['V-9-30', '45', '45', offRoadMauza, '', '', ''],
+      ['V-10-2', '147', '2', 'Chak No.34/WB (Pipli Adda CVT Area) - Off Road', '16', '', ''],
+    ];
+    const parsedWithCol = parseRowsToHiptUnits(tableWithSquareCol, DEFAULT_HIPT_STATIC_CONFIG);
+    expect(parsedWithCol[0].unit.dcRateSquareNo).toBe('');
+    expect(parsedWithCol[1].unit.dcRateSquareNo).toBe('16');
+
+    // 2. No Square No column + different Mauza -> ''
+    const tableDiffMauzaNoCol = [
+      ['PIN', 'Serial No', 'Property No', 'DC Mauza'],
+      ['V-9-31', '46', '46', offRoadMauza],
+    ];
+    expect(parseRowsToHiptUnits(tableDiffMauzaNoCol, DEFAULT_HIPT_STATIC_CONFIG)[0].unit.dcRateSquareNo).toBe('');
+
+    // 3. No Square No column + default (or blank) Mauza -> inherits defaults.dcRateSquareNo ('64')
+    const tableSameMauzaNoCol = [
+      ['PIN', 'Serial No', 'Property No'],
+      ['V-9-18', '18', '18'],
+    ];
+    expect(parseRowsToHiptUnits(tableSameMauzaNoCol, DEFAULT_HIPT_STATIC_CONFIG)[0].unit.dcRateSquareNo).toBe('64');
+  });
+
+  it('handles Off-Road Mauzas with zero Square No options cleanly (empty or defaulted) while still rejecting mismatched non-empty options', async () => {
+    const offRoadMauza = 'Chak No.24/WB (24 Adda CVT Area) For all Khasra Numbers - Off Road';
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1200,
+    };
+
+    const dcCard = HiptPropertyRunner.getSectionCard('dcRate')!;
+    const dcMauzaEl = HiptPropertyRunner.findFormControl('dcRatePropertyAreaLocation', dcCard)!;
+    const dcSqEl = HiptPropertyRunner.findFormControl('dcRateSquareNo', dcCard)!;
+    const dcTbody = dcCard.querySelector('tbody')!;
+
+    // Configure Mauza dropdown with Off-Road option (click handler via __setOptions) and empty Square No options
+    (dcMauzaEl as any).__setOptions([DEFAULT_HIPT_STATIC_CONFIG.dcRateMauza, offRoadMauza]);
+    (dcSqEl as any).__setOptions([]);
+    dcMauzaEl.addEventListener('change', () => {
+      dcTbody.children.length = 0;
+      setTimeout(() => {
+        const tr = makeMockNode('tr');
+        tr.appendChild(makeMockNode('td', {}, 'N/A'));
+        tr.appendChild(makeMockNode('td', {}, 'Residential'));
+        dcTbody.appendChild(tr);
+      }, 20);
+    });
+
+    const baseUnit = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      serialNo: '45',
+      propertyNo: '45',
+      totalLandArea: '195',
+      propertyAddress: 'Chak 24/WB',
+      owners: [{ name: 'M. Munwar', cnic: '3666666666666', ownerType: 'Regular', gender: 'Male', share: '1/1' }],
+      occupiers: [
+        {
+          portionPrefix: 'GF',
+          portionNo: 'GF',
+          name: 'M. Munwar',
+          cnic: '3666666666666',
+          coverAreaUnit: 'Sq.ft',
+          coverArea: '810',
+          classification: 'Residential',
+          buildingType: 'House',
+          knownFor: 'Residence',
+          constructionType: 'RCC',
+          occupancyStatus: 'Self',
+        },
+      ],
+      dcRateMauza: offRoadMauza,
+      dcRateSquareNo: '',
+      dcRateKillaNo: '',
+      dcRateKhasraNo: '',
+    };
+
+    const makeRecord = (unit: typeof baseUnit, id: string) => ({
+      id,
+      unitKey: id,
+      rowNumbers: [2],
+      unit,
+      status: 'pending' as const,
+    });
+
+    // Case A: dcRateSquareNo is '' -> skips square filter immediately, waits for N/A rate row, passes verification
+    const statusEmpty = await runner.fillBulkUnit(makeRecord(baseUnit, 'V-9-30'), undefined, { forceAutoSave: false });
+    expect(statusEmpty).toBe('filled');
+    expect((runner as any).inspectDcRateTableSquares(dcCard, '').rowCount).toBe(1);
+    const auditEmpty = (runner as any).verifyFilledUnit(baseUnit);
+    expect(auditEmpty.passed).toBe(true);
+
+    // Case B: dcRateSquareNo is '64' (legacy default) but dropdown has 0 options -> skips cleanly and passes verification
+    const unitWithDefaultSq = { ...baseUnit, dcRateSquareNo: '64' };
+    const statusSkipped = await runner.fillBulkUnit(makeRecord(unitWithDefaultSq, 'V-9-31'), undefined, { forceAutoSave: false });
+    expect(statusSkipped).toBe('filled');
+    const auditSkipped = (runner as any).verifyFilledUnit(unitWithDefaultSq);
+    expect(auditSkipped.passed).toBe(true);
+    expect(auditSkipped.items.some((i: any) => i.field === 'DC Rate Table (Square Filter)')).toBe(false);
+
+    // Case C: Non-empty options ['16'] do NOT match '64' -> MUST still throw
+    (dcSqEl as any).__setOptions(['16']);
+    await expect(
+      (runner as any).fillDcRateSection(unitWithDefaultSq, undefined)
+    ).rejects.toThrow(/Option "64" not found in Square No\. Available: 16/);
+  }, 20000);
 });

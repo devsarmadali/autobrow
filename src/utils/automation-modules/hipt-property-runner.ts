@@ -2338,26 +2338,48 @@ export class HiptPropertyRunner {
     }
 
     const dynFields: Array<[string, string, string, boolean]> = [
-      ['dcRateSquareNo', dc.dcRateSquareNo, 'Square No', false],
-      ['dcRateKillaNo', dc.dcRateKillaNo, 'Killa No', false],
+      ['dcRateSquareNo', dc.dcRateSquareNo, 'Square No', true],
+      ['dcRateKillaNo', dc.dcRateKillaNo, 'Killa No', true],
       ['dcRateKhasraNo', dc.dcRateKhasraNo, 'Khasra No', true],
     ];
 
+    let squareApplied = false;
     for (const [ctrlName, val, label, allowEmptySkip] of dynFields) {
       if (runId !== undefined) this.checkRunActive(runId);
       if (!val) continue;
       const el = HiptPropertyRunner.findFormControl(ctrlName, dcCard);
       if (!el) continue;
-      await this.selectNgSelect(el, val, {
+      const res = await this.selectNgSelect(el, val, {
         label,
         multiple: true,
         allowEmptySkip,
         runId,
       });
+      if (res.skipped) {
+        this.addLog(`[DC Rate] ${label} has no options for this Mauza; skipped.`, 'info');
+        continue;
+      }
       if (ctrlName === 'dcRateSquareNo') {
+        squareApplied = true;
         await this.ensureDcRateSquareFiltered(dcCard, el, val, runId);
       }
       await this.sleep(this.config.gapMs);
+    }
+
+    if (dc.dcRateMauza && !squareApplied && dcCard.querySelector('table')) {
+      await this.waitForCondition(
+        () => this.inspectDcRateTableSquares(dcCard, '').rowCount > 0,
+        Math.min(this.config.waitTimeoutMs, 6000),
+        120,
+        runId
+      );
+      const loadedInfo = this.inspectDcRateTableSquares(dcCard, '');
+      if (loadedInfo.rowCount > 0) {
+        this.addLog(
+          `[DC Rate] Verified ${loadedInfo.rowCount} rate row(s) loaded for Mauza (no square filter required).`,
+          'info'
+        );
+      }
     }
 
     const cardEl = HiptPropertyRunner.getSectionCard('dcRate');
@@ -3049,7 +3071,7 @@ export class HiptPropertyRunner {
       )
     );
 
-    if (String(unit.dcRateSquareNo || '').trim()) {
+    if (String(unit.dcRateSquareNo || '').trim() && !this.skippedControls.has('dcratesquareno')) {
       const sqInfo = this.inspectDcRateTableSquares(dcCard, unit.dcRateSquareNo);
       items.push({
         section: 'DC Rate',
@@ -3155,7 +3177,7 @@ export class HiptPropertyRunner {
           await this.selectNgSelect(el, m.expected, {
             label: m.field,
             multiple: el.classList.contains('ng-select-multiple'),
-            allowEmptySkip: m.controlName.toLowerCase() === 'dcratekhasrano',
+            allowEmptySkip: ['dcratesquareno', 'dcratekillano', 'dcratekhasrano'].includes(m.controlName.toLowerCase()),
             runId,
           });
         }

@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.4';
+export const EXTENSION_VERSION = '1.7.5';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.5',
+    date: '2026-12-22',
+    title: 'HIPT Off-Road Mauza Empty Square No Handling & Rate Verification',
+    tag: 'Latest',
+    highlights: [
+      'Preserved blank Square No, Killa No, and Khasra No columns in HIPT CSV/Excel imports and stopped Single-mode default Square No ("64") from bleeding across different Mauzas in hipt-schema.ts.',
+      'Allowed empty-option Square No and Killa No skips (skipping square-filter table assertions when skipped while still rejecting mismatched non-empty options) in hipt-property-runner.ts.',
+      'Waited up to 6s for Mauza DC Rate table rows to load when no square filter is required.',
+    ],
+  },
+  {
     version: '1.7.4',
     date: '2026-12-18',
     title: 'Store-Safe Network Lockdown (Local Automation & Google Drive Sync Only)',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Disabled remote @require/@resource fetching in SubresourceManager and removed CDN @require directives from built-in templates for strict Chrome Web Store & Mozilla AMO compliance.',
       'Removed outbound Webhook Dispatcher, Discord/Slack Notifier, GitHub Gist Sync, and disabled cross-origin GM_xmlhttpRequest proxying so user-initiated Google Drive AppData sync is the only outbound network integration.',
