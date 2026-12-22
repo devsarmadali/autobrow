@@ -1707,15 +1707,19 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     ];
     expect(parseRowsToHiptUnits(tableDiffMauzaNoCol, DEFAULT_HIPT_STATIC_CONFIG)[0].unit.dcRateSquareNo).toBe('');
 
-    // 3. No Square No column + default (or blank) Mauza -> inherits defaults.dcRateSquareNo ('64')
+    // 3. Default catalog Square No is '' (no mock '64' bleed); custom explicit default inherits only when col absent + same Mauza
+    expect(DEFAULT_HIPT_STATIC_CONFIG.dcRateSquareNo).toBe('');
     const tableSameMauzaNoCol = [
       ['PIN', 'Serial No', 'Property No'],
       ['V-9-18', '18', '18'],
     ];
-    expect(parseRowsToHiptUnits(tableSameMauzaNoCol, DEFAULT_HIPT_STATIC_CONFIG)[0].unit.dcRateSquareNo).toBe('64');
+    expect(parseRowsToHiptUnits(tableSameMauzaNoCol, DEFAULT_HIPT_STATIC_CONFIG)[0].unit.dcRateSquareNo).toBe('');
+    expect(
+      parseRowsToHiptUnits(tableSameMauzaNoCol, { ...DEFAULT_HIPT_STATIC_CONFIG, dcRateSquareNo: '64' })[0].unit.dcRateSquareNo
+    ).toBe('64');
   });
 
-  it('handles Off-Road Mauzas with zero Square No options cleanly (empty or defaulted) while still rejecting mismatched non-empty options', async () => {
+  it('selects live-style blank Square No option on Off-Road Mauzas, heals stale cached "64", and still rejects mismatched non-empty options', async () => {
     const offRoadMauza = 'Chak No.24/WB (24 Adda CVT Area) For all Khasra Numbers - Off Road';
     const runner = HiptPropertyRunner.getInstance();
     (runner as any).config = {
@@ -1731,17 +1735,28 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     const dcSqEl = HiptPropertyRunner.findFormControl('dcRateSquareNo', dcCard)!;
     const dcTbody = dcCard.querySelector('tbody')!;
 
-    // Configure Mauza dropdown with Off-Road option (click handler via __setOptions) and empty Square No options
+    // Configure Mauza dropdown with Off-Road option and live-style single blank option [''] in Square No
     (dcMauzaEl as any).__setOptions([DEFAULT_HIPT_STATIC_CONFIG.dcRateMauza, offRoadMauza]);
-    (dcSqEl as any).__setOptions([]);
+    (dcSqEl as any).__setOptions(['']);
+    const renderOffRoadRow = () => {
+      dcTbody.children.length = 0;
+      const tr = makeMockNode('tr');
+      tr.appendChild(makeMockNode('td', {}, 'N/A'));
+      tr.appendChild(makeMockNode('td', {}, 'Residential'));
+      dcTbody.appendChild(tr);
+    };
     dcMauzaEl.addEventListener('change', () => {
       dcTbody.children.length = 0;
-      setTimeout(() => {
-        const tr = makeMockNode('tr');
-        tr.appendChild(makeMockNode('td', {}, 'N/A'));
-        tr.appendChild(makeMockNode('td', {}, 'Residential'));
-        dcTbody.appendChild(tr);
-      }, 20);
+      setTimeout(renderOffRoadRow, 20);
+    });
+    // Mirror live web app: selecting the blank Square No option sends &squareNo= and keeps the N/A rate row
+    dcSqEl.addEventListener('change', () => {
+      if (
+        HiptPropertyRunner.readNgSelectDisplayText(dcMauzaEl) === offRoadMauza &&
+        !HiptPropertyRunner.readNgSelectDisplayText(dcSqEl)
+      ) {
+        renderOffRoadRow();
+      }
     });
 
     const baseUnit = {
@@ -1780,22 +1795,45 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       status: 'pending' as const,
     });
 
-    // Case A: dcRateSquareNo is '' -> skips square filter immediately, waits for N/A rate row, passes verification
+    // Case A: dcRateSquareNo is '' -> selects blank option (adds .ng-value chip), waits for N/A rate row, passes verification
     const statusEmpty = await runner.fillBulkUnit(makeRecord(baseUnit, 'V-9-30'), undefined, { forceAutoSave: false });
     expect(statusEmpty).toBe('filled');
+    expect(dcSqEl.querySelectorAll('.ng-value').length).toBe(1);
     expect((runner as any).inspectDcRateTableSquares(dcCard, '').rowCount).toBe(1);
     const auditEmpty = (runner as any).verifyFilledUnit(baseUnit);
     expect(auditEmpty.passed).toBe(true);
 
-    // Case B: dcRateSquareNo is '64' (legacy default) but dropdown has 0 options -> skips cleanly and passes verification
+    // Case B: dcRateSquareNo is '64' (legacy stale value) with only blank option [''] -> selects blank instead of throwing
     const unitWithDefaultSq = { ...baseUnit, dcRateSquareNo: '64' };
     const statusSkipped = await runner.fillBulkUnit(makeRecord(unitWithDefaultSq, 'V-9-31'), undefined, { forceAutoSave: false });
     expect(statusSkipped).toBe('filled');
+    expect(dcSqEl.querySelectorAll('.ng-value').length).toBe(1);
     const auditSkipped = (runner as any).verifyFilledUnit(unitWithDefaultSq);
     expect(auditSkipped.passed).toBe(true);
     expect(auditSkipped.items.some((i: any) => i.field === 'DC Rate Table (Square Filter)')).toBe(false);
 
-    // Case C: Non-empty options ['16'] do NOT match '64' -> MUST still throw
+    // Case C: sanitizeCachedBulkSquares heals stale cached '64' back to '' when rawTable Square No column is blank
+    (runner as any).bulkState = {
+      fileName: 'residential.csv',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rawTable: [
+        ['PIN', 'Serial No', 'Property No', 'DC Mauza', 'Square No'],
+        ['V-9-30', '45', '45', offRoadMauza, ''],
+        ['V-10-2', '147', '2', 'Chak No.34/WB (Pipli Adda CVT Area) - Off Road', '16'],
+      ],
+      records: [
+        { ...makeRecord({ ...baseUnit, dcRateSquareNo: '64' }, 'V-9-30'), rowNumbers: [2] },
+        { ...makeRecord({ ...baseUnit, dcRateSquareNo: '16' }, 'V-10-2'), rowNumbers: [3] },
+      ],
+      activeIndex: 0,
+    };
+    const healed = (runner as any).sanitizeCachedBulkSquares();
+    expect(healed).toBe(true);
+    expect((runner as any).bulkState.records[0].unit.dcRateSquareNo).toBe('');
+    expect((runner as any).bulkState.records[1].unit.dcRateSquareNo).toBe('16');
+
+    // Case D: Non-empty options ['16'] do NOT match '64' -> MUST still throw
     (dcSqEl as any).__setOptions(['16']);
     await expect(
       (runner as any).fillDcRateSection(unitWithDefaultSq, undefined)

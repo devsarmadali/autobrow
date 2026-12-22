@@ -73,6 +73,7 @@ const STORAGE_KEYS = {
   LEDGER: 'autobrow_hipt_completed_ledger_v1',
   AUTO_RUN: 'autobrow_hipt_autonomous_active_v1',
   MIGRATION_V166: 'autobrow_hipt_migration_v166_done',
+  MIGRATION_V176: 'autobrow_hipt_migration_v176_done',
 };
 
 const PLACEHOLDER_REGEX = /^(please\s*select|--|choose)/i;
@@ -550,6 +551,15 @@ export class HiptPropertyRunner {
           }
         }
       }
+      if (localStorage.getItem(STORAGE_KEYS.MIGRATION_V176) !== '1') {
+        localStorage.setItem(STORAGE_KEYS.MIGRATION_V176, '1');
+        if (this.config.dcRateSquareNo === '64') {
+          this.config.dcRateSquareNo = '';
+          if (rawCfg) {
+            localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(this.config));
+          }
+        }
+      }
       const rawLedger = localStorage.getItem(STORAGE_KEYS.LEDGER);
       if (rawLedger) {
         const parsedLedger = JSON.parse(rawLedger);
@@ -570,6 +580,9 @@ export class HiptPropertyRunner {
         };
         this.ensureRecordKeys(this.bulkState.records);
         this.reconcileRecordsWithLedger(this.bulkState.records);
+        if (this.sanitizeCachedBulkSquares()) {
+          localStorage.setItem(STORAGE_KEYS.BULK, JSON.stringify(this.bulkState));
+        }
       }
       const rawCatalog = localStorage.getItem(STORAGE_KEYS.CATALOG);
       if (rawCatalog) {
@@ -663,6 +676,16 @@ export class HiptPropertyRunner {
         this.extStorageSet(updates);
       }
 
+      if (!data[STORAGE_KEYS.MIGRATION_V176]) {
+        const updates: Record<string, any> = { [STORAGE_KEYS.MIGRATION_V176]: true };
+        if (this.config.dcRateSquareNo === '64' || data[STORAGE_KEYS.CONFIG]?.dcRateSquareNo === '64') {
+          this.config.dcRateSquareNo = '';
+          updates[STORAGE_KEYS.CONFIG] = this.config;
+          changed = true;
+        }
+        this.extStorageSet(updates);
+      }
+
       const hasLsCat = typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEYS.CATALOG);
       if (data[STORAGE_KEYS.CATALOG] && typeof data[STORAGE_KEYS.CATALOG] === 'object' && !hasLsCat) {
         this.scannedCatalog = data[STORAGE_KEYS.CATALOG];
@@ -687,6 +710,10 @@ export class HiptPropertyRunner {
       this.ensureRecordKeys(this.bulkState.records);
       const { restoredDoneCount } = this.reconcileRecordsWithLedger(this.bulkState.records);
       if (restoredDoneCount > 0) changed = true;
+      if (this.sanitizeCachedBulkSquares()) {
+        this.saveBulkState();
+        changed = true;
+      }
 
       const cur = this.getActiveRecord();
       if (cur && cur.status === 'saved') {
@@ -705,6 +732,106 @@ export class HiptPropertyRunner {
     } catch {
       // Ignore extension storage hydration errors
     }
+  }
+
+  private sanitizeCachedBulkSquares(): boolean {
+    if (this.bulkState.rawTable.length < 2 || this.bulkState.records.length === 0) return false;
+    const reparsed = parseRowsToHiptUnits(this.bulkState.rawTable, {
+      ...this.config,
+      dcRateSquareNo: '',
+      dcRateKillaNo: '',
+      dcRateKhasraNo: '',
+    });
+    const byKey = new Map<string, string>();
+    const byFirstRow = new Map<number, string>();
+    for (const r of reparsed) {
+      if (r.unitKey) byKey.set(normalizeUnitKey(r.unitKey), r.unit.dcRateSquareNo);
+      if (r.rowNumbers.length > 0) byFirstRow.set(r.rowNumbers[0], r.unit.dcRateSquareNo);
+    }
+
+    let modified = false;
+    for (const rec of this.bulkState.records) {
+      const stale = String(rec.unit.dcRateSquareNo || '').trim();
+      if (!stale) continue;
+      const keyMatch = rec.unitKey ? byKey.get(normalizeUnitKey(rec.unitKey)) : undefined;
+      const rowMatch = rec.rowNumbers.length > 0 ? byFirstRow.get(rec.rowNumbers[0]) : undefined;
+      const freshSq = keyMatch !== undefined ? keyMatch : rowMatch;
+      if (freshSq === '') {
+        rec.unit.dcRateSquareNo = '';
+        modified = true;
+      }
+    }
+    return modified;
+  }
+
+  private async triggerBlankNgSelectOption(el: HTMLElement, blankOpt: HTMLElement): Promise<void> {
+    if (el.querySelectorAll('.ng-value').length > 0) return;
+    HiptPropertyRunner.realClick(blankOpt);
+    await this.sleep(100);
+    if (el.querySelectorAll('.ng-value').length === 0) {
+      const keyTarget = (el.querySelector('.ng-input input') as HTMLElement | null) || el;
+      for (const type of ['keydown', 'keyup'] as const) {
+        const ev = new KeyboardEvent(type, {
+          key: 'Enter',
+          code: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(ev, 'keyCode', { get: () => 13 });
+        Object.defineProperty(ev, 'which', { get: () => 13 });
+        keyTarget.dispatchEvent(ev);
+      }
+    }
+    await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 260));
+  }
+
+  private async selectBlankOptionIfOnlyBlank(
+    el: HTMLElement,
+    label: string,
+    runId?: number
+  ): Promise<boolean> {
+    const ctrlName = (el.getAttribute('formcontrolname') || el.getAttribute('formControlName') || '').toLowerCase();
+    const ready = await this.waitForCondition(
+      () => !el.classList.contains('ng-select-disabled') && !el.querySelector('.ng-spinner-loader'),
+      Math.min(this.config.waitTimeoutMs, 2500),
+      120,
+      runId
+    );
+    if (!ready) return false;
+
+    if (!el.classList.contains('ng-select-opened')) {
+      const opener =
+        (el.querySelector('.ng-select-container') as HTMLElement | null) ||
+        (el.querySelector('.ng-arrow-wrapper') as HTMLElement | null) ||
+        el;
+      HiptPropertyRunner.realClick(opener);
+      await this.sleep(Math.max(120, Math.min(this.config.dropdownReadyDelayMs || 120, 350)));
+    }
+
+    await this.waitForCondition(
+      () => HiptPropertyRunner.getNgSelectOptions(el).length > 0,
+      Math.min(this.config.waitTimeoutMs, 1500),
+      120,
+      runId
+    );
+
+    const rawOpts = HiptPropertyRunner.getNgSelectOptions(el);
+    const nonEmpty = rawOpts.filter((o) => {
+      const t = (o.textContent || '').trim();
+      return t && !PLACEHOLDER_REGEX.test(t);
+    });
+    const blankOpt = rawOpts.find((o) => (o.textContent || '').trim() === '');
+
+    if (nonEmpty.length === 0 && blankOpt) {
+      await this.triggerBlankNgSelectOption(el, blankOpt);
+      HiptPropertyRunner.closeNgSelect(el);
+      if (ctrlName) this.skippedControls.add(ctrlName);
+      this.addLog(`[DC Rate] ${label} has only a blank option for this Mauza; selected blank value.`, 'info');
+      return true;
+    }
+
+    HiptPropertyRunner.closeNgSelect(el);
+    return false;
   }
 
   private ensureRecordKeys(records: HiptBulkUnitRecord[]): void {
@@ -1342,15 +1469,21 @@ export class HiptPropertyRunner {
         }
 
         if (!matched) {
-          const available = HiptPropertyRunner.getNgSelectOptions(el)
+          const rawOpts = HiptPropertyRunner.getNgSelectOptions(el);
+          const available = rawOpts
             .map((o) => (o.textContent || '').trim())
             .filter((t) => t && !PLACEHOLDER_REGEX.test(t));
-          HiptPropertyRunner.closeNgSelect(el);
 
           if (options?.allowEmptySkip && available.length === 0) {
+            const blankOpt = rawOpts.find((o) => (o.textContent || '').trim() === '');
+            if (blankOpt) {
+              await this.triggerBlankNgSelectOption(el, blankOpt);
+            }
+            HiptPropertyRunner.closeNgSelect(el);
             if (ctrlName) this.skippedControls.add(ctrlName);
             return { selectedText: '', partial: false, skipped: true };
           }
+          HiptPropertyRunner.closeNgSelect(el);
           const preview = available.slice(0, 10).join(' | ') || 'none';
           throw new Error(`Option "${target}" not found in ${label}. Available: ${preview}`);
         }
@@ -2188,6 +2321,7 @@ export class HiptPropertyRunner {
         await this.selectNgSelect(squareEl, wantedSquareExpr, {
           label: 'Square No',
           multiple: true,
+          allowEmptySkip: true,
           runId,
         });
       }
@@ -2364,6 +2498,19 @@ export class HiptPropertyRunner {
         await this.ensureDcRateSquareFiltered(dcCard, el, val, runId);
       }
       await this.sleep(this.config.gapMs);
+    }
+
+    if (dc.dcRateMauza && !dc.dcRateSquareNo) {
+      await this.waitForCondition(
+        () => Boolean(HiptPropertyRunner.findFormControl('dcRateSquareNo', dcCard)),
+        2000,
+        120,
+        runId
+      );
+      const sqEl = HiptPropertyRunner.findFormControl('dcRateSquareNo', dcCard);
+      if (sqEl) {
+        await this.selectBlankOptionIfOnlyBlank(sqEl, 'Square No', runId);
+      }
     }
 
     if (dc.dcRateMauza && !squareApplied && dcCard.querySelector('table')) {
@@ -3155,6 +3302,7 @@ export class HiptPropertyRunner {
               await this.selectNgSelect(sqEl, unit.dcRateSquareNo, {
                 label: 'Square No',
                 multiple: true,
+                allowEmptySkip: true,
                 runId,
               });
               await this.ensureDcRateSquareFiltered(dcCard, sqEl, unit.dcRateSquareNo, runId);
@@ -3164,6 +3312,7 @@ export class HiptPropertyRunner {
                   await this.selectNgSelect(kEl, unit.dcRateKillaNo, {
                     label: 'Killa No',
                     multiple: true,
+                    allowEmptySkip: true,
                     runId,
                   });
                 }

@@ -187,7 +187,7 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   dcRateTown: 'Vehari',
   dcRateCircle: '3-R',
   dcRateMauza: 'Chak No.24/WB (24 Adda CVT Area) - On Road',
-  dcRateSquareNo: '64',
+  dcRateSquareNo: '',
   dcRateKillaNo: '',
   dcRateKhasraNo: '',
 

@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.5';
+export const EXTENSION_VERSION = '1.7.6';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.6',
+    date: '2026-12-22',
+    title: 'Live-Verified Blank Square No Selection & Stale Cache Healing',
+    tag: 'Latest',
+    highlights: [
+      'Removed the hardcoded mock dcRateSquareNo ("64") default in hipt-schema.ts so blank Square No values stay blank on Off-Road Mauzas.',
+      'Selected the live blank option (click / Enter) inside ng-select when Square No has only an empty option for a Mauza, keeping the N/A DC Rate table row intact and passing verification.',
+      'Added one-time v1.7.6 config migration and cached bulk-queue sanitizer (sanitizeCachedBulkSquares) to clear stale "64" defaults persisted from earlier versions, plus allowEmptySkip in repair/filter retries.',
+    ],
+  },
+  {
     version: '1.7.5',
     date: '2026-12-22',
     title: 'HIPT Off-Road Mauza Empty Square No Handling & Rate Verification',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Preserved blank Square No, Killa No, and Khasra No columns in HIPT CSV/Excel imports and stopped Single-mode default Square No ("64") from bleeding across different Mauzas in hipt-schema.ts.',
       'Allowed empty-option Square No and Killa No skips (skipping square-filter table assertions when skipped while still rejecting mismatched non-empty options) in hipt-property-runner.ts.',
