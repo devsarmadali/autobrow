@@ -1,6 +1,6 @@
 {
   "name": "autobrow",
-  "version": "1.7.8",
+  "version": "1.7.9",
   "description": "Cross-browser automation and userscript manager extension for Chrome and Firefox",
   "private": true,
   "type": "module",

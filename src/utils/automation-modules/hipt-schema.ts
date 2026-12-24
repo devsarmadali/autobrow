@@ -58,6 +58,7 @@ export interface HiptStaticDefaults {
   occupancyStatus: string;
 
   // Behavior & Timing
+  singleManualPin: string;
   singleAutoRun: boolean;
   singleIncludeOwnerOccupier: boolean;
   clickAddOwner: boolean;
@@ -230,6 +231,7 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   buildingType: '',
   occupancyStatus: 'Self',
 
+  singleManualPin: '',
   singleAutoRun: false,
   singleIncludeOwnerOccupier: false,
   clickAddOwner: true,

@@ -455,6 +455,7 @@ export class HiptPropertyRunner {
   private sheetSelectEl: HTMLSelectElement | null = null;
   private sheetWrapEl: HTMLElement | null = null;
   private fileLabelEl: HTMLElement | null = null;
+  private singleSheetHintEl: HTMLElement | null = null;
   private csvLinkLabelEl: HTMLElement | null = null;
   private fieldInputs: Map<string, HTMLInputElement> = new Map();
   private fieldCheckboxes: Map<string, HTMLInputElement> = new Map();
@@ -2845,11 +2846,13 @@ export class HiptPropertyRunner {
   public async fillBulkUnit(
     record: HiptBulkUnitRecord,
     runId?: number,
-    options?: { forceAutoSave?: boolean; keepRunOpen?: boolean }
+    options?: { forceAutoSave?: boolean; keepRunOpen?: boolean; blockAutoSave?: boolean }
   ): Promise<'saved' | 'filled' | 'error' | 'stopped'> {
     const id = runId ?? this.beginRun();
     this.skippedControls.clear();
-    const shouldAutoSave = Boolean(options?.forceAutoSave ?? this.config.autoSaveInBulk);
+    const shouldAutoSave = options?.blockAutoSave
+      ? false
+      : Boolean(options?.forceAutoSave ?? this.config.autoSaveInBulk);
     try {
       const u = record.unit;
       const unitLabel = record.unitKey || `Row #${record.rowNumbers.join(',')}`;
@@ -3706,10 +3709,64 @@ export class HiptPropertyRunner {
     }
   }
 
+  public async fillSingleByManualPin(rawPin: string): Promise<'filled' | 'error' | 'stopped'> {
+    if (this.activeRunId) return 'stopped';
+    const trimmed = String(rawPin || '').trim();
+    const key = normalizeUnitKey(trimmed);
+    if (!key) {
+      this.setStatus('Enter a Manual PIN (e.g. V-8-5) or leave blank for static defaults.', 'warn');
+      return 'error';
+    }
+    if (this.bulkState.records.length === 0) {
+      const msg = 'Upload an Excel/CSV file first to fill by Manual PIN.';
+      this.setStatus(msg, 'warn');
+      this.addLog(msg, 'warn');
+      return 'error';
+    }
+    const idx = this.bulkState.records.findIndex((r) => normalizeUnitKey(r.unitKey) === key);
+    if (idx < 0) {
+      const msg = `Manual PIN "${trimmed}" was not found in "${this.bulkState.fileName || 'loaded sheet'}".`;
+      this.setStatus(msg, 'error');
+      this.addLog(msg, 'error');
+      return 'error';
+    }
+
+    const rec = this.bulkState.records[idx];
+    this.bulkState.activeIndex = idx;
+    this.saveBulkState();
+    this.renderBulkQueue();
+
+    this.addLog(
+      `Single-mode Manual PIN fill for ${rec.unitKey} (Row #${rec.rowNumbers.join(',')}) — Auto-Save strictly disabled.`,
+      'info'
+    );
+
+    const curUrl = typeof window !== 'undefined' ? window.location.href : '';
+    if (isHiptPropertySearchUrl(curUrl)) {
+      const id = this.beginRun();
+      try {
+        await this.navigateToNewPropertyFromSearch(id);
+        const res = await this.fillBulkUnit(rec, id, { forceAutoSave: false, blockAutoSave: true });
+        return res === 'saved' ? 'filled' : res;
+      } catch (err: any) {
+        this.handleRunError(id, err);
+        return 'error';
+      }
+    }
+
+    const res = await this.fillBulkUnit(rec, undefined, { forceAutoSave: false, blockAutoSave: true });
+    return res === 'saved' ? 'filled' : res;
+  }
+
   private async startSingleFill(): Promise<void> {
     if (this.activeRunId) return;
     this.readStaticInputsIntoConfig();
     this.saveConfig();
+    const manualPin = String(this.config.singleManualPin || '').trim();
+    if (manualPin) {
+      await this.fillSingleByManualPin(manualPin);
+      return;
+    }
     await this.fillStaticOnly();
   }
 
@@ -3750,14 +3807,14 @@ export class HiptPropertyRunner {
       const id = this.beginRun();
       try {
         await this.navigateToNewPropertyFromSearch(id);
-        await this.fillBulkUnit(rec, id);
+        await this.fillBulkUnit(rec, id, { forceAutoSave: false, blockAutoSave: true });
       } catch (err: any) {
         this.handleRunError(id, err);
       }
       return;
     }
 
-    await this.fillBulkUnit(rec);
+    await this.fillBulkUnit(rec, undefined, { forceAutoSave: false, blockAutoSave: true });
   }
 
   public async startAutonomousBulkRun(): Promise<void> {
@@ -4892,9 +4949,54 @@ export class HiptPropertyRunner {
     pane.appendChild(
       this.el('p', {
         className: 'desc',
-        text: 'Fills static/shared defaults on the Add Property form. Enter per-property fields and press Save.',
+        text: 'Single mode fills static defaults or a specific Manual PIN row from your uploaded Excel/CSV. Single mode never auto-saves.',
       })
     );
+
+    const singleFileInput = document.createElement('input');
+    singleFileInput.type = 'file';
+    singleFileInput.accept = '.xlsx,.xls,.csv';
+    singleFileInput.hidden = true;
+    singleFileInput.addEventListener('change', () => {
+      const f = singleFileInput.files?.[0];
+      if (f) this.handleWorkbookUpload(f);
+      singleFileInput.value = '';
+    });
+
+    const pinSec = this.el('details', { className: 'sec' });
+    pinSec.open = true;
+    pinSec.appendChild(this.el('summary', { text: 'Fill Row by Manual PIN (No Auto-Save)' }));
+    const pinFieldWrap = this.makeTextField('singleManualPin', 'Manual PIN (from uploaded Excel/CSV)', 'loadedPins');
+    const pinInput = pinFieldWrap.querySelector('input') as HTMLInputElement | null;
+    if (pinInput) {
+      pinInput.placeholder = 'e.g. V-8-5 (blank = static defaults)';
+      pinInput.addEventListener('input', () => this.renderMode());
+    }
+    this.singleSheetHintEl = this.el('div', { className: 'desc', text: 'No Excel/CSV loaded yet.' });
+    const fillPinBtn = this.el('button', { className: 'btn primary sm', text: 'Fill PIN (No Save)', type: 'button' });
+    const clearPinBtn = this.el('button', { className: 'btn secondary sm', text: 'Clear PIN', type: 'button' });
+    const uploadSingleBtn = this.el('button', { className: 'btn secondary sm', text: 'Upload Excel / CSV', type: 'button' });
+    fillPinBtn.addEventListener('click', () => {
+      void this.startSingleFill();
+    });
+    clearPinBtn.addEventListener('click', () => {
+      this.config.singleManualPin = '';
+      this.saveConfig();
+      this.syncInputsFromConfig();
+      this.renderMode();
+    });
+    uploadSingleBtn.addEventListener('click', () => singleFileInput.click());
+    pinSec.appendChild(
+      this.el(
+        'div',
+        { className: 'stack' },
+        singleFileInput,
+        pinFieldWrap,
+        this.singleSheetHintEl,
+        this.el('div', { className: 'btn-row' }, fillPinBtn, clearPinBtn, uploadSingleBtn)
+      )
+    );
+    pane.appendChild(pinSec);
 
     pane.append(
       this.makeCheckboxField('singleAutoRun', 'Auto-fill static fields when a new form opens'),
@@ -5278,6 +5380,7 @@ export class HiptPropertyRunner {
       dcRateSquares: this.scannedCatalog.dcRateSquares?.length ? this.scannedCatalog.dcRateSquares : HIPT_DROPDOWN_CATALOG.dcRateSquares,
       dcRateKillas: this.scannedCatalog.dcRateKillas?.length ? this.scannedCatalog.dcRateKillas : HIPT_DROPDOWN_CATALOG.dcRateKillas,
       dcRateKhasras: this.scannedCatalog.dcRateKhasras || [],
+      loadedPins: Array.from(new Set(this.bulkState.records.map((r) => r.unitKey).filter(Boolean))),
     };
 
     for (const [key, dl] of this.datalistEls.entries()) {
@@ -5411,7 +5514,9 @@ export class HiptPropertyRunner {
     if (this.arrearControlsEl) this.arrearControlsEl.hidden = !isArrear;
     if (this.primaryActionBtn) {
       this.primaryActionBtn.textContent = isSingle
-        ? 'Fill Static'
+        ? String(this.config.singleManualPin || '').trim()
+          ? 'Fill PIN (No Save)'
+          : 'Fill Static'
         : isArrear
         ? this.config.autonomousBulkMode
           ? 'Run All Arrears'
@@ -5428,6 +5533,21 @@ export class HiptPropertyRunner {
       this.fileLabelEl.textContent = fileName
         ? `File: ${fileName} (${records.length} property unit${records.length === 1 ? '' : 's'})`
         : 'No spreadsheet loaded.';
+    }
+    if (this.singleSheetHintEl) {
+      this.singleSheetHintEl.textContent = fileName
+        ? `Loaded sheet: ${fileName} (${records.length} PIN${records.length === 1 ? '' : 's'})`
+        : 'No Excel/CSV loaded yet.';
+    }
+    const loadedDl = this.datalistEls.get('loadedPins');
+    if (loadedDl) {
+      clearElement(loadedDl);
+      const uniquePins = Array.from(new Set(records.map((r) => r.unitKey).filter(Boolean)));
+      for (const pinVal of uniquePins) {
+        const opt = document.createElement('option');
+        opt.value = pinVal;
+        loadedDl.appendChild(opt);
+      }
     }
     if (this.sheetWrapEl && this.sheetSelectEl) {
       clearElement(this.sheetSelectEl);

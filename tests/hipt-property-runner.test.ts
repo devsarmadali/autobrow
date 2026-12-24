@@ -1879,6 +1879,58 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       (runner as any).fillDcRateSection(unitWithDefaultSq, undefined)
     ).rejects.toThrow(/Option "64" not found in Square No\. Available: 16/);
   }, 20000);
+
+  it('fills a matching Manual PIN row (case-insensitive "v-8-5") in Single mode and strictly blocks Auto-Save even when autoSaveInBulk=true', async () => {
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      autoSaveInBulk: true,
+      autonomousBulkMode: false,
+      clickAddOwner: true,
+      clickAddOccupier: true,
+    };
+
+    const records = parseRowsToHiptUnits(
+      [
+        ['PIN', 'Feed Status', 'Serial No', 'Property No', 'Total Land Area', 'Construction Type', 'Owner Name', 'Occupier Name', 'Cover Area', 'Known For', 'Killa No'],
+        ['V-8-5', 'Done', '5', '5', '120', 'RCC', 'Muhammad Ali', 'Usman Traders', '450', 'Ali Store', '14;16;18;24-25'],
+      ],
+      (runner as any).config
+    );
+    records[0].unit.dcRateKhasraNo = '';
+    (runner as any).bulkState = {
+      fileName: 'batch.csv',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rawTable: [],
+      records,
+      activeIndex: 0,
+    };
+
+    // Unknown PIN returns clear error without saving
+    const missingRes = await runner.fillSingleByManualPin('v-99-999');
+    expect(missingRes).toBe('error');
+    expect(globalSaveClicked).toBe(false);
+
+    // Lowercase "v-8-5" matches "V-8-5", fills form, and NEVER auto-saves
+    const res = await runner.fillSingleByManualPin('v-8-5');
+    expect(res).toBe('filled');
+    expect(records[0].status).toBe('filled');
+    expect(globalSaveClicked).toBe(false);
+    expect((HiptPropertyRunner.findFormControl('serialNo') as MockNode).value).toBe('5');
+    expect((HiptPropertyRunner.findFormControl('propertyNo') as MockNode).value).toBe('5');
+
+    // Manual single-row Bulk fill also strictly blocks Auto-Save (clear ledger so it is strictly Pending)
+    (runner as any).completedLedger = {};
+    records[0].status = 'pending';
+    await (runner as any).startBulkFillCurrent();
+    expect(records[0].status, `statusText=${(runner as any).statusText}`).toBe('filled');
+    expect(globalSaveClicked).toBe(false);
+  }, 15000);
 });
 
 describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property Search Submit Flow', () => {

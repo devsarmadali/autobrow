@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.8';
+export const EXTENSION_VERSION = '1.7.9';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.9',
+    date: '2026-12-24',
+    title: 'Single-Mode Manual PIN Fill & Strict Zero Auto-Save Guard',
+    tag: 'Latest',
+    highlights: [
+      'Added Manual PIN lookup (case-insensitive, e.g. "v-8-5") with autocomplete datalist and Excel/CSV uploader directly in Single mode to fill any row from your uploaded spreadsheet.',
+      'Enforced strict zero Auto-Save (blockAutoSave: true) for both Single-mode Manual PIN fills and manual single-row Bulk fills even when autoSaveInBulk is enabled.',
+      'Kept Autonomous batch mode unchanged for hands-free sequential Bulk feeding and 1-by-1 System PIN arrears loops.',
+    ],
+  },
+  {
     version: '1.7.8',
     date: '2026-12-24',
     title: 'Strict System PIN Single-Unit Search & 1-by-1 Arrears Loop',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Enforced strict separation between Manual DB PIN (e.g. V-9-1) and portal HIPT System PIN (e.g. PH-060230205010-16) with zero alias overlap and isValidPortalSystemPin validation.',
       'Removed serialNo fallback from Property Search arrear lookups and added a strict single-row guard (requires Total Records == 1 and exactly 1 matching AG Grid row) before Add Arrear or Submit can execute.',
