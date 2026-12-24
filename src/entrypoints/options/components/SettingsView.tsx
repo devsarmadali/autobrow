@@ -55,6 +55,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
   const [googleConfig, setGoogleConfig] = useState<GoogleSyncConfig | null>(null);
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleAutoSync, setGoogleAutoSync] = useState(true);
+  const [googleSyncProcessingFiles, setGoogleSyncProcessingFiles] = useState(true);
   const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
   const [isGooglePushing, setIsGooglePushing] = useState(false);
   const [isGooglePulling, setIsGooglePulling] = useState(false);
@@ -72,6 +73,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
       setGoogleConfig(gCfg);
       setGoogleClientId(gCfg.clientId || '');
       setGoogleAutoSync(gCfg.autoSync ?? true);
+      setGoogleSyncProcessingFiles(gCfg.syncProcessingFiles !== false);
       if (gCfg.lastSyncStatus) {
         const lower = gCfg.lastSyncStatus.toLowerCase();
         setGoogleStatus({
@@ -504,6 +506,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
     setGoogleConfig(updated);
   };
 
+  const handleToggleGoogleProcessingSync = async (enabled: boolean) => {
+    setGoogleSyncProcessingFiles(enabled);
+    const updated = await GoogleDriveSyncEngine.saveConfig({ syncProcessingFiles: enabled });
+    setGoogleConfig(updated);
+  };
+
   return (
     <div className="flex flex-col min-h-full bg-transparent text-slate-900 dark:text-slate-100 space-y-6 pb-20 min-w-0 max-w-5xl mx-auto">
       <div className="ui-view-header">
@@ -876,22 +884,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div className="space-y-2 pt-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs text-slate-700 dark:text-slate-300 flex items-center gap-2 cursor-pointer font-medium select-none">
+                    <input
+                      type="checkbox"
+                      checked={googleAutoSync}
+                      onChange={(e) => handleToggleGoogleAutoSync(e.target.checked)}
+                      className="accent-indigo-600 rounded h-4 w-4 cursor-pointer"
+                    />
+                    <span>Auto-sync edits &amp; pull updates from your other PCs automatically</span>
+                  </label>
+
+                  {googleConfig.lastSyncTimestamp && (
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      Last synced: {new Date(googleConfig.lastSyncTimestamp).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+
                 <label className="text-xs text-slate-700 dark:text-slate-300 flex items-center gap-2 cursor-pointer font-medium select-none">
                   <input
                     type="checkbox"
-                    checked={googleAutoSync}
-                    onChange={(e) => handleToggleGoogleAutoSync(e.target.checked)}
+                    checked={googleSyncProcessingFiles}
+                    onChange={(e) => handleToggleGoogleProcessingSync(e.target.checked)}
                     className="accent-indigo-600 rounded h-4 w-4 cursor-pointer"
                   />
-                  <span>Auto-sync edits &amp; pull updates from your other PCs automatically</span>
-                </label>
-
-                {googleConfig.lastSyncTimestamp && (
-                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                    Last synced: {new Date(googleConfig.lastSyncTimestamp).toLocaleString()}
+                  <span>
+                    Sync processing files (Excel/CSV sheets, HIPT &amp; batch status ledgers, logs, resume state) in private Drive AppData
                   </span>
-                )}
+                </label>
               </div>
             </div>
           ) : (

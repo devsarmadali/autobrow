@@ -62,6 +62,7 @@ interface PersistedBulkState {
   rawTable: unknown[][];
   records: HiptBulkUnitRecord[];
   activeIndex: number;
+  updatedAt?: number;
 }
 
 class HiptAbortedError extends Error {
@@ -786,14 +787,24 @@ export class HiptPropertyRunner {
 
       const storedBulk = data[STORAGE_KEYS.BULK];
       if (storedBulk && typeof storedBulk === 'object' && Array.isArray(storedBulk.records)) {
-        if (this.bulkState.records.length === 0 && storedBulk.records.length > 0) {
+        const storedNewer = (storedBulk.updatedAt || 0) > (this.bulkState.updatedAt || 0);
+        if (
+          storedBulk.records.length > 0 &&
+          (this.bulkState.records.length === 0 || storedNewer)
+        ) {
           this.bulkState = {
             fileName: storedBulk.fileName || '',
             sheetNames: Array.isArray(storedBulk.sheetNames) ? storedBulk.sheetNames : [],
             activeSheet: storedBulk.activeSheet || '',
-            rawTable: Array.isArray(storedBulk.rawTable) ? storedBulk.rawTable : [],
+            rawTable:
+              Array.isArray(storedBulk.rawTable) && storedBulk.rawTable.length > 0
+                ? storedBulk.rawTable
+                : storedBulk.fileName === this.bulkState.fileName
+                ? this.bulkState.rawTable
+                : [],
             records: storedBulk.records,
             activeIndex: Number.isFinite(storedBulk.activeIndex) ? storedBulk.activeIndex : 0,
+            updatedAt: storedBulk.updatedAt || Date.now(),
           };
           changed = true;
         }
@@ -986,8 +997,11 @@ export class HiptPropertyRunner {
   }
 
   private saveBulkState(): void {
+    const updatedAt = Date.now();
+    this.bulkState.updatedAt = updatedAt;
     const toStore: PersistedBulkState = {
       ...this.bulkState,
+      updatedAt,
       rawTable: this.bulkState.rawTable.length <= 5000 ? this.bulkState.rawTable : [],
     };
     this.extStorageSet({ [STORAGE_KEYS.BULK]: toStore });

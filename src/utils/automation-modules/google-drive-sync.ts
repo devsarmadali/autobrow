@@ -12,7 +12,7 @@
  *   refreshes expired tokens, and polls lightweight Drive metadata across PCs.
  */
 
-import { UserScript, CVProfile, ScrapedDataset, ElementBlockRule } from '../../types/script';
+import { UserScript, CVProfile, ScrapedDataset, ElementBlockRule, ScriptLog } from '../../types/script';
 import { storage, ExtensionSettings, isStarterTemplateScript } from '../storage';
 import { mergeElementBlockRules } from '../element-blocker';
 import {
@@ -45,9 +45,32 @@ export interface GoogleSyncConfig {
   user?: GoogleUserProfile;
   driveFileId?: string;
   remoteModifiedTime?: string;
+  processingDriveFileId?: string;
+  processingRemoteModifiedTime?: string;
+  syncProcessingFiles?: boolean;
   autoSync: boolean;
   lastSyncTimestamp?: number;
   lastSyncStatus?: string;
+}
+
+export interface AutobrowProcessingPayload {
+  app: 'Autobrow';
+  kind: 'processing-files';
+  schemaVersion: 1;
+  version: string;
+  timestamp: number;
+  exportDate: string;
+  accountEmail?: string;
+  batchTasks: Record<string, ExcelBatchTask>;
+  activeBatchTaskId?: string;
+  hiptBulkState?: any;
+  hiptCompletedLedger?: Record<string, any>;
+  hiptArrearLedger?: Record<string, any>;
+  hiptConfig?: Record<string, any>;
+  hiptMode?: 'single' | 'bulk';
+  hiptBulkWorkflow?: 'feed' | 'arrear';
+  datasets: ScrapedDataset[];
+  logs: ScriptLog[];
 }
 
 export interface AutobrowCloudPayload {
@@ -72,6 +95,9 @@ export interface AutobrowCloudPayload {
   hiptCompletedLedger?: Record<string, any>;
   hiptArrearLedger?: Record<string, any>;
   hiptConfig?: Record<string, any>;
+  hiptMode?: 'single' | 'bulk';
+  hiptBulkWorkflow?: 'feed' | 'arrear';
+  logs?: ScriptLog[];
   zoomProfiles?: any;
 }
 
@@ -79,6 +105,7 @@ export const DEFAULT_GOOGLE_SYNC_CONFIG: GoogleSyncConfig = {
   signedIn: false,
   clientId: '',
   autoSync: true,
+  syncProcessingFiles: true,
 };
 
 const GOOGLE_OAUTH_SCOPES = [
@@ -91,10 +118,17 @@ const GOOGLE_OAUTH_SCOPES = [
 export class GoogleDriveSyncEngine {
   public static readonly STORAGE_KEY = 'autobrow_google_sync_config';
   public static readonly DRIVE_FILE_NAME = 'autobrow-cloud-sync-v1.json';
+  public static readonly PROCESSING_DRIVE_FILE_NAME = 'autobrow-processing-files-v1.json';
+  public static readonly MAX_PROCESSING_BYTES = 8 * 1024 * 1024;
   public static readonly ALARM_NAME = 'autobrow_google_sync_poll';
 
   private static autoSyncTimer: any = null;
   private static syncInFlight = false;
+  private static applyingRemotePayload = false;
+
+  public static isApplyingRemotePayload(): boolean {
+    return this.applyingRemotePayload;
+  }
 
   /**
    * Loads saved Google Sync configuration from local extension storage
@@ -519,20 +553,22 @@ export class GoogleDriveSyncEngine {
       user: undefined,
       driveFileId: undefined,
       remoteModifiedTime: undefined,
+      processingDriveFileId: undefined,
+      processingRemoteModifiedTime: undefined,
       lastSyncStatus: 'Signed out',
     });
   }
 
   /**
-   * Queries Google Drive `appDataFolder` for Autobrow's sync file metadata
+   * Queries Google Drive `appDataFolder` for a named Autobrow JSON file
    */
-  public static async findAppDataFile(): Promise<{
+  public static async findAppDataFileByName(fileName: string): Promise<{
     id: string;
     name: string;
     modifiedTime: string;
     size?: string;
   } | null> {
-    const query = encodeURIComponent(`name='${this.DRIVE_FILE_NAME}' and trashed=false`);
+    const query = encodeURIComponent(`name='${fileName}' and trashed=false`);
     const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&orderBy=modifiedTime desc&pageSize=1&fields=files(id,name,modifiedTime,size)`;
 
     const res = await this.googleFetch(url);
@@ -545,8 +581,194 @@ export class GoogleDriveSyncEngine {
     const file = Array.isArray(data.files) && data.files.length > 0 ? data.files[0] : null;
     if (!file?.id) return null;
 
-    await this.saveConfig({ driveFileId: file.id });
+    if (fileName === this.DRIVE_FILE_NAME) {
+      await this.saveConfig({ driveFileId: file.id });
+    } else if (fileName === this.PROCESSING_DRIVE_FILE_NAME) {
+      await this.saveConfig({ processingDriveFileId: file.id });
+    }
     return file;
+  }
+
+  /**
+   * Queries Google Drive `appDataFolder` for Autobrow's main sync file metadata
+   */
+  public static async findAppDataFile(): Promise<{
+    id: string;
+    name: string;
+    modifiedTime: string;
+    size?: string;
+  } | null> {
+    return this.findAppDataFileByName(this.DRIVE_FILE_NAME);
+  }
+
+  /**
+   * Queries Google Drive `appDataFolder` for Autobrow's processing-files sync file metadata
+   */
+  public static async findProcessingAppDataFile(): Promise<{
+    id: string;
+    name: string;
+    modifiedTime: string;
+    size?: string;
+  } | null> {
+    return this.findAppDataFileByName(this.PROCESSING_DRIVE_FILE_NAME);
+  }
+
+  /**
+   * Uploads a passive JSON file to the user's hidden Drive `appDataFolder` (PATCH or multipart POST)
+   */
+  private static async uploadAppDataJsonFile(
+    fileName: string,
+    jsonBody: string,
+    existingFileId?: string
+  ): Promise<{ id: string; modifiedTime: string; size?: string }> {
+    let fileId = existingFileId;
+    if (!fileId) {
+      const existing = await this.findAppDataFileByName(fileName);
+      fileId = existing?.id;
+    }
+
+    let response: Response | null = null;
+    if (fileId) {
+      response = await this.googleFetch(
+        `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,modifiedTime,size`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+          body: jsonBody,
+        }
+      );
+
+      // Recreate cleanly if the remote file was deleted externally
+      if (response.status === 404) {
+        fileId = undefined;
+        response = null;
+      }
+    }
+
+    if (!fileId || !response) {
+      const boundary = 'autobrow_drive_sync_' + Date.now().toString(16);
+      const metadata = JSON.stringify({
+        name: fileName,
+        parents: ['appDataFolder'],
+        mimeType: 'application/json',
+      });
+      const multipartBody =
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${metadata}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${jsonBody}\r\n` +
+        `--${boundary}--`;
+
+      response = await this.googleFetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime,size',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+          body: multipartBody,
+        }
+      );
+    }
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Google Drive upload error (${response.status}): ${errText.slice(0, 150)}`);
+    }
+
+    return await response.json();
+  }
+
+  /**
+   * Builds the passive processing-files snapshot (Excel/CSV sheets, status ledgers, logs, resume state)
+   */
+  public static async buildProcessingPayload(): Promise<AutobrowProcessingPayload> {
+    const [
+      config,
+      batchTasks,
+      activeBatchTaskId,
+      hiptBulkState,
+      hiptCompletedLedger,
+      hiptArrearLedger,
+      hiptConfig,
+      hiptMode,
+      hiptBulkWorkflow,
+      datasets,
+      logs,
+    ] = await Promise.all([
+      this.getConfig(),
+      getStoredExcelTasks(),
+      getStoredActiveExcelTaskId(),
+      storage.get<any>('autobrow_hipt_bulk_state_v1', null),
+      storage.get<Record<string, any>>('autobrow_hipt_completed_ledger_v1', {}),
+      storage.get<Record<string, any>>('autobrow_hipt_arrear_ledger_v1', {}),
+      storage.get<Record<string, any> | null>('autobrow_hipt_config_v1', null),
+      storage.get<'single' | 'bulk' | null>('autobrow_hipt_mode_v1', null),
+      storage.get<'feed' | 'arrear' | null>('autobrow_hipt_bulk_workflow_v1', null),
+      storage.getDatasets(),
+      storage.getLogs(),
+    ]);
+
+    return {
+      app: 'Autobrow',
+      kind: 'processing-files',
+      schemaVersion: 1,
+      version: EXTENSION_VERSION,
+      timestamp: Date.now(),
+      exportDate: new Date().toISOString(),
+      accountEmail: config.user?.email,
+      batchTasks: batchTasks || {},
+      ...(activeBatchTaskId ? { activeBatchTaskId } : {}),
+      ...(hiptBulkState ? { hiptBulkState } : {}),
+      hiptCompletedLedger: hiptCompletedLedger || {},
+      hiptArrearLedger: hiptArrearLedger || {},
+      ...(hiptConfig ? { hiptConfig } : {}),
+      ...(hiptMode === 'single' || hiptMode === 'bulk' ? { hiptMode } : {}),
+      ...(hiptBulkWorkflow === 'feed' || hiptBulkWorkflow === 'arrear' ? { hiptBulkWorkflow } : {}),
+      datasets: Array.isArray(datasets) ? datasets : [],
+      logs: Array.isArray(logs) ? logs.slice(0, 200) : [],
+    };
+  }
+
+  /**
+   * Serializes processing files as passive JSON with automatic compaction if exceeding maxBytes.
+   * Status ledgers, activeIndex resume pointers, and record statuses are always preserved.
+   */
+  public static serializeProcessingPayloadSafe(
+    payload: AutobrowProcessingPayload,
+    maxBytes: number = this.MAX_PROCESSING_BYTES
+  ): { json: string; compacted: boolean } {
+    const byteLen = (str: string): number =>
+      typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(str).length : str.length;
+
+    let json = JSON.stringify(payload);
+    if (byteLen(json) <= maxBytes) {
+      return { json, compacted: false };
+    }
+
+    // Pass 1: Strip redundant rawTable from HIPT bulk state while keeping all records & activeIndex
+    const stripped: AutobrowProcessingPayload = {
+      ...payload,
+      hiptBulkState: payload.hiptBulkState
+        ? { ...payload.hiptBulkState, rawTable: [] }
+        : undefined,
+    };
+    json = JSON.stringify(stripped);
+    if (byteLen(json) <= maxBytes) {
+      return { json, compacted: true };
+    }
+
+    // Pass 2: Trim large scraped datasets and cap logs to 100 entries (ledgers & task statuses stay intact)
+    const compactedPayload: AutobrowProcessingPayload = {
+      ...stripped,
+      datasets: (stripped.datasets || []).map((ds) => ({
+        ...ds,
+        records: [],
+      })),
+      logs: (stripped.logs || []).slice(0, 100),
+    };
+    json = JSON.stringify(compactedPayload);
+    return { json, compacted: true };
   }
 
   /**
@@ -639,74 +861,56 @@ export class GoogleDriveSyncEngine {
 
       const payload = await this.buildCloudPayload();
       const jsonBody = JSON.stringify(payload);
+      const fileMeta = await this.uploadAppDataJsonFile(
+        this.DRIVE_FILE_NAME,
+        jsonBody,
+        config.driveFileId
+      );
 
-      let fileId = config.driveFileId;
-      if (!fileId) {
-        const existing = await this.findAppDataFile();
-        fileId = existing?.id;
-      }
+      let processingMeta: { id: string; modifiedTime: string; size?: string } | null = null;
+      let hiptRecordsCount = 0;
+      let ledgerCount = 0;
+      let logsCount = 0;
+      let compactedNote = '';
 
-      let response: Response | null = null;
-
-      if (fileId) {
-        response = await this.googleFetch(
-          `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,modifiedTime,size`,
-          {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-            body: jsonBody,
-          }
+      if (config.syncProcessingFiles !== false) {
+        const procPayload = await this.buildProcessingPayload();
+        hiptRecordsCount = Array.isArray(procPayload.hiptBulkState?.records)
+          ? procPayload.hiptBulkState.records.length
+          : 0;
+        ledgerCount =
+          Object.keys(procPayload.hiptCompletedLedger || {}).length +
+          Object.keys(procPayload.hiptArrearLedger || {}).length;
+        logsCount = (procPayload.logs || []).length;
+        const { json: procJson, compacted } = this.serializeProcessingPayloadSafe(procPayload);
+        processingMeta = await this.uploadAppDataJsonFile(
+          this.PROCESSING_DRIVE_FILE_NAME,
+          procJson,
+          config.processingDriveFileId
         );
-
-        // If the remote file was deleted externally, recreate cleanly in appDataFolder
-        if (response.status === 404) {
-          fileId = undefined;
-          response = null;
-        }
+        if (compacted) compactedNote = ', compacted';
       }
 
-      if (!fileId || !response) {
-        const boundary = 'autobrow_drive_sync_' + Date.now().toString(16);
-        const metadata = JSON.stringify({
-          name: this.DRIVE_FILE_NAME,
-          parents: ['appDataFolder'],
-          mimeType: 'application/json',
-        });
-        const multipartBody =
-          `--${boundary}\r\n` +
-          `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-          `${metadata}\r\n` +
-          `--${boundary}\r\n` +
-          `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-          `${jsonBody}\r\n` +
-          `--${boundary}--`;
-
-        response = await this.googleFetch(
-          'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime,size',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-            body: multipartBody,
-          }
-        );
-      }
-
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`Google Drive upload error (${response.status}): ${errText.slice(0, 150)}`);
-      }
-
-      const fileMeta = await response.json();
       const customCount = payload.scripts.filter(
         (s) => payload.settings.enableStarterScripts || !isStarterTemplateScript(s)
       ).length;
       const tasksCount = Object.keys(payload.batchTasks || {}).length;
+      const statusExtras =
+        config.syncProcessingFiles !== false
+          ? `, ${hiptRecordsCount} HIPT rows, ${ledgerCount} ledger entries, ${logsCount} logs${compactedNote}`
+          : '';
 
       await this.saveConfig({
         driveFileId: fileMeta.id,
         remoteModifiedTime: fileMeta.modifiedTime,
+        ...(processingMeta
+          ? {
+              processingDriveFileId: processingMeta.id,
+              processingRemoteModifiedTime: processingMeta.modifiedTime,
+            }
+          : {}),
         lastSyncTimestamp: Date.now(),
-        lastSyncStatus: `Synced to Google Account (${customCount} scripts, ${tasksCount} batch tasks)`,
+        lastSyncStatus: `Synced to Google Account (${customCount} scripts, ${tasksCount} batch tasks${statusExtras})`,
       });
 
       return {
@@ -724,7 +928,7 @@ export class GoogleDriveSyncEngine {
   }
 
   /**
-   * Downloads the user's cloud snapshot from Google Drive `appDataFolder` and hydrates this PC/browser
+   * Downloads the user's cloud snapshot (and processing files) from Google Drive `appDataFolder`
    */
   public static async pullFromDrive(options?: {
     mergeMode?: 'smart_merge' | 'replace';
@@ -734,6 +938,8 @@ export class GoogleDriveSyncEngine {
       scriptsCount: number;
       cvProfilesCount: number;
       tasksCount: number;
+      hiptRecordsCount?: number;
+      logsCount?: number;
     };
     error?: string;
   }> {
@@ -760,23 +966,288 @@ export class GoogleDriveSyncEngine {
       const remoteData = (await res.json()) as Partial<AutobrowCloudPayload>;
       const counts = await this.applyCloudPayloadLocally(remoteData, mergeMode);
 
+      let processingFileMeta: { id: string; modifiedTime: string } | null = null;
+      let procCounts = { tasksCount: counts.tasksCount, hiptRecordsCount: 0, logsCount: 0 };
+
+      if (config.syncProcessingFiles !== false) {
+        processingFileMeta = await this.findProcessingAppDataFile();
+        if (processingFileMeta) {
+          const procRes = await this.googleFetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(processingFileMeta.id)}?alt=media`
+          );
+          if (procRes.ok) {
+            const remoteProc = (await procRes.json()) as Partial<AutobrowProcessingPayload>;
+            procCounts = await this.applyProcessingPayloadLocally(remoteProc, mergeMode);
+          }
+        }
+      }
+
       await this.saveConfig({
         driveFileId: fileMeta.id,
         remoteModifiedTime: fileMeta.modifiedTime,
+        ...(processingFileMeta
+          ? {
+              processingDriveFileId: processingFileMeta.id,
+              processingRemoteModifiedTime: processingFileMeta.modifiedTime,
+            }
+          : {}),
         lastSyncTimestamp: Date.now(),
-        lastSyncStatus: `Synced from Google Account (${counts.scriptsCount} scripts, ${counts.tasksCount} batch tasks)`,
+        lastSyncStatus: `Synced from Google Account (${counts.scriptsCount} scripts, ${procCounts.tasksCount} batch tasks, ${procCounts.hiptRecordsCount} HIPT rows, ${procCounts.logsCount} logs)`,
       });
 
       sendRuntimeMessage({ type: 'SYNC_USER_SCRIPTS' });
 
       return {
         success: true,
-        restored: counts,
+        restored: {
+          ...counts,
+          tasksCount: procCounts.tasksCount,
+          hiptRecordsCount: procCounts.hiptRecordsCount,
+          logsCount: procCounts.logsCount,
+        },
       };
     } catch (err: any) {
       const msg = err?.message || 'Failed to pull from Google Drive';
       await this.saveConfig({ lastSyncStatus: `Pull failed: ${msg}` });
       return { success: false, error: msg };
+    }
+  }
+
+  /**
+   * Smart-merges or replaces passive processing files, status ledgers, logs, and resume state
+   */
+  public static async applyProcessingPayloadLocally(
+    remote: Partial<AutobrowProcessingPayload>,
+    mergeMode: 'smart_merge' | 'replace' = 'smart_merge'
+  ): Promise<{ tasksCount: number; hiptRecordsCount: number; logsCount: number }> {
+    this.applyingRemotePayload = true;
+    try {
+      // 1. Excel Batch Tasks & Resume Cursor (union processedRows, keep max lastRowIndex)
+      let tasksCount = 0;
+      if (remote.batchTasks && typeof remote.batchTasks === 'object') {
+        if (mergeMode === 'replace') {
+          await setStoredExcelTasks(remote.batchTasks);
+          tasksCount = Object.keys(remote.batchTasks).length;
+        } else {
+          const localTasks = await getStoredExcelTasks();
+          const mergedTasks: Record<string, ExcelBatchTask> = { ...localTasks };
+          for (const [taskId, rTask] of Object.entries(remote.batchTasks)) {
+            const lTask = mergedTasks[taskId];
+            if (!lTask) {
+              mergedTasks[taskId] = rTask;
+              continue;
+            }
+            const rNewer = (rTask.updatedAt || 0) >= (lTask.updatedAt || 0);
+            const base = rNewer ? rTask : lTask;
+            const mergedProcessed = Array.from(
+              new Set([...(lTask.processedRows || []), ...(rTask.processedRows || [])])
+            ).sort((a, b) => a - b);
+            const mergedLastRow = Math.max(lTask.lastRowIndex || 0, rTask.lastRowIndex || 0);
+            mergedTasks[taskId] = {
+              ...base,
+              processedRows: mergedProcessed,
+              lastRowIndex: mergedLastRow,
+              completed: Boolean(lTask.completed || rTask.completed),
+              updatedAt: Math.max(lTask.updatedAt || 0, rTask.updatedAt || 0),
+            };
+          }
+          await setStoredExcelTasks(mergedTasks);
+          tasksCount = Object.keys(mergedTasks).length;
+        }
+      } else {
+        tasksCount = Object.keys(await getStoredExcelTasks()).length;
+      }
+
+      if (remote.activeBatchTaskId) {
+        await setStoredActiveExcelTaskId(remote.activeBatchTaskId);
+      }
+
+      // 2. HIPT Completion & Arrear Ledgers (union by key, latest savedAt wins)
+      const mergeHiptLedger = async (
+        storageKey: string,
+        incoming?: Record<string, any>
+      ): Promise<Record<string, any>> => {
+        const localLedger = await storage.get<Record<string, any>>(storageKey, {});
+        if (!incoming || typeof incoming !== 'object') {
+          return localLedger || {};
+        }
+        if (mergeMode === 'replace') {
+          await storage.set(storageKey, incoming);
+          return incoming;
+        }
+        const merged: Record<string, any> = { ...(localLedger || {}) };
+        for (const [k, rEntry] of Object.entries(incoming)) {
+          const lEntry = merged[k];
+          if (!lEntry || (rEntry?.savedAt || 0) >= (lEntry?.savedAt || 0)) {
+            merged[k] = rEntry;
+          }
+        }
+        await storage.set(storageKey, merged);
+        return merged;
+      };
+
+      const mergedFeedLedger = await mergeHiptLedger(
+        'autobrow_hipt_completed_ledger_v1',
+        remote.hiptCompletedLedger
+      );
+      const mergedArrearLedger = await mergeHiptLedger(
+        'autobrow_hipt_arrear_ledger_v1',
+        remote.hiptArrearLedger
+      );
+
+      // 3. HIPT Bulk State (records, rawTable, activeIndex) reconciled with merged ledgers
+      let hiptRecordsCount = 0;
+      const localBulk = await storage.get<any>('autobrow_hipt_bulk_state_v1', null);
+      let chosenBulk: any = localBulk;
+      if (remote.hiptBulkState && typeof remote.hiptBulkState === 'object') {
+        if (mergeMode === 'replace') {
+          chosenBulk = remote.hiptBulkState;
+        } else {
+          const localRecords = Array.isArray(localBulk?.records) ? localBulk.records : [];
+          const remoteRecords = Array.isArray(remote.hiptBulkState.records)
+            ? remote.hiptBulkState.records
+            : [];
+          if (localRecords.length === 0 && remoteRecords.length > 0) {
+            chosenBulk = remote.hiptBulkState;
+          } else if (remoteRecords.length > 0) {
+            const remoteNewer =
+              (remote.hiptBulkState.updatedAt || 0) >= (localBulk?.updatedAt || 0);
+            chosenBulk = remoteNewer ? { ...remote.hiptBulkState } : { ...localBulk };
+            // Preserve rawTable from the other side if the newer side was compacted
+            if (
+              (!Array.isArray(chosenBulk.rawTable) || chosenBulk.rawTable.length === 0) &&
+              Array.isArray(localBulk?.rawTable) &&
+              localBulk.rawTable.length > 0 &&
+              localBulk.fileName === chosenBulk.fileName
+            ) {
+              chosenBulk.rawTable = localBulk.rawTable;
+            }
+          }
+        }
+
+        if (chosenBulk && Array.isArray(chosenBulk.records)) {
+          const reconciledRecords = chosenBulk.records.map((rec: any) => {
+            if (!rec || typeof rec !== 'object') return rec;
+            const unitKey = rec.unitKey || '';
+            const feedHit = unitKey ? mergedFeedLedger[unitKey] : undefined;
+            const arrearHit = unitKey ? mergedArrearLedger[unitKey] : undefined;
+            const nextRec = { ...rec };
+            if (feedHit) {
+              nextRec.status = 'saved';
+              if (feedHit.systemPin && nextRec.unit && !nextRec.unit.systemPin) {
+                nextRec.unit = { ...nextRec.unit, systemPin: feedHit.systemPin };
+              }
+            }
+            if (arrearHit) {
+              nextRec.arrearStatus = 'saved';
+            }
+            return nextRec;
+          });
+          let nextActiveIndex = Number.isFinite(chosenBulk.activeIndex)
+            ? chosenBulk.activeIndex
+            : 0;
+          if (reconciledRecords[nextActiveIndex]?.status === 'saved') {
+            const nextPending = reconciledRecords.findIndex((r: any) => r?.status !== 'saved');
+            if (nextPending >= 0) nextActiveIndex = nextPending;
+          }
+          chosenBulk = {
+            ...chosenBulk,
+            records: reconciledRecords,
+            activeIndex: nextActiveIndex,
+          };
+          await storage.set('autobrow_hipt_bulk_state_v1', chosenBulk);
+          hiptRecordsCount = reconciledRecords.length;
+        }
+      } else if (Array.isArray(localBulk?.records)) {
+        hiptRecordsCount = localBulk.records.length;
+      }
+
+      // 4. HIPT Config, Mode & Active Workflow
+      if (remote.hiptConfig && typeof remote.hiptConfig === 'object') {
+        if (mergeMode === 'replace') {
+          await storage.set('autobrow_hipt_config_v1', remote.hiptConfig);
+        } else {
+          const localCfg = await storage.get<Record<string, any> | null>('autobrow_hipt_config_v1', null);
+          if (!localCfg) {
+            await storage.set('autobrow_hipt_config_v1', remote.hiptConfig);
+          }
+        }
+      }
+      if (remote.hiptMode === 'single' || remote.hiptMode === 'bulk') {
+        const localMode = await storage.get<string | null>('autobrow_hipt_mode_v1', null);
+        if (mergeMode === 'replace' || !localMode) {
+          await storage.set('autobrow_hipt_mode_v1', remote.hiptMode);
+        }
+      }
+      if (remote.hiptBulkWorkflow === 'feed' || remote.hiptBulkWorkflow === 'arrear') {
+        const localWf = await storage.get<string | null>('autobrow_hipt_bulk_workflow_v1', null);
+        if (mergeMode === 'replace' || !localWf) {
+          await storage.set('autobrow_hipt_bulk_workflow_v1', remote.hiptBulkWorkflow);
+        }
+      }
+
+      // 5. Scraped Datasets (merge by id & updatedAt)
+      if (Array.isArray(remote.datasets)) {
+        if (mergeMode === 'replace') {
+          await storage.set('autobrow_datasets', remote.datasets);
+        } else {
+          const localDs = await storage.get<ScrapedDataset[]>('autobrow_datasets', []);
+          const dsMap = new Map<string, ScrapedDataset>();
+          for (const item of localDs) {
+            if (item?.id) dsMap.set(item.id, item);
+          }
+          for (const item of remote.datasets) {
+            if (!item?.id) continue;
+            const prev = dsMap.get(item.id);
+            if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+              // Preserve local non-empty records if remote dataset was compacted
+              if (
+                prev &&
+                (!Array.isArray(item.records) || item.records.length === 0) &&
+                Array.isArray(prev.records) &&
+                prev.records.length > 0
+              ) {
+                dsMap.set(item.id, { ...item, records: prev.records });
+              } else {
+                dsMap.set(item.id, item);
+              }
+            }
+          }
+          await storage.set('autobrow_datasets', Array.from(dsMap.values()));
+        }
+      }
+
+      // 6. Execution Logs (union by id, newest-first, capped to logRetentionLimit)
+      let logsCount = 0;
+      if (Array.isArray(remote.logs)) {
+        const settings = await storage.getSettings();
+        const cap = Math.min(Math.max(settings.logRetentionLimit || 200, 50), 500);
+        if (mergeMode === 'replace') {
+          const trimmed = remote.logs.slice(0, cap);
+          await storage.set('autobrow_logs', trimmed);
+          logsCount = trimmed.length;
+        } else {
+          const localLogs = await storage.getLogs();
+          const logMap = new Map<string, ScriptLog>();
+          for (const entry of [...localLogs, ...remote.logs]) {
+            if (!entry) continue;
+            const key =
+              entry.id || `${entry.timestamp || 0}::${entry.scriptId || ''}::${entry.message || ''}`;
+            if (!logMap.has(key)) logMap.set(key, entry);
+          }
+          const mergedLogs = Array.from(logMap.values())
+            .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+            .slice(0, cap);
+          await storage.set('autobrow_logs', mergedLogs);
+          logsCount = mergedLogs.length;
+        }
+      } else {
+        logsCount = (await storage.getLogs()).length;
+      }
+
+      return { tasksCount, hiptRecordsCount, logsCount };
+    } finally {
+      this.applyingRemotePayload = false;
     }
   }
 
@@ -787,6 +1258,8 @@ export class GoogleDriveSyncEngine {
     remote: Partial<AutobrowCloudPayload>,
     mergeMode: 'smart_merge' | 'replace' = 'smart_merge'
   ): Promise<{ scriptsCount: number; cvProfilesCount: number; tasksCount: number }> {
+    this.applyingRemotePayload = true;
+    try {
     // 1. Deleted script tombstones (union of remote + local deletion timestamps)
     const localDeleted = await storage.getDeletedScriptIds();
     const mergedDeleted: Record<string, number> =
@@ -1092,11 +1565,14 @@ export class GoogleDriveSyncEngine {
       cvProfilesCount,
       tasksCount,
     };
+    } finally {
+      this.applyingRemotePayload = false;
+    }
   }
 
   /**
-   * Lightweight multi-PC check: polls Drive `modifiedTime` and pulls automatically
-   * if another PC updated the Google Account's cloud state.
+   * Lightweight multi-PC check: polls Drive `modifiedTime` for both core & processing files
+   * and pulls automatically if another PC updated the Google Account's cloud state.
    */
   public static async checkAndPullIfNewer(): Promise<boolean> {
     if (this.syncInFlight) return false;
@@ -1105,16 +1581,35 @@ export class GoogleDriveSyncEngine {
       if (!config.signedIn || !config.autoSync) return false;
 
       const remoteMeta = await this.findAppDataFile();
-      if (!remoteMeta?.modifiedTime) return false;
+      const procMeta =
+        config.syncProcessingFiles !== false ? await this.findProcessingAppDataFile() : null;
 
-      if (!config.remoteModifiedTime) {
-        const res = await this.pullFromDrive({ mergeMode: 'smart_merge' });
-        return res.success;
+      let shouldPull = false;
+      if (remoteMeta?.modifiedTime) {
+        if (!config.remoteModifiedTime) {
+          shouldPull = true;
+        } else {
+          const remoteMs = Date.parse(remoteMeta.modifiedTime);
+          const localKnownMs = Date.parse(config.remoteModifiedTime);
+          if (!isNaN(remoteMs) && (isNaN(localKnownMs) || remoteMs > localKnownMs + 1000)) {
+            shouldPull = true;
+          }
+        }
       }
 
-      const remoteMs = Date.parse(remoteMeta.modifiedTime);
-      const localKnownMs = Date.parse(config.remoteModifiedTime);
-      if (!isNaN(remoteMs) && (isNaN(localKnownMs) || remoteMs > localKnownMs + 1000)) {
+      if (!shouldPull && procMeta?.modifiedTime) {
+        if (!config.processingRemoteModifiedTime) {
+          shouldPull = true;
+        } else {
+          const procMs = Date.parse(procMeta.modifiedTime);
+          const localProcMs = Date.parse(config.processingRemoteModifiedTime);
+          if (!isNaN(procMs) && (isNaN(localProcMs) || procMs > localProcMs + 1000)) {
+            shouldPull = true;
+          }
+        }
+      }
+
+      if (shouldPull) {
         const res = await this.pullFromDrive({ mergeMode: 'smart_merge' });
         return res.success;
       }

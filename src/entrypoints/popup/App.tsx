@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { storage, isStarterTemplateScript } from '../../utils/storage';
-import { doesScriptMatchUrl, isHiptTargetUrl } from '../../utils/matcher';
+import {
+  doesScriptMatchUrl,
+  isExcelBatchTargetUrl,
+  isHiptTargetUrl,
+} from '../../utils/matcher';
 import { doesBlockRuleMatchUrl, isBlockableUrl } from '../../utils/element-blocker';
 import { ElementBlockRule, UserScript } from '../../types/script';
 import {
@@ -13,7 +17,6 @@ import {
   updateTabActive,
 } from '../../utils/webext';
 import { getExtensionVersion } from '../../utils/version';
-import { GoogleDriveSyncEngine, GoogleUserProfile } from '../../utils/automation-modules/google-drive-sync';
 import {
   clampZoomPercent,
   loadZoomProfilesConfig,
@@ -28,7 +31,6 @@ import {
   Settings,
   Plus,
   Sparkles,
-  ExternalLink,
   Check,
   Crosshair,
   Globe,
@@ -51,6 +53,11 @@ import {
   Minus,
   X,
 } from 'lucide-react';
+
+interface SyncUserSummary {
+  email: string;
+  name?: string;
+}
 
 function isExcelScript(script: UserScript): boolean {
   const lowerName = (script.name || '').toLowerCase();
@@ -92,11 +99,12 @@ export default function PopupApp() {
   const [recordedActionsCount, setRecordedActionsCount] = useState(0);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [enableStarterScripts, setEnableStarterScripts] = useState(false);
+  const [excelUrlPatterns, setExcelUrlPatterns] = useState<string[] | undefined>(undefined);
   const [enableElementBlocker, setEnableElementBlocker] = useState(true);
   const [blockedRules, setBlockedRules] = useState<ElementBlockRule[]>([]);
   const [zoomConfig, setZoomConfig] = useState<ZoomProfilesConfig>({ profiles: [], rules: [] });
   const [tabZoomPercent, setTabZoomPercent] = useState<number>(100);
-  const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  const [googleUser, setGoogleUser] = useState<SyncUserSummary | null>(null);
   const extensionVersion = useMemo(() => getExtensionVersion(), []);
 
   useEffect(() => {
@@ -129,11 +137,12 @@ export default function PopupApp() {
   }
 
   async function loadData() {
+    // Fast parallel storage read (zero GoogleDriveSyncEngine bundle import for instant paint)
     const [tabs, allScripts, settings, googleCfg, blockerRules, zCfg] = await Promise.all([
       queryTabs({ active: true, currentWindow: true }),
       storage.getScripts(),
       storage.getSettings(),
-      GoogleDriveSyncEngine.getConfig(),
+      storage.get<any>('autobrow_google_sync_config', null),
       storage.getElementBlockRules(),
       loadZoomProfilesConfig(),
     ]);
@@ -142,10 +151,15 @@ export default function PopupApp() {
     setTheme(activeTheme);
     applyTheme(activeTheme);
     setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+    setExcelUrlPatterns(settings?.excelBatchUrlPatterns);
     setEnableElementBlocker(settings?.enableElementBlocker !== false);
     setBlockedRules(blockerRules);
     setZoomConfig(zCfg);
-    setGoogleUser(googleCfg?.signedIn && googleCfg.user ? googleCfg.user : null);
+    setGoogleUser(
+      googleCfg?.signedIn && googleCfg?.user?.email
+        ? { email: googleCfg.user.email, name: googleCfg.user.name }
+        : null
+    );
     setScripts(allScripts);
 
     const tab = tabs[0];
@@ -161,23 +175,26 @@ export default function PopupApp() {
       const matchedZoom = resolveZoomForUrl(tab.url, zCfg);
       if (matchedZoom) {
         setTabZoomPercent(matchedZoom.zoomPercent);
-      } else {
-        const zRes = await sendRuntimeMessage<{ zoomFactor?: number | null }>({
-          type: 'GET_TAB_ZOOM',
-          tabId: tab.id,
-        });
-        if (typeof zRes?.zoomFactor === 'number') {
-          setTabZoomPercent(clampZoomPercent(zRes.zoomFactor * 100));
-        } else {
-          setTabZoomPercent(100);
-        }
       }
 
-      const recRes = await sendTabMessage(tab.id, { type: 'GET_RECORDER_STATUS' });
-      if (recRes) {
-        setIsRecording(!!recRes.isRecording);
-        setRecordedActionsCount(recRes.actionsCount || 0);
+      // Non-blocking background queries so first paint is never delayed by tab IPC
+      if (!matchedZoom) {
+        sendRuntimeMessage<{ zoomFactor?: number | null }>({
+          type: 'GET_TAB_ZOOM',
+          tabId: tab.id,
+        }).then((zRes) => {
+          if (typeof zRes?.zoomFactor === 'number') {
+            setTabZoomPercent(clampZoomPercent(zRes.zoomFactor * 100));
+          }
+        });
       }
+
+      sendTabMessage(tab.id, { type: 'GET_RECORDER_STATUS' }).then((recRes) => {
+        if (recRes) {
+          setIsRecording(!!recRes.isRecording);
+          setRecordedActionsCount(recRes.actionsCount || 0);
+        }
+      });
     }
   }
 
@@ -210,6 +227,11 @@ export default function PopupApp() {
   );
 
   const isOnHiptSite = useMemo(() => isHiptTargetUrl(currentUrl), [currentUrl]);
+  const isOnExcelSite = useMemo(
+    () => isExcelBatchTargetUrl(currentUrl, true, excelUrlPatterns),
+    [currentUrl, excelUrlPatterns]
+  );
+  const showExcelHudRow = isOnExcelSite && !hasExcelScript;
   const isHttpPage = useMemo(() => /^https?:\/\//i.test(currentUrl), [currentUrl]);
 
   const matchedZoomRule = useMemo(
@@ -241,7 +263,6 @@ export default function PopupApp() {
         script: { ...script, enabled: true },
       });
     }
-    // Silent update: no banner log message on script enable/disable.
   }
 
   async function handleRunScriptNow(script: UserScript) {
@@ -359,7 +380,7 @@ export default function PopupApp() {
       flashMessage('Cannot record on this page');
     } else if (res?.started) {
       setIsRecording(true);
-      setTimeout(() => window.close(), 350);
+      setTimeout(() => window.close(), 300);
     }
   }
 
@@ -506,7 +527,7 @@ export default function PopupApp() {
         actions: res.actions,
         macroWorkflow: res.macroWorkflow,
       });
-      setTimeout(() => window.close(), 350);
+      setTimeout(() => window.close(), 300);
     } else {
       flashMessage('No actions captured');
     }
@@ -557,116 +578,107 @@ export default function PopupApp() {
   }
 
   return (
-    <div className="w-[348px] flex flex-col max-h-[540px] bg-slate-50 dark:bg-slate-925 text-slate-900 dark:text-slate-100 select-none font-sans min-w-0">
-      {/* Sleek Minimal Header (44px) with Prominent Hard Refresh Icon */}
-      <header className="h-[44px] px-3 bg-white dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 flex-shrink-0">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-[11px] font-bold shadow-xs flex-shrink-0">
+    <div className="w-[360px] flex flex-col max-h-[560px] bg-slate-50 dark:bg-slate-925 text-slate-900 dark:text-slate-100 select-none font-sans min-w-0">
+      {/* Sleek Header (48px) — Single Dashboard Entry (Settings Gear) */}
+      <header className="h-[48px] px-3.5 bg-white dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xs font-bold shadow-xs flex-shrink-0">
             ⚡
           </div>
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <span className="text-[13px] font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex-shrink-0">
+            <span className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex-shrink-0">
               Autobrow
             </span>
             <button
               type="button"
               onClick={() => openDashboard('settings', undefined, 'version-history')}
               title={`v${extensionVersion} — Version History`}
-              className="text-[10px] font-mono text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer flex-shrink-0"
+              className="text-[11px] font-mono text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer flex-shrink-0"
             >
               v{extensionVersion}
             </button>
             <span className="text-slate-300 dark:text-slate-700 text-xs">/</span>
             <span
-              className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate"
+              className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono truncate"
               title={currentUrl}
             >
-              <Globe className="w-3 h-3 text-slate-400 flex-shrink-0" />
+              <Globe className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
               <span className="truncate">{currentHost || 'Tab'}</span>
             </span>
           </div>
         </div>
 
         <div className="flex items-center gap-1 flex-shrink-0">
-          {/* Always-enabled prominent Hard Refresh button */}
-          <button
-            type="button"
-            onClick={handleHardRefreshNow}
-            disabled={!isHttpPage}
-            title="Hard Refresh active tab (bypass cache)"
-            aria-label="Hard Refresh active tab"
-            className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-sky-50 text-sky-600 hover:bg-sky-100 hover:text-sky-700 border border-sky-200/70 dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/30 dark:hover:bg-sky-500/25 transition-colors disabled:opacity-40 cursor-pointer"
-          >
-            <RotateCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-          </button>
-
           <button
             type="button"
             onClick={handleToggleTheme}
             title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
-            className="w-7 h-7 inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+            className="w-8 h-8 inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
           >
             {theme === 'light' ? (
-              <Sun className="w-3.5 h-3.5 text-amber-500" />
+              <Sun className="w-4 h-4 text-amber-500" />
             ) : (
-              <Moon className="w-3.5 h-3.5 text-indigo-400" />
+              <Moon className="w-4 h-4 text-indigo-400" />
             )}
           </button>
 
           <button
             type="button"
             onClick={() => openDashboard()}
-            title="Open Full Dashboard"
-            className="w-7 h-7 inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+            title="Open Settings & Dashboard"
+            aria-label="Open Settings & Dashboard"
+            className="w-8 h-8 inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
           >
-            <Settings className="w-3.5 h-3.5" />
+            <Settings className="w-4 h-4" />
           </button>
         </div>
       </header>
 
       {/* Transient Feedback Toast (only for actions/errors, never for script toggles) */}
       {statusMessage && (
-        <div className="mx-3 mt-2 px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-800 dark:bg-indigo-500/15 dark:border-indigo-500/30 dark:text-indigo-200 text-[11px] rounded-lg flex items-center gap-1.5 font-medium flex-shrink-0">
-          <Check className="w-3 h-3 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
+        <div className="mx-3.5 mt-2.5 px-3 py-2 bg-indigo-50 border border-indigo-200 text-indigo-800 dark:bg-indigo-500/15 dark:border-indigo-500/30 dark:text-indigo-200 text-xs rounded-xl flex items-center gap-2 font-medium flex-shrink-0">
+          <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
           <span className="truncate">{statusMessage}</span>
         </div>
       )}
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-2.5 min-h-0">
-        {/* Scripts Matching This Page (Single-line, No Subtitles, No Leading Dots) */}
-        <section className="space-y-1">
-          <div className="px-0.5 flex items-center justify-between">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              On this page
-            </span>
-            <span
-              className={`text-[10px] font-mono tabular-nums px-1.5 py-0 rounded-full ${
-                activeCount > 0
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                  : 'text-slate-400 dark:text-slate-500'
-              }`}
-            >
-              {activeCount}/{matchingScripts.length}
-            </span>
+      <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 min-h-0">
+        {/* Scripts Matching This Page (Single + New Script Button at Top) */}
+        <section className="space-y-1.5">
+          <div className="px-0.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                On this page
+              </span>
+              <span
+                className={`text-[11px] font-mono tabular-nums px-1.5 py-0 rounded-full ${
+                  activeCount > 0
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                }`}
+              >
+                {activeCount}/{matchingScripts.length}
+              </span>
+            </div>
+
+            {currentHost && (
+              <button
+                type="button"
+                onClick={() => openDashboard('editor', currentHost)}
+                title={`Create new script for ${currentHost}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Script</span>
+              </button>
+            )}
           </div>
 
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden shadow-xs">
             {matchingScripts.length === 0 ? (
-              <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                <span className="text-slate-400 dark:text-slate-500 truncate">
-                  No scripts on this URL
-                </span>
-                {currentHost && (
-                  <button
-                    type="button"
-                    onClick={() => openDashboard('editor', currentHost)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex-shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>New</span>
-                  </button>
-                )}
+              <div className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                No scripts configured for this URL
               </div>
             ) : (
               matchingScripts.map((script) => {
@@ -687,24 +699,23 @@ export default function PopupApp() {
                 return (
                   <div
                     key={script.id}
-                    className={`px-2 py-1.5 flex items-center justify-between gap-2 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-850/70 ${
+                    className={`px-2.5 py-2 flex items-center justify-between gap-2.5 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-850/70 ${
                       script.enabled ? 'bg-indigo-50/20 dark:bg-indigo-500/[0.03]' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      {/* Clickable code icon navigates directly to this script's editor */}
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <button
                         type="button"
                         onClick={() => handleOpenScriptInEditor(script.id)}
                         title={`Edit "${script.name}" code`}
                         aria-label={`Edit ${script.name}`}
-                        className={`w-6 h-6 rounded-lg inline-flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer ${chipClass}`}
+                        className={`w-7 h-7 rounded-lg inline-flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer ${chipClass}`}
                       >
-                        <IconComp className="w-3.5 h-3.5" />
+                        <IconComp className="w-4 h-4" />
                       </button>
 
                       <span
-                        className={`text-xs font-medium truncate flex-1 ${
+                        className={`text-[13px] font-medium truncate flex-1 ${
                           script.enabled
                             ? 'text-slate-900 dark:text-slate-100'
                             : 'text-slate-500 dark:text-slate-400'
@@ -715,27 +726,26 @@ export default function PopupApp() {
                       </span>
 
                       {badge === 'REC' && (
-                        <span className="text-[9px] font-mono font-semibold px-1 py-0 rounded bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300 flex-shrink-0">
+                        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300 flex-shrink-0">
                           REC
                         </span>
                       )}
                       {badge === 'HUD' && (
-                        <span className="text-[9px] font-mono font-semibold px-1 py-0 rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300 flex-shrink-0">
+                        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300 flex-shrink-0">
                           HUD
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 flex-shrink-0">
-                      {/* Icon-only Run button */}
+                    <div className="flex items-center gap-2 flex-shrink-0">
                       <button
                         type="button"
                         onClick={() => handleRunScriptNow(script)}
                         title={badge === 'HUD' ? 'Launch Excel HUD' : `Run "${script.name}"`}
                         aria-label={`Run ${script.name}`}
-                        className="w-6 h-6 rounded-lg inline-flex items-center justify-center bg-slate-100 hover:bg-indigo-600 text-indigo-600 hover:text-white dark:bg-slate-800 dark:text-indigo-400 dark:hover:bg-indigo-500 dark:hover:text-white transition-colors cursor-pointer"
+                        className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-slate-100 hover:bg-indigo-600 text-indigo-600 hover:text-white dark:bg-slate-800 dark:text-indigo-400 dark:hover:bg-indigo-500 dark:hover:text-white transition-colors cursor-pointer"
                       >
-                        <Play className="w-3 h-3 fill-current" />
+                        <Play className="w-3.5 h-3.5 fill-current" />
                       </button>
 
                       <button
@@ -743,15 +753,15 @@ export default function PopupApp() {
                         onClick={() => handleToggleScript(script)}
                         aria-label={`Toggle ${script.name}`}
                         title={script.enabled ? 'Disable script' : 'Enable script'}
-                        className={`relative inline-flex h-4 w-7 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
+                        className={`relative inline-flex h-[18px] w-8 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
                           script.enabled
                             ? 'bg-emerald-500 dark:bg-emerald-500'
                             : 'bg-slate-200 dark:bg-slate-700'
                         }`}
                       >
                         <span
-                          className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition duration-150 ${
-                            script.enabled ? 'translate-x-3' : 'translate-x-0'
+                          className={`pointer-events-none inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition duration-150 ${
+                            script.enabled ? 'translate-x-3.5' : 'translate-x-0'
                           }`}
                         />
                       </button>
@@ -763,26 +773,26 @@ export default function PopupApp() {
           </div>
         </section>
 
-        {/* Quick Actions: Record Flow + Smart Fill stacked in ONE row */}
-        <section className="grid grid-cols-2 gap-1.5">
+        {/* Quick Actions: Record Flow | Smart Fill | Hard Reload in ONE 3-Button Row */}
+        <section className="grid grid-cols-3 gap-2">
           {isRecording ? (
             <button
               type="button"
               onClick={handleStopRecording}
               disabled={isProcessing}
-              className="h-8 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+              className="h-9 px-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <Square className="w-3 h-3 fill-current animate-pulse" />
-              <span>{isProcessing ? 'Saving…' : `Stop (${recordedActionsCount})`}</span>
+              <Square className="w-3.5 h-3.5 fill-current animate-pulse flex-shrink-0" />
+              <span className="truncate">{isProcessing ? 'Saving…' : `Stop (${recordedActionsCount})`}</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={handleStartRecording}
-              className="h-8 px-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-500/10 border border-slate-200/80 dark:border-slate-800 hover:border-rose-200 dark:hover:border-rose-500/30 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              className="h-9 px-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-500/10 border border-slate-200/80 dark:border-slate-800 hover:border-rose-200 dark:hover:border-rose-500/30 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
             >
               <CircleDot className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />
-              <span>Record Flow</span>
+              <span className="truncate">Record</span>
             </button>
           )}
 
@@ -790,109 +800,112 @@ export default function PopupApp() {
             type="button"
             onClick={handleTriggerAutofill}
             disabled={isProcessing}
-            className="h-8 px-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-200 dark:hover:border-indigo-500/30 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+            className="h-9 px-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-200 dark:hover:border-indigo-500/30 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
-            <span>{isProcessing ? 'Filling…' : 'Smart Fill'}</span>
+            <span className="truncate">{isProcessing ? 'Filling…' : 'Smart Fill'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleHardRefreshNow}
+            disabled={!isHttpPage}
+            title="Hard Refresh active tab (bypass cache)"
+            className="h-9 px-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-500/10 border border-slate-200/80 dark:border-slate-800 hover:border-sky-200 dark:hover:border-sky-500/30 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-40 cursor-pointer"
+          >
+            <RotateCw className={`w-3.5 h-3.5 text-sky-600 dark:text-sky-400 flex-shrink-0 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span className="truncate">Reload</span>
           </button>
         </section>
 
-        {/* Compact Single-Line Modules (Zero Subtitles, Zero Leading Dots) */}
-        <section className="space-y-1">
+        {/* Compact Single-Line Modules (HUDs shown ONLY on their targeted domains) */}
+        <section className="space-y-1.5">
           <div className="px-0.5 flex items-center justify-between">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Modules
             </span>
           </div>
 
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden shadow-xs">
-            {/* HIPT Property HUD */}
-            <div
-              className={`px-2 py-1.5 flex items-center justify-between gap-2 transition-colors ${
-                isOnHiptSite
-                  ? 'bg-emerald-50/60 dark:bg-emerald-500/10'
-                  : 'hover:bg-slate-50/80 dark:hover:bg-slate-850/70'
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <span
-                  className={`w-6 h-6 rounded-lg inline-flex items-center justify-center flex-shrink-0 ${
-                    isOnHiptSite
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                  }`}
-                >
-                  <Building2 className="w-3.5 h-3.5" />
-                </span>
-                <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                  HIPT Property HUD
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleLaunchHiptHud}
-                title="Launch HIPT Property HUD"
-                className="w-6 h-6 rounded-lg inline-flex items-center justify-center bg-slate-100 hover:bg-emerald-600 text-emerald-600 hover:text-white dark:bg-slate-800 dark:text-emerald-400 dark:hover:bg-emerald-500 dark:hover:text-white transition-colors cursor-pointer flex-shrink-0"
-              >
-                <Play className="w-3 h-3 fill-current" />
-              </button>
-            </div>
-
-            {/* Excel Batch HUD */}
-            {!hasExcelScript && (
-              <div className="px-2 py-1.5 flex items-center justify-between gap-2 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-850/70">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span className="w-6 h-6 rounded-lg inline-flex items-center justify-center bg-indigo-500/15 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 flex-shrink-0">
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
+            {/* HIPT Property HUD — ONLY shown on Punjab Highway URLs */}
+            {isOnHiptSite && (
+              <div className="px-2.5 py-2 flex items-center justify-between gap-2.5 bg-emerald-50/60 dark:bg-emerald-500/10 transition-colors">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex-shrink-0">
+                    <Building2 className="w-4 h-4" />
                   </span>
-                  <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                  <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
+                    HIPT Property HUD
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLaunchHiptHud}
+                  title="Launch HIPT Property HUD"
+                  aria-label="Launch HIPT Property HUD"
+                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer flex-shrink-0"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                </button>
+              </div>
+            )}
+
+            {/* Excel Batch HUD — ONLY shown on configured Excel target URLs */}
+            {showExcelHudRow && (
+              <div className="px-2.5 py-2 flex items-center justify-between gap-2.5 bg-indigo-50/40 dark:bg-indigo-500/10 transition-colors">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-indigo-500/15 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 flex-shrink-0">
+                    <FileSpreadsheet className="w-4 h-4" />
+                  </span>
+                  <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
                     Excel Batch HUD
                   </span>
                 </div>
-                <div className="flex items-center gap-1 flex-shrink-0">
+                <div className="flex items-center gap-1.5 flex-shrink-0">
                   <button
                     type="button"
                     onClick={() => openDashboard('settings', undefined, 'excel-hud-settings')}
                     title="Configure Excel HUD URLs"
-                    className="w-6 h-6 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
-                    <Settings className="w-3 h-3" />
+                    <Settings className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={handleLaunchExcelRunner}
                     title="Launch Excel Batch HUD"
-                    className="w-6 h-6 rounded-lg inline-flex items-center justify-center bg-slate-100 hover:bg-indigo-600 text-indigo-600 hover:text-white dark:bg-slate-800 dark:text-indigo-400 dark:hover:bg-indigo-500 dark:hover:text-white transition-colors cursor-pointer"
+                    aria-label="Launch Excel Batch HUD"
+                    className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer"
                   >
-                    <Play className="w-3 h-3 fill-current" />
+                    <Play className="w-3.5 h-3.5 fill-current" />
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Sleek Inline Site Zoom Control (Activates ONLY for URLs with custom zoom) */}
+            {/* Sleek Inline Site Zoom Control */}
             <div
-              className={`px-2 py-1.5 flex items-center justify-between gap-2 transition-colors ${
+              className={`px-2.5 py-2 flex items-center justify-between gap-2 transition-colors ${
                 matchedZoomRule
                   ? 'bg-violet-50/50 dark:bg-violet-500/10'
                   : 'hover:bg-slate-50/80 dark:hover:bg-slate-850/70'
               }`}
             >
-              <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={handleOpenZoomPopoverOnPage}
                   disabled={!isHttpPage}
                   title="Open per-URL zoom profiles manager on this tab"
-                  className={`w-6 h-6 rounded-lg inline-flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
+                  className={`w-7 h-7 rounded-lg inline-flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
                     matchedZoomRule
                       ? 'bg-violet-500/15 text-violet-600 hover:bg-violet-600 hover:text-white dark:bg-violet-500/20 dark:text-violet-400'
                       : 'bg-slate-100 text-slate-500 hover:bg-violet-600 hover:text-white dark:bg-slate-800 dark:text-slate-400'
                   }`}
                 >
-                  <ZoomIn className="w-3.5 h-3.5" />
+                  <ZoomIn className="w-4 h-4" />
                 </button>
-                <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
                   Site Zoom
                 </span>
               </div>
@@ -904,17 +917,17 @@ export default function PopupApp() {
                   disabled={!isHttpPage}
                   title="Zoom out 5% (saves custom rule for this domain)"
                   aria-label="Zoom out"
-                  className="w-6 h-6 rounded-md inline-flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
+                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
                 >
-                  <Minus className="w-3 h-3" />
+                  <Minus className="w-3.5 h-3.5" />
                 </button>
                 <span
-                  className={`min-w-[40px] text-center font-mono text-[11px] font-semibold tabular-nums ${
+                  className={`min-w-[44px] text-center font-mono text-xs font-semibold tabular-nums ${
                     matchedZoomRule
                       ? 'text-violet-700 dark:text-violet-300'
-                      : 'text-slate-500 dark:text-slate-400'
+                      : 'text-slate-600 dark:text-slate-300'
                   }`}
-                  title={matchedZoomRule ? `Custom zoom rule (${matchedZoomRule.rule.scope})` : 'Default browser zoom (no custom rule)'}
+                  title={matchedZoomRule ? `Custom zoom rule (${matchedZoomRule.rule.scope})` : 'Default browser zoom'}
                 >
                   {tabZoomPercent}%
                 </span>
@@ -924,9 +937,9 @@ export default function PopupApp() {
                   disabled={!isHttpPage}
                   title="Zoom in 5% (saves custom rule for this domain)"
                   aria-label="Zoom in"
-                  className="w-6 h-6 rounded-md inline-flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
+                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
                 >
-                  <Plus className="w-3 h-3" />
+                  <Plus className="w-3.5 h-3.5" />
                 </button>
                 {matchedZoomRule && (
                   <button
@@ -934,48 +947,48 @@ export default function PopupApp() {
                     onClick={handleResetSiteZoom}
                     title="Remove custom zoom rule for this site"
                     aria-label="Reset custom zoom"
-                    className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+                    className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
             </div>
 
             {/* Visual Element Blocker */}
-            <div className="px-2 py-1.5 flex items-center justify-between gap-2 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-850/70">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
+            <div className="px-2.5 py-2 flex items-center justify-between gap-2 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-850/70">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={() => openDashboard('element-blocker')}
                   title="Manage blocked elements"
-                  className={`w-6 h-6 rounded-lg inline-flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer ${
+                  className={`w-7 h-7 rounded-lg inline-flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer ${
                     enableElementBlocker
                       ? 'bg-rose-500/15 text-rose-600 hover:bg-rose-600 hover:text-white dark:bg-rose-500/20 dark:text-rose-400'
                       : 'bg-slate-100 text-slate-400 hover:bg-slate-700 hover:text-white dark:bg-slate-800 dark:text-slate-500'
                   }`}
                 >
-                  <EyeOff className="w-3.5 h-3.5" />
+                  <EyeOff className="w-4 h-4" />
                 </button>
-                <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
                   Element Blocker
                 </span>
                 {blockedRules.length > 0 && (
-                  <span className="px-1.5 py-0 rounded-full text-[9px] font-mono bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 flex-shrink-0">
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 flex-shrink-0">
                     {matchedBlockedCount > 0 ? `${matchedBlockedCount} here` : blockedRules.length}
                   </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 flex-shrink-0">
+              <div className="flex items-center gap-2 flex-shrink-0">
                 <button
                   type="button"
                   onClick={handleStartElementBlockerPicker}
                   title="Pick a visual element to hide"
                   aria-label="Pick element to block"
-                  className="h-6 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 bg-slate-100 hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-slate-800 dark:text-rose-400 dark:hover:bg-rose-500 dark:hover:text-white transition-colors cursor-pointer"
+                  className="h-7 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 bg-slate-100 hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-slate-800 dark:text-rose-400 dark:hover:bg-rose-500 dark:hover:text-white transition-colors cursor-pointer"
                 >
-                  <Crosshair className="w-3 h-3" />
+                  <Crosshair className="w-3.5 h-3.5" />
                   <span>Pick</span>
                 </button>
                 <button
@@ -983,15 +996,15 @@ export default function PopupApp() {
                   onClick={handleToggleElementBlocker}
                   aria-label="Toggle Visual Element Blocker"
                   title={enableElementBlocker ? 'Pause Element Blocker' : 'Enable Element Blocker'}
-                  className={`relative inline-flex h-4 w-7 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
+                  className={`relative inline-flex h-[18px] w-8 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none ${
                     enableElementBlocker
                       ? 'bg-rose-500'
                       : 'bg-slate-200 dark:bg-slate-700'
                   }`}
                 >
                   <span
-                    className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition duration-150 ${
-                      enableElementBlocker ? 'translate-x-3' : 'translate-x-0'
+                    className={`pointer-events-none inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition duration-150 ${
+                      enableElementBlocker ? 'translate-x-3.5' : 'translate-x-0'
                     }`}
                   />
                 </button>
@@ -1001,17 +1014,17 @@ export default function PopupApp() {
         </section>
 
         {/* Collapsible Utilities */}
-        <section className="space-y-1">
+        <section className="space-y-1.5">
           <button
             type="button"
             onClick={() => setMoreToolsOpen((prev) => !prev)}
-            className="w-full px-0.5 py-0.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors cursor-pointer"
+            className="w-full px-0.5 py-0.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer"
           >
             <span>More tools</span>
             {moreToolsOpen ? (
-              <ChevronDown className="w-3.5 h-3.5" />
+              <ChevronDown className="w-4 h-4" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-4 h-4" />
             )}
           </button>
 
@@ -1020,27 +1033,27 @@ export default function PopupApp() {
               <button
                 type="button"
                 onClick={handleDismissOverlays}
-                className="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+                className="w-full px-3 py-2 flex items-center gap-2.5 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
               >
-                <EyeOff className="w-3.5 h-3.5 text-amber-500" />
+                <EyeOff className="w-4 h-4 text-amber-500" />
                 <span>Dismiss Banners</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleApplyStealth}
-                className="w-full px-2.5 py-1.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+                className="w-full px-3 py-2 flex items-center justify-between text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
               >
-                <span className="flex items-center gap-2">
+                <span className="flex items-center gap-2.5">
                   <ShieldAlert
-                    className={`w-3.5 h-3.5 ${
+                    className={`w-4 h-4 ${
                       stealthActive ? 'text-emerald-500' : 'text-indigo-500'
                     }`}
                   />
                   <span>Stealth Mode</span>
                 </span>
                 {stealthActive && (
-                  <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                  <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                     Active
                   </span>
                 )}
@@ -1049,18 +1062,18 @@ export default function PopupApp() {
               <button
                 type="button"
                 onClick={handlePickElement}
-                className="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+                className="w-full px-3 py-2 flex items-center gap-2.5 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
               >
-                <Crosshair className="w-3.5 h-3.5 text-indigo-500" />
+                <Crosshair className="w-4 h-4 text-indigo-500" />
                 <span>Copy CSS Selector</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => openDashboard('firewall')}
-                className="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
+                className="w-full px-3 py-2 flex items-center gap-2.5 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                <ShieldCheck className="w-4 h-4 text-emerald-500" />
                 <span>Firewall &amp; Defense</span>
               </button>
             </div>
@@ -1068,51 +1081,31 @@ export default function PopupApp() {
         </section>
       </div>
 
-      {/* Minimal Footer */}
-      <footer className="h-[36px] px-2.5 bg-white dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 flex-shrink-0">
-        {currentHost ? (
-          <button
-            type="button"
-            onClick={() => openDashboard('editor', currentHost)}
-            className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
-          >
-            <Plus className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-            <span>New Script</span>
-          </button>
-        ) : (
-          <span />
-        )}
+      {/* Ultra-slim Status Footer (No duplicate New Script or Dashboard link) */}
+      <footer className="h-[34px] px-3.5 bg-white dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 flex-shrink-0">
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">
+          {activeCount > 0 ? `${activeCount} active on this page` : 'Ready'}
+        </span>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => openDashboard('settings', undefined, 'google-cloud-sync')}
-            title={
-              googleUser
-                ? `Signed in as ${googleUser.email}`
-                : 'Sign in with Google Sync'
-            }
-            className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer max-w-[130px]"
-          >
-            <Cloud
-              className={`w-3 h-3 flex-shrink-0 ${
-                googleUser ? 'text-emerald-500' : 'text-indigo-500'
-              }`}
-            />
-            <span className="truncate">
-              {googleUser ? googleUser.email.split('@')[0] : 'Sync'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openDashboard()}
-            className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
-          >
-            <span>Dashboard</span>
-            <ExternalLink className="w-3 h-3 text-slate-400" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => openDashboard('settings', undefined, 'google-cloud-sync')}
+          title={
+            googleUser
+              ? `Signed in as ${googleUser.email}`
+              : 'Sign in with Google Sync'
+          }
+          className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-[165px]"
+        >
+          <Cloud
+            className={`w-3.5 h-3.5 flex-shrink-0 ${
+              googleUser ? 'text-emerald-500' : 'text-indigo-500'
+            }`}
+          />
+          <span className="truncate">
+            {googleUser ? googleUser.email.split('@')[0] : 'Google Sync'}
+          </span>
+        </button>
       </footer>
     </div>
   );

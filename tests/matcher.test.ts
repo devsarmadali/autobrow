@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   matchPatternToRegExp,
   doesScriptMatchUrl,
+  hasAllUrlsPattern,
   globToRegExp,
   EXCEL_BATCH_TARGET_URL,
   EXCEL_BATCH_MATCH_PATTERNS,
@@ -103,6 +104,18 @@ describe('URL Pattern Matcher', () => {
       expect(doesScriptMatchUrl(script, 'https://chatgpt.com/')).toBe(false);
       expect(doesScriptMatchUrl(script, 'https://chatgpt.com/c/123')).toBe(false);
       expect(doesScriptMatchUrl(script, 'https://chatgpt.com/g/g-other/project')).toBe(false);
+    });
+  });
+
+  describe('hasAllUrlsPattern guard', () => {
+    it('flags broad all-URL wildcards and allows specific origins/paths', () => {
+      expect(hasAllUrlsPattern({ matches: ['<all_urls>'] })).toBe(true);
+      expect(hasAllUrlsPattern({ matches: ['*://*/*'] })).toBe(true);
+      expect(hasAllUrlsPattern({ matches: ['http://*/*'] })).toBe(true);
+      expect(hasAllUrlsPattern({ includes: ['*'] })).toBe(true);
+
+      expect(hasAllUrlsPattern({ matches: ['http://116.0.52.43:90/PunjabHighway/*'] })).toBe(false);
+      expect(hasAllUrlsPattern({ matches: ['https://chatgpt.com/g/g-p-123*'] })).toBe(false);
     });
   });
 });

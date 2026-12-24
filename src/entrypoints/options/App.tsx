@@ -22,7 +22,7 @@ import {
   mergeImportedScripts,
   parseImportedScriptFiles,
 } from '../../utils/script-archive';
-import { doesScriptMatchUrl } from '../../utils/matcher';
+import { doesScriptMatchUrl, hasAllUrlsPattern } from '../../utils/matcher';
 import { EXTENSION_VERSION, getExtensionVersion } from '../../utils/version';
 import { GoogleDriveSyncEngine, GoogleUserProfile } from '../../utils/automation-modules/google-drive-sync';
 import {
@@ -423,6 +423,22 @@ export default function OptionsApp() {
     if (!currentScript) return;
 
     const { metadata } = parseUserScript(editorCode);
+
+    if (hasAllUrlsPattern(metadata)) {
+      const confirmed = window.confirm(
+        'Warning: This script targets ALL websites (<all_urls> / *://*/*).\n\n' +
+          'Do you really want this script to run on every URL?\n' +
+          'Click Cancel to edit @match and restrict it to a specific target URL.'
+      );
+      if (!confirmed) {
+        setTestOutput({
+          status: 'error',
+          message:
+            'Save cancelled: replace <all_urls> / *://*/* with a specific @match URL, or confirm if you intentionally want it on all sites.',
+        });
+        return;
+      }
+    }
 
     const updatedScript: UserScript = {
       ...currentScript,

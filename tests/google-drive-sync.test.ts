@@ -14,6 +14,11 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     await storage.remove('autobrow_settings');
     await storage.remove('autobrow_workflows');
     await storage.remove('autobrow_migration_v13_done');
+    await storage.remove('autobrow_hipt_bulk_state_v1');
+    await storage.remove('autobrow_hipt_completed_ledger_v1');
+    await storage.remove('autobrow_hipt_arrear_ledger_v1');
+    await storage.remove('autobrow_logs');
+    await storage.remove('autobrow_datasets');
     await setStoredExcelTasks({});
   });
 
@@ -172,6 +177,9 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
         );
       }
       if (url.includes('/drive/v3/files?spaces=appDataFolder')) {
+        if (url.includes(encodeURIComponent(GoogleDriveSyncEngine.PROCESSING_DRIVE_FILE_NAME))) {
+          return new Response(JSON.stringify({ files: [] }), { status: 200 });
+        }
         return new Response(
           JSON.stringify({
             files: [
@@ -394,5 +402,152 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     expect(refinedMatches.length).toBe(1);
     expect(refinedMatches[0].id).toBe('builtin-uipt-pt5-challan');
     expect(refinedMatches[0].version).toBe('2.0.3');
+  });
+
+  it('builds and compacts passive processing payloads while preserving ledgers, records, and resume state', async () => {
+    const bigRows = Array.from({ length: 120 }, (_, i) => [
+      `Row-${i}`,
+      'X'.repeat(80),
+    ]);
+    await storage.set('autobrow_hipt_bulk_state_v1', {
+      fileName: 'HIPT_Ready.xlsx',
+      sheetNames: ['HIPT_Commercial'],
+      activeSheet: 'HIPT_Commercial',
+      rawTable: bigRows,
+      records: [
+        { id: 'r1', unitKey: 'V-9-1', status: 'pending', arrearStatus: 'pending', unit: { propertyNo: '1' } },
+        { id: 'r2', unitKey: 'V-9-2', status: 'pending', arrearStatus: 'pending', unit: { propertyNo: '2' } },
+      ],
+      activeIndex: 0,
+      updatedAt: 5000,
+    });
+    await storage.set('autobrow_hipt_completed_ledger_v1', {
+      'V-9-1': { unitKey: 'V-9-1', propertyNo: '1', serialNo: '1', savedAt: 4000 },
+    });
+    await storage.set('autobrow_logs', [
+      { id: 'log_1', scriptId: 's1', scriptName: 'S1', level: 'info', message: 'ok', timestamp: 1000, url: 'http://x' },
+    ]);
+
+    const payload = await GoogleDriveSyncEngine.buildProcessingPayload();
+    expect(payload.kind).toBe('processing-files');
+    expect(payload.hiptBulkState.records).toHaveLength(2);
+    expect(payload.hiptCompletedLedger?.['V-9-1']).toBeDefined();
+
+    // Force compaction with a small maxBytes threshold
+    const compacted = GoogleDriveSyncEngine.serializeProcessingPayloadSafe(payload, 2048);
+    expect(compacted.compacted).toBe(true);
+    const parsed = JSON.parse(compacted.json);
+    expect(parsed.hiptBulkState.rawTable).toEqual([]);
+    expect(parsed.hiptBulkState.records).toHaveLength(2);
+    expect(parsed.hiptCompletedLedger['V-9-1']).toBeDefined();
+  });
+
+  it('smart-merges processing files, reconciles HIPT ledgers, advances activeIndex, unions batchTasks rows, and guards sync loops', async () => {
+    await setStoredExcelTasks({
+      t1: {
+        id: 't1',
+        name: 'Batch.xlsx',
+        fileName: 'Batch.xlsx',
+        sheetName: 'Sheet1',
+        rawTable: [['P'], ['A'], ['B'], ['C']],
+        statusColIdx: 1,
+        selectedMode: 'col_0',
+        skipHeader: true,
+        processedRows: [0],
+        lastRowIndex: 1,
+        totalRows: 3,
+        completed: false,
+        createdAt: 100,
+        updatedAt: 1000,
+      },
+    });
+    await storage.set('autobrow_hipt_completed_ledger_v1', {
+      'V-9-1': { unitKey: 'V-9-1', propertyNo: '1', serialNo: '1', savedAt: 1000 },
+    });
+    await storage.set('autobrow_hipt_bulk_state_v1', {
+      fileName: 'HIPT.xlsx',
+      sheetNames: ['S1'],
+      activeSheet: 'S1',
+      rawTable: [['PIN'], ['V-9-1'], ['V-9-2'], ['V-9-3']],
+      records: [
+        { id: '1', unitKey: 'V-9-1', status: 'saved', arrearStatus: 'pending', unit: { propertyNo: '1' } },
+        { id: '2', unitKey: 'V-9-2', status: 'pending', arrearStatus: 'pending', unit: { propertyNo: '2' } },
+        { id: '3', unitKey: 'V-9-3', status: 'pending', arrearStatus: 'pending', unit: { propertyNo: '3' } },
+      ],
+      activeIndex: 1,
+      updatedAt: 1000,
+    });
+    await storage.set('autobrow_logs', [
+      { id: 'local_1', scriptId: 's', scriptName: 'S', level: 'info', message: 'L1', timestamp: 1000, url: 'http://x' },
+    ]);
+
+    expect(GoogleDriveSyncEngine.isApplyingRemotePayload()).toBe(false);
+    const counts = await GoogleDriveSyncEngine.applyProcessingPayloadLocally(
+      {
+        batchTasks: {
+          t1: {
+            id: 't1',
+            name: 'Batch.xlsx',
+            fileName: 'Batch.xlsx',
+            sheetName: 'Sheet1',
+            rawTable: [['P'], ['A'], ['B'], ['C']],
+            statusColIdx: 1,
+            selectedMode: 'col_0',
+            skipHeader: true,
+            processedRows: [1],
+            lastRowIndex: 2,
+            totalRows: 3,
+            completed: false,
+            createdAt: 100,
+            updatedAt: 2000,
+          },
+        },
+        hiptCompletedLedger: {
+          'V-9-2': { unitKey: 'V-9-2', systemPin: 'PH-2', propertyNo: '2', serialNo: '2', savedAt: 2000 },
+        },
+        hiptArrearLedger: {
+          'V-9-1': { unitKey: 'V-9-1', systemPin: 'PH-1', propertyNo: '1', serialNo: '1', savedAt: 2500 },
+        },
+        hiptBulkState: {
+          fileName: 'HIPT.xlsx',
+          sheetNames: ['S1'],
+          activeSheet: 'S1',
+          rawTable: [], // simulate compacted remote state
+          records: [
+            { id: '1', unitKey: 'V-9-1', status: 'pending', arrearStatus: 'pending', unit: { propertyNo: '1' } },
+            { id: '2', unitKey: 'V-9-2', status: 'pending', arrearStatus: 'pending', unit: { propertyNo: '2' } },
+            { id: '3', unitKey: 'V-9-3', status: 'pending', arrearStatus: 'pending', unit: { propertyNo: '3' } },
+          ],
+          activeIndex: 0,
+          updatedAt: 2000,
+        },
+        logs: [
+          { id: 'remote_1', scriptId: 's', scriptName: 'S', level: 'info', message: 'R1', timestamp: 2000, url: 'http://x' },
+          { id: 'local_1', scriptId: 's', scriptName: 'S', level: 'info', message: 'L1', timestamp: 1000, url: 'http://x' },
+        ],
+      },
+      'smart_merge'
+    );
+    expect(GoogleDriveSyncEngine.isApplyingRemotePayload()).toBe(false);
+    expect(counts.hiptRecordsCount).toBe(3);
+    expect(counts.logsCount).toBe(2);
+
+    const tasks = await getStoredExcelTasks();
+    expect(tasks['t1'].processedRows).toEqual([0, 1]);
+    expect(tasks['t1'].lastRowIndex).toBe(2);
+
+    const bulk = await storage.get<any>('autobrow_hipt_bulk_state_v1', null);
+    // Preserved local rawTable when remote was compacted!
+    expect(bulk.rawTable).toHaveLength(4);
+    // Both V-9-1 and V-9-2 reconciled to saved, V-9-1 arrear marked saved, activeIndex advanced to 2 (V-9-3)!
+    expect(bulk.records[0].status).toBe('saved');
+    expect(bulk.records[0].arrearStatus).toBe('saved');
+    expect(bulk.records[1].status).toBe('saved');
+    expect(bulk.records[1].unit.systemPin).toBe('PH-2');
+    expect(bulk.records[2].status).toBe('pending');
+    expect(bulk.activeIndex).toBe(2);
+
+    const logs = await storage.getLogs();
+    expect(logs.map((l) => l.id)).toEqual(['remote_1', 'local_1']);
   });
 });

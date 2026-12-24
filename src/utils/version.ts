@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.8.0';
+export const EXTENSION_VERSION = '1.8.1';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,22 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.8.1',
+    date: '2026-12-24',
+    title: 'Drive Processing Sync, Sleek Popup Banner, <all_urls> Guard & Scheduler Overhaul',
+    tag: 'Latest',
+    highlights: [
+      'Added dedicated passive JSON sync (autobrow-processing-files-v1.json) in private Google Drive appDataFolder for Excel/CSV batch tasks, HIPT bulk state, completion & arrear ledgers, execution logs, datasets, and resume cursors with compaction & loop guards.',
+      'Overhauled the Popup Banner for instant startup (removed heavy sync import), domain-scoped HUD rows (HIPT & Excel only appear on matching sites), 3-button quick actions (Record / Smart Fill / Hard Reload), single top New Script button, single header Settings entry, and larger readable typography & controls.',
+      'Added explicit confirmation warning before saving any userscript targeting <all_urls> / *://*/*.',
+      'Overhauled Automated Scheduler: auto-derives real @match URLs (never dummy URLs), adds Daily/Weekly time-of-day, One-Time date/time, and Interval modes, adds Edit modal, existing-tab reuse, alarm reconciliation, real tab-load waiting, and Google Drive auto-sync.',
+    ],
+  },
+  {
     version: '1.8.0',
     date: '2026-12-24',
     title: 'State Preservation, Per-URL Zoom Activation, Recorded Flow Runner & Sleek Popup',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Preserved script enabled/disabled states across built-in updates, imports, deduplication, and Google Drive sync using dedicated stateUpdatedAt timestamps; added HIPT ledgers, config, and zoom rules to appDataFolder sync.',
       'Restricted the floating Zoom widget to URLs with an active saved custom zoom rule (hidden on unconfigured pages and destroyed immediately when reset/cleared).',

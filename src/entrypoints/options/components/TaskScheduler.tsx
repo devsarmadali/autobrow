@@ -1,6 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { UserScript } from '../../../types/script';
-import { ScheduleEngine, ScriptSchedule } from '../../../utils/automation-modules/scheduler';
+import {
+  ScheduleEngine,
+  ScheduleType,
+  ScriptSchedule,
+  computeNextRunTimestamp,
+  deriveCandidateUrlsFromScript,
+  deriveTargetUrlFromScript,
+  formatScheduleCadence,
+} from '../../../utils/automation-modules/scheduler';
 import {
   Clock,
   Play,
@@ -10,38 +18,88 @@ import {
   CheckCircle2,
   XCircle,
   RefreshCw,
-  AlertCircle,
-  Calendar,
+  Edit3,
   X,
-  Layers,
-  ArrowRight,
+  Calendar,
 } from 'lucide-react';
 
 interface TaskSchedulerProps {
   scripts: UserScript[];
 }
 
+const DAY_BUTTONS: Array<{ id: number; label: string }> = [
+  { id: 0, label: 'Sun' },
+  { id: 1, label: 'Mon' },
+  { id: 2, label: 'Tue' },
+  { id: 3, label: 'Wed' },
+  { id: 4, label: 'Thu' },
+  { id: 5, label: 'Fri' },
+  { id: 6, label: 'Sat' },
+];
+
+function toDatetimeLocalValue(ms: number): string {
+  const dt = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
 export function TaskScheduler({ scripts }: TaskSchedulerProps) {
   const [schedules, setSchedules] = useState<ScriptSchedule[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // New schedule form state
+  // Schedule form state
   const [formScriptId, setFormScriptId] = useState<string>(scripts[0]?.id || '');
-  const [formTargetUrl, setFormTargetUrl] = useState<string>('https://news.ycombinator.com');
+  const [formTargetUrl, setFormTargetUrl] = useState<string>('');
+  const [formScheduleType, setFormScheduleType] = useState<ScheduleType>('daily');
   const [formIntervalMinutes, setFormIntervalMinutes] = useState<number>(30);
+  const [formTimeOfDay, setFormTimeOfDay] = useState<string>('09:00');
+  const [formDaysOfWeek, setFormDaysOfWeek] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [formRunAtLocal, setFormRunAtLocal] = useState<string>(() =>
+    toDatetimeLocalValue(Date.now() + 60 * 60_000)
+  );
+  const [formReuseExistingTab, setFormReuseExistingTab] = useState<boolean>(true);
   const [formAutoClose, setFormAutoClose] = useState<boolean>(true);
 
   useEffect(() => {
     loadSchedules();
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
+      const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+        if (area === 'local' && changes.autobrow_schedules) {
+          loadSchedules();
+        }
+      };
+      chrome.storage.onChanged.addListener(onChange);
+      return () => chrome.storage.onChanged.removeListener(onChange);
+    }
   }, []);
 
-  useEffect(() => {
-    if (scripts.length > 0 && !formScriptId) {
-      setFormScriptId(scripts[0].id);
-    }
-  }, [scripts]);
+  const selectedScript = useMemo(
+    () => scripts.find((s) => s.id === formScriptId) || null,
+    [scripts, formScriptId]
+  );
+
+  const candidateUrls = useMemo(
+    () => deriveCandidateUrlsFromScript(selectedScript),
+    [selectedScript]
+  );
+
+  const previewNextRun = useMemo(() => {
+    const runAtMs = formRunAtLocal ? Date.parse(formRunAtLocal) : undefined;
+    return computeNextRunTimestamp(
+      {
+        scheduleType: formScheduleType,
+        intervalMinutes: formIntervalMinutes,
+        timeOfDay: formTimeOfDay,
+        daysOfWeek: formDaysOfWeek,
+        runAtTimestamp: Number.isFinite(runAtMs) ? runAtMs : undefined,
+        enabled: true,
+      },
+      Date.now()
+    );
+  }, [formScheduleType, formIntervalMinutes, formTimeOfDay, formDaysOfWeek, formRunAtLocal]);
 
   async function loadSchedules() {
     const list = await ScheduleEngine.getSchedules();
@@ -51,6 +109,62 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
   function showToast(msg: string) {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3000);
+  }
+
+  function openCreateModal() {
+    const firstScript = scripts[0];
+    setEditingId(null);
+    setFormScriptId(firstScript?.id || '');
+    setFormTargetUrl(deriveTargetUrlFromScript(firstScript));
+    setFormScheduleType('daily');
+    setFormIntervalMinutes(30);
+    setFormTimeOfDay('09:00');
+    setFormDaysOfWeek([1, 2, 3, 4, 5]);
+    setFormRunAtLocal(toDatetimeLocalValue(Date.now() + 60 * 60_000));
+    setFormReuseExistingTab(true);
+    setFormAutoClose(true);
+    setIsModalOpen(true);
+  }
+
+  function openEditModal(schedule: ScriptSchedule) {
+    const matchedScript = scripts.find((s) => s.id === schedule.scriptId);
+    setEditingId(schedule.id);
+    setFormScriptId(schedule.scriptId);
+    setFormTargetUrl(schedule.targetUrl || deriveTargetUrlFromScript(matchedScript));
+    setFormScheduleType(schedule.scheduleType || 'interval');
+    setFormIntervalMinutes(schedule.intervalMinutes || 30);
+    setFormTimeOfDay(schedule.timeOfDay || '09:00');
+    setFormDaysOfWeek(
+      Array.isArray(schedule.daysOfWeek) && schedule.daysOfWeek.length > 0
+        ? schedule.daysOfWeek
+        : [1, 2, 3, 4, 5]
+    );
+    setFormRunAtLocal(
+      toDatetimeLocalValue(
+        schedule.runAtTimestamp && schedule.runAtTimestamp > Date.now()
+          ? schedule.runAtTimestamp
+          : Date.now() + 60 * 60_000
+      )
+    );
+    setFormReuseExistingTab(Boolean(schedule.reuseExistingTab));
+    setFormAutoClose(schedule.autoClose);
+    setIsModalOpen(true);
+  }
+
+  function handleScriptSelectionChange(nextScriptId: string) {
+    setFormScriptId(nextScriptId);
+    const nextScript = scripts.find((s) => s.id === nextScriptId);
+    setFormTargetUrl(deriveTargetUrlFromScript(nextScript));
+  }
+
+  function toggleDayOfWeek(dayId: number) {
+    setFormDaysOfWeek((prev) => {
+      if (prev.includes(dayId)) {
+        if (prev.length === 1) return prev; // Keep at least 1 day selected
+        return prev.filter((d) => d !== dayId);
+      }
+      return [...prev, dayId].sort((a, b) => a - b);
+    });
   }
 
   async function handleToggleSchedule(schedule: ScriptSchedule) {
@@ -74,7 +188,7 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
       const res = await ScheduleEngine.executeScheduledTask(schedule.id);
       await loadSchedules();
       if (res.success) {
-        showToast(`Task finished in ${(res.durationMs / 1000).toFixed(1)}s ✨`);
+        showToast(`Task finished in ${(res.durationMs / 1000).toFixed(1)}s`);
       } else {
         showToast(`Task error: ${res.error || 'Failed'}`);
       }
@@ -85,7 +199,7 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
     }
   }
 
-  async function handleCreateSchedule(e: React.FormEvent) {
+  async function handleSubmitSchedule(e: React.FormEvent) {
     e.preventDefault();
     const script = scripts.find((s) => s.id === formScriptId);
     if (!script) {
@@ -93,22 +207,51 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
       return;
     }
 
-    const newSchedule: ScriptSchedule = {
-      id: `sched_${Math.random().toString(36).slice(2, 10)}`,
+    const trimmedUrl = formTargetUrl.trim();
+    if (!trimmedUrl) {
+      alert('Please enter a target website URL to run this script on.');
+      return;
+    }
+
+    let runAtTimestamp: number | undefined;
+    if (formScheduleType === 'once') {
+      const parsedMs = Date.parse(formRunAtLocal);
+      if (!Number.isFinite(parsedMs) || parsedMs <= Date.now()) {
+        alert('Please choose a future date and time for a one-time schedule.');
+        return;
+      }
+      runAtTimestamp = parsedMs;
+    }
+
+    const existing = editingId ? schedules.find((s) => s.id === editingId) : undefined;
+    const saved = await ScheduleEngine.saveSchedule({
+      id: existing?.id || `sched_${Math.random().toString(36).slice(2, 10)}`,
       scriptId: script.id,
       scriptName: script.name,
-      targetUrl: formTargetUrl.trim(),
+      targetUrl: trimmedUrl,
+      scheduleType: formScheduleType,
       intervalMinutes: Math.max(1, formIntervalMinutes),
+      timeOfDay:
+        formScheduleType === 'daily' || formScheduleType === 'weekly'
+          ? formTimeOfDay
+          : existing?.timeOfDay,
+      daysOfWeek: formScheduleType === 'weekly' ? [...formDaysOfWeek] : existing?.daysOfWeek,
+      runAtTimestamp: formScheduleType === 'once' ? runAtTimestamp : undefined,
+      reuseExistingTab: formReuseExistingTab,
       autoClose: formAutoClose,
-      enabled: true,
-      createdAt: Date.now(),
-      executionCount: 0,
-    };
+      enabled: existing ? existing.enabled : true,
+      executionCount: existing?.executionCount || 0,
+      createdAt: existing?.createdAt || Date.now(),
+      lastRun: existing?.lastRun,
+      lastStatus: existing?.lastStatus,
+      lastError: existing?.lastError,
+      lastDurationMs: existing?.lastDurationMs,
+    });
 
-    await ScheduleEngine.saveSchedule(newSchedule);
     await loadSchedules();
     setIsModalOpen(false);
-    showToast(`Scheduled "${script.name}" every ${formIntervalMinutes} min! ⏰`);
+    setEditingId(null);
+    showToast(`${editingId ? 'Updated' : 'Scheduled'} "${script.name}" (${formatScheduleCadence(saved)})`);
   }
 
   return (
@@ -121,14 +264,14 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
             <span>Scheduled Automations</span>
           </h1>
           <p className="ui-view-subtitle">
-            Run scripts periodically in background tabs with automated page loading and tab cleanup.
+            Run scripts at an exact time of day, weekly schedule, one-time date, or recurring interval — synced across PCs.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-shrink-0">
           <button
             type="button"
-            onClick={() => setIsModalOpen(true)}
+            onClick={openCreateModal}
             className="ui-btn-primary"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -153,12 +296,12 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">No Scheduled Tasks Yet</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1">
-                Configure background schedules to monitor website changes, scrape data hourly, or run automated checks hands-free.
+                Pick any userscript and Autobrow automatically pulls its target URL from <code className="font-mono">@match</code> so you can schedule exact times hands-free.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setIsModalOpen(true)}
+              onClick={openCreateModal}
               className="ui-btn-primary"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -181,9 +324,12 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
                         {schedule.scriptName}
                       </span>
                       <span className="ui-badge-indigo font-mono tabular-nums">
-                        Every {schedule.intervalMinutes}m
+                        {formatScheduleCadence(schedule)}
                       </span>
-                      {schedule.autoClose && (
+                      {schedule.reuseExistingTab && (
+                        <span className="ui-badge-neutral">Reuse tab</span>
+                      )}
+                      {schedule.autoClose && !schedule.reuseExistingTab && (
                         <span className="ui-badge-neutral">Auto-close tab</span>
                       )}
                     </div>
@@ -201,12 +347,28 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
                     )}
 
                     <div className="flex flex-wrap items-center gap-4 mt-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {schedule.enabled && schedule.nextRun && (
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3 h-3 text-indigo-500" />
+                          <span>
+                            Next:{' '}
+                            <strong className="text-slate-800 dark:text-slate-200 font-medium">
+                              {new Date(schedule.nextRun).toLocaleString([], {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </strong>
+                          </span>
+                        </span>
+                      )}
                       <span>
                         Runs: <strong className="text-slate-800 dark:text-slate-200 font-medium">{schedule.executionCount || 0}</strong>
                       </span>
                       {schedule.lastRun && (
                         <span>
-                          Last run:{' '}
+                          Last:{' '}
                           <span className="text-slate-800 dark:text-slate-200 font-medium">
                             {new Date(schedule.lastRun).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
@@ -214,11 +376,10 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
                       )}
                       {schedule.lastStatus && (
                         <span className="flex items-center gap-1">
-                          Status:{' '}
                           {schedule.lastStatus === 'success' ? (
                             <span className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
                               <CheckCircle2 className="w-3 h-3" />
-                              Success {schedule.lastDurationMs ? `(${(schedule.lastDurationMs / 1000).toFixed(1)}s)` : ''}
+                              OK {schedule.lastDurationMs ? `(${(schedule.lastDurationMs / 1000).toFixed(1)}s)` : ''}
                             </span>
                           ) : (
                             <span className="text-rose-600 dark:text-rose-400 font-medium flex items-center gap-1" title={schedule.lastError}>
@@ -255,6 +416,15 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
 
                     <button
                       type="button"
+                      onClick={() => openEditModal(schedule)}
+                      className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 rounded-md transition-colors cursor-pointer"
+                      title="Edit schedule"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => handleToggleSchedule(schedule)}
                       className={schedule.enabled ? 'ui-badge-emerald py-1.5 px-3 cursor-pointer' : 'ui-badge-neutral py-1.5 px-3 cursor-pointer'}
                     >
@@ -277,14 +447,14 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
         )}
       </div>
 
-      {/* Create Schedule Modal */}
+      {/* Create / Edit Schedule Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950">
               <span className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                 <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                <span>Create Automated Schedule</span>
+                <span>{editingId ? 'Edit Automated Schedule' : 'Create Automated Schedule'}</span>
               </span>
               <button
                 type="button"
@@ -295,12 +465,12 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
               </button>
             </div>
 
-            <form onSubmit={handleCreateSchedule} className="p-5 space-y-4">
+            <form onSubmit={handleSubmitSchedule} className="p-5 space-y-4">
               <div>
                 <label className="ui-label">Userscript to Execute</label>
                 <select
                   value={formScriptId}
-                  onChange={(e) => setFormScriptId(e.target.value)}
+                  onChange={(e) => handleScriptSelectionChange(e.target.value)}
                   className="ui-select w-full"
                 >
                   {scripts.map((s) => (
@@ -316,55 +486,183 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
                 <input
                   type="url"
                   required
-                  placeholder="https://example.com/feed"
+                  placeholder={candidateUrls[0] || 'https://example.com/target-page'}
                   value={formTargetUrl}
                   onChange={(e) => setFormTargetUrl(e.target.value)}
                   className="ui-input"
                 />
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                  Autobrow opens this URL in a background tab to execute your script.
-                </span>
+                {candidateUrls.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {candidateUrls.slice(0, 4).map((url) => (
+                      <button
+                        key={url}
+                        type="button"
+                        onClick={() => setFormTargetUrl(url)}
+                        className={`text-[11px] font-mono px-2 py-0.5 rounded-md border transition-colors cursor-pointer truncate max-w-full ${
+                          formTargetUrl === url
+                            ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-500/20 dark:border-indigo-500/40 dark:text-indigo-200'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300 dark:bg-slate-950 dark:border-slate-700 dark:text-slate-300'
+                        }`}
+                        title={url}
+                      >
+                        {url}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 block">
+                    This script has no specific <code className="font-mono">@match</code> URL — enter the exact URL to open.
+                  </span>
+                )}
               </div>
 
+              {/* Schedule Type Selector */}
               <div>
-                <label className="ui-label">Recurring Interval (Minutes)</label>
-                <div className="flex gap-1.5 mb-2">
-                  {[15, 30, 60, 360, 1440].map((mins) => (
+                <label className="ui-label">Schedule Mode</label>
+                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  {(
+                    [
+                      { id: 'daily', label: 'Daily' },
+                      { id: 'weekly', label: 'Weekly' },
+                      { id: 'interval', label: 'Interval' },
+                      { id: 'once', label: 'One-Time' },
+                    ] as const
+                  ).map((mode) => (
                     <button
-                      key={mins}
+                      key={mode.id}
                       type="button"
-                      onClick={() => setFormIntervalMinutes(mins)}
-                      className={`flex-1 py-1 px-2 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
-                        formIntervalMinutes === mins
-                          ? 'bg-indigo-600 text-white border-indigo-600 font-medium'
-                          : 'bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:text-slate-900 dark:hover:text-white'
+                      onClick={() => setFormScheduleType(mode.id)}
+                      className={`py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        formScheduleType === mode.id
+                          ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      {mins < 60 ? `${mins}m` : mins === 60 ? '1h' : mins === 360 ? '6h' : '24h'}
+                      {mode.label}
                     </button>
                   ))}
                 </div>
-                <input
-                  type="number"
-                  min={1}
-                  max={10080}
-                  value={formIntervalMinutes}
-                  onChange={(e) => setFormIntervalMinutes(Number(e.target.value))}
-                  className="ui-input font-mono"
-                />
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                <div>
-                  <span className="text-xs font-medium text-slate-800 dark:text-slate-200 block">Auto-close Tab</span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Close background tab after script finishes</span>
+              {/* Mode-Specific Time Setter */}
+              {(formScheduleType === 'daily' || formScheduleType === 'weekly') && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="ui-label">Run Time (Local Time)</label>
+                    <input
+                      type="time"
+                      required
+                      value={formTimeOfDay}
+                      onChange={(e) => setFormTimeOfDay(e.target.value)}
+                      className="ui-input font-mono w-44"
+                    />
+                  </div>
+                  {formScheduleType === 'weekly' && (
+                    <div>
+                      <label className="ui-label">Days of Week</label>
+                      <div className="grid grid-cols-7 gap-1.5">
+                        {DAY_BUTTONS.map((day) => {
+                          const selected = formDaysOfWeek.includes(day.id);
+                          return (
+                            <button
+                              key={day.id}
+                              type="button"
+                              onClick={() => toggleDayOfWeek(day.id)}
+                              className={`py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-300'
+                              }`}
+                            >
+                              {day.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <input
-                  type="checkbox"
-                  checked={formAutoClose}
-                  onChange={(e) => setFormAutoClose(e.target.checked)}
-                  className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
-                />
+              )}
+
+              {formScheduleType === 'interval' && (
+                <div>
+                  <label className="ui-label">Recurring Interval (Minutes)</label>
+                  <div className="flex gap-1.5 mb-2">
+                    {[15, 30, 60, 360, 1440].map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => setFormIntervalMinutes(mins)}
+                        className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-mono border transition-colors cursor-pointer ${
+                          formIntervalMinutes === mins
+                            ? 'bg-indigo-600 text-white border-indigo-600 font-medium'
+                            : 'bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {mins < 60 ? `${mins}m` : mins === 60 ? '1h' : mins === 360 ? '6h' : '24h'}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10080}
+                    value={formIntervalMinutes}
+                    onChange={(e) => setFormIntervalMinutes(Number(e.target.value))}
+                    className="ui-input font-mono"
+                  />
+                </div>
+              )}
+
+              {formScheduleType === 'once' && (
+                <div>
+                  <label className="ui-label">Date &amp; Time to Run</label>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={formRunAtLocal}
+                    onChange={(e) => setFormRunAtLocal(e.target.value)}
+                    className="ui-input font-mono"
+                  />
+                </div>
+              )}
+
+              {previewNextRun && (
+                <div className="text-xs text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/20 rounded-lg px-3 py-2 flex items-center gap-2">
+                  <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span>
+                    Next scheduled run:{' '}
+                    <strong>{new Date(previewNextRun).toLocaleString()}</strong>
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-medium text-slate-800 dark:text-slate-200 block">Reuse Existing Tab</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Run inside an open matching tab (won&apos;t auto-close reused tabs)</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={formReuseExistingTab}
+                    onChange={(e) => setFormReuseExistingTab(e.target.checked)}
+                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-medium text-slate-800 dark:text-slate-200 block">Auto-close New Tab</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Close newly opened background tab after script finishes</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={formAutoClose}
+                    onChange={(e) => setFormAutoClose(e.target.checked)}
+                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                  />
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
@@ -376,7 +674,7 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
                   Cancel
                 </button>
                 <button type="submit" className="ui-btn-primary">
-                  Save Schedule
+                  {editingId ? 'Save Changes' : 'Save Schedule'}
                 </button>
               </div>
             </form>

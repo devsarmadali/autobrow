@@ -238,6 +238,31 @@ export function isHiptPropertySearchUrl(url: string): boolean {
 }
 
 /**
+ * Returns true if any @match or @include pattern broadly targets all websites
+ * (e.g. `<all_urls>`, all-host http/https wildcards, or `*`).
+ */
+export function hasAllUrlsPattern(
+  patterns: { matches?: string[]; includes?: string[] }
+): boolean {
+  const all = [...(patterns.matches || []), ...(patterns.includes || [])];
+  for (const raw of all) {
+    if (!raw || typeof raw !== 'string') continue;
+    const p = raw.trim().toLowerCase();
+    if (
+      p === '<all_urls>' ||
+      p === '*' ||
+      p === '*://*/*' ||
+      p === 'http://*/*' ||
+      p === 'https://*/*' ||
+      p === '*://*:*/*'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Determines if a given script's match, include, and exclude patterns match a target URL.
  */
 export function doesScriptMatchUrl(

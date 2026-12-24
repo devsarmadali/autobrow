@@ -41,13 +41,34 @@ import {
 
 let activeRecordingCached: boolean | null = null;
 
+const AUTO_SYNC_PROCESSING_KEYS = new Set<string>([
+  'autobrow_hipt_bulk_state_v1',
+  'autobrow_hipt_completed_ledger_v1',
+  'autobrow_hipt_arrear_ledger_v1',
+  'autobrow_hipt_config_v1',
+  'autobrow_hipt_mode_v1',
+  'autobrow_hipt_bulk_workflow_v1',
+  'autobrow_excel_tasks_v1',
+  'autobrow_excel_active_task_v1',
+  'autobrow_zoom_profiles_v1',
+  'autobrow_schedules',
+  'autobrow_logs',
+]);
+
 export default defineBackground(() => {
   console.log('[Autobrow] Background Service Worker initialized.');
 
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName === 'local' && changes.autobrow_active_recording_session) {
+      if (areaName !== 'local') return;
+      if (changes.autobrow_active_recording_session) {
         activeRecordingCached = !!changes.autobrow_active_recording_session.newValue?.isRecording;
+      }
+      if (
+        !GoogleDriveSyncEngine.isApplyingRemotePayload() &&
+        Object.keys(changes).some((k) => AUTO_SYNC_PROCESSING_KEYS.has(k))
+      ) {
+        GoogleDriveSyncEngine.triggerDebouncedAutoSync();
       }
     });
   }
@@ -61,6 +82,7 @@ export default defineBackground(() => {
   if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
     chrome.runtime.onInstalled.addListener(() => {
       syncUserScriptsWithChrome();
+      ScheduleEngine.reconcileAlarms().catch(() => {});
       if (chrome.alarms?.create) {
         chrome.alarms.create(GoogleDriveSyncEngine.ALARM_NAME, { periodInMinutes: 15 });
       }
@@ -71,6 +93,7 @@ export default defineBackground(() => {
   if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
     chrome.runtime.onStartup.addListener(() => {
       syncUserScriptsWithChrome();
+      ScheduleEngine.reconcileAlarms().catch(() => {});
       if (chrome.alarms?.create) {
         chrome.alarms.create(GoogleDriveSyncEngine.ALARM_NAME, { periodInMinutes: 15 });
       }
@@ -431,6 +454,7 @@ async function handleMessage(
       const res = await GoogleDriveSyncEngine.pullFromDrive({ mergeMode: 'smart_merge' });
       if (res.success) {
         await syncUserScriptsWithChrome();
+        await ScheduleEngine.reconcileAlarms().catch(() => {});
       }
       return res;
     }
