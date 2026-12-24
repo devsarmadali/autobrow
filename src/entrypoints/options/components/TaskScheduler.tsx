@@ -447,40 +447,71 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
         )}
       </div>
 
-      {/* Create / Edit Schedule Modal */}
+      {/* Compact, Responsive Create / Edit Schedule Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-xl max-h-[86vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700/80 flex items-center justify-between bg-slate-50 dark:bg-slate-950 flex-shrink-0">
               <span className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                <span>{editingId ? 'Edit Automated Schedule' : 'Create Automated Schedule'}</span>
+                <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-300" />
+                <span>{editingId ? 'Edit Schedule' : 'New Schedule'}</span>
               </span>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                className="text-slate-500 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white p-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitSchedule} className="p-5 space-y-4">
-              <div>
-                <label className="ui-label">Userscript to Execute</label>
-                <select
-                  value={formScriptId}
-                  onChange={(e) => handleScriptSelectionChange(e.target.value)}
-                  className="ui-select w-full"
-                >
-                  {scripts.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} (v{s.version || '1.0'})
-                    </option>
-                  ))}
-                </select>
+            <form onSubmit={handleSubmitSchedule} className="p-4 space-y-3 overflow-y-auto">
+              {/* Row 1: Userscript + Schedule Mode side-by-side */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="min-w-0">
+                  <label className="ui-label">Userscript</label>
+                  <select
+                    value={formScriptId}
+                    onChange={(e) => handleScriptSelectionChange(e.target.value)}
+                    className="ui-select w-full"
+                  >
+                    {scripts.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} (v{s.version || '1.0'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="ui-label">Schedule Mode</label>
+                  <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-700">
+                    {(
+                      [
+                        { id: 'daily', label: 'Daily' },
+                        { id: 'weekly', label: 'Weekly' },
+                        { id: 'interval', label: 'Every' },
+                        { id: 'once', label: 'Once' },
+                      ] as const
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setFormScheduleType(mode.id)}
+                        className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                          formScheduleType === mode.id
+                            ? 'bg-white dark:bg-indigo-600 text-indigo-700 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
+              {/* Row 2: Target URL + compact quick-pick chips */}
               <div>
                 <label className="ui-label">Target Website URL</label>
                 <input
@@ -493,15 +524,15 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
                 />
                 {candidateUrls.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5 mt-1.5">
-                    {candidateUrls.slice(0, 4).map((url) => (
+                    {candidateUrls.slice(0, 3).map((url) => (
                       <button
                         key={url}
                         type="button"
                         onClick={() => setFormTargetUrl(url)}
                         className={`text-[11px] font-mono px-2 py-0.5 rounded-md border transition-colors cursor-pointer truncate max-w-full ${
                           formTargetUrl === url
-                            ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-500/20 dark:border-indigo-500/40 dark:text-indigo-200'
-                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300 dark:bg-slate-950 dark:border-slate-700 dark:text-slate-300'
+                            ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-500/25 dark:border-indigo-400/50 dark:text-indigo-100'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300 dark:bg-slate-950 dark:border-slate-700 dark:text-slate-200'
                         }`}
                         title={url}
                       >
@@ -510,162 +541,151 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
                     ))}
                   </div>
                 ) : (
-                  <span className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 block">
-                    This script has no specific <code className="font-mono">@match</code> URL — enter the exact URL to open.
+                  <span className="text-[11px] text-amber-700 dark:text-amber-300 mt-1 block">
+                    No specific <code className="font-mono">@match</code> URL found — enter the exact URL to open.
                   </span>
                 )}
               </div>
 
-              {/* Schedule Type Selector */}
-              <div>
-                <label className="ui-label">Schedule Mode</label>
-                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  {(
-                    [
-                      { id: 'daily', label: 'Daily' },
-                      { id: 'weekly', label: 'Weekly' },
-                      { id: 'interval', label: 'Interval' },
-                      { id: 'once', label: 'One-Time' },
-                    ] as const
-                  ).map((mode) => (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() => setFormScheduleType(mode.id)}
-                      className={`py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                        formScheduleType === mode.id
-                          ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {mode.label}
-                    </button>
-                  ))}
-                </div>
+              {/* Row 3: Compact Mode-Specific Controls */}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                {formScheduleType === 'daily' && (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-200">Run at</label>
+                      <input
+                        type="time"
+                        required
+                        value={formTimeOfDay}
+                        onChange={(e) => setFormTimeOfDay(e.target.value)}
+                        className="ui-input font-mono !w-32"
+                      />
+                    </div>
+                    {previewNextRun && (
+                      <span className="text-xs text-indigo-700 dark:text-indigo-200 font-medium inline-flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>Next: {new Date(previewNextRun).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {formScheduleType === 'weekly' && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-200">Time</label>
+                      <input
+                        type="time"
+                        required
+                        value={formTimeOfDay}
+                        onChange={(e) => setFormTimeOfDay(e.target.value)}
+                        className="ui-input font-mono !w-28"
+                      />
+                    </div>
+                    <div className="grid grid-cols-7 gap-1 flex-1">
+                      {DAY_BUTTONS.map((day) => {
+                        const selected = formDaysOfWeek.includes(day.id);
+                        return (
+                          <button
+                            key={day.id}
+                            type="button"
+                            onClick={() => toggleDayOfWeek(day.id)}
+                            title={day.label}
+                            className={`py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                            }`}
+                          >
+                            {day.label.slice(0, 2)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {formScheduleType === 'interval' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 flex-1 min-w-[210px]">
+                      {[15, 30, 60, 360, 1440].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => setFormIntervalMinutes(mins)}
+                          className={`flex-1 py-1.5 px-1.5 rounded-lg text-xs font-mono border transition-colors cursor-pointer ${
+                            formIntervalMinutes === mins
+                              ? 'bg-indigo-600 text-white border-indigo-600 font-semibold'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          {mins < 60 ? `${mins}m` : mins === 60 ? '1h' : mins === 360 ? '6h' : '24h'}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <input
+                        type="number"
+                        min={1}
+                        max={10080}
+                        value={formIntervalMinutes}
+                        onChange={(e) => setFormIntervalMinutes(Number(e.target.value))}
+                        className="ui-input font-mono !w-20"
+                      />
+                      <span className="text-xs text-slate-600 dark:text-slate-300">min</span>
+                    </div>
+                  </div>
+                )}
+
+                {formScheduleType === 'once' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <input
+                      type="datetime-local"
+                      required
+                      value={formRunAtLocal}
+                      onChange={(e) => setFormRunAtLocal(e.target.value)}
+                      className="ui-input font-mono flex-1 min-w-[200px]"
+                    />
+                    {previewNextRun && (
+                      <span className="text-xs text-indigo-700 dark:text-indigo-200 font-medium inline-flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>{new Date(previewNextRun).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {/* Mode-Specific Time Setter */}
-              {(formScheduleType === 'daily' || formScheduleType === 'weekly') && (
-                <div className="space-y-3">
-                  <div>
-                    <label className="ui-label">Run Time (Local Time)</label>
-                    <input
-                      type="time"
-                      required
-                      value={formTimeOfDay}
-                      onChange={(e) => setFormTimeOfDay(e.target.value)}
-                      className="ui-input font-mono w-44"
-                    />
-                  </div>
-                  {formScheduleType === 'weekly' && (
-                    <div>
-                      <label className="ui-label">Days of Week</label>
-                      <div className="grid grid-cols-7 gap-1.5">
-                        {DAY_BUTTONS.map((day) => {
-                          const selected = formDaysOfWeek.includes(day.id);
-                          return (
-                            <button
-                              key={day.id}
-                              type="button"
-                              onClick={() => toggleDayOfWeek(day.id)}
-                              className={`py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                                selected
-                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                  : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-300'
-                              }`}
-                            >
-                              {day.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {formScheduleType === 'interval' && (
-                <div>
-                  <label className="ui-label">Recurring Interval (Minutes)</label>
-                  <div className="flex gap-1.5 mb-2">
-                    {[15, 30, 60, 360, 1440].map((mins) => (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => setFormIntervalMinutes(mins)}
-                        className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-mono border transition-colors cursor-pointer ${
-                          formIntervalMinutes === mins
-                            ? 'bg-indigo-600 text-white border-indigo-600 font-medium'
-                            : 'bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {mins < 60 ? `${mins}m` : mins === 60 ? '1h' : mins === 360 ? '6h' : '24h'}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10080}
-                    value={formIntervalMinutes}
-                    onChange={(e) => setFormIntervalMinutes(Number(e.target.value))}
-                    className="ui-input font-mono"
-                  />
-                </div>
-              )}
-
-              {formScheduleType === 'once' && (
-                <div>
-                  <label className="ui-label">Date &amp; Time to Run</label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={formRunAtLocal}
-                    onChange={(e) => setFormRunAtLocal(e.target.value)}
-                    className="ui-input font-mono"
-                  />
-                </div>
-              )}
-
-              {previewNextRun && (
-                <div className="text-xs text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/20 rounded-lg px-3 py-2 flex items-center gap-2">
-                  <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>
-                    Next scheduled run:{' '}
-                    <strong>{new Date(previewNextRun).toLocaleString()}</strong>
-                  </span>
-                </div>
-              )}
-
-              <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-medium text-slate-800 dark:text-slate-200 block">Reuse Existing Tab</span>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Run inside an open matching tab (won&apos;t auto-close reused tabs)</span>
+              {/* Row 4: Compact side-by-side Tab Option Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-950/60 cursor-pointer">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white block">Reuse open tab</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300 block truncate">Keep user tab open</span>
                   </div>
                   <input
                     type="checkbox"
                     checked={formReuseExistingTab}
                     onChange={(e) => setFormReuseExistingTab(e.target.checked)}
-                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer flex-shrink-0"
                   />
-                </div>
+                </label>
 
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-medium text-slate-800 dark:text-slate-200 block">Auto-close New Tab</span>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Close newly opened background tab after script finishes</span>
+                <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-950/60 cursor-pointer">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white block">Auto-close new tab</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300 block truncate">Clean up after run</span>
                   </div>
                   <input
                     type="checkbox"
                     checked={formAutoClose}
                     onChange={(e) => setFormAutoClose(e.target.checked)}
-                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer flex-shrink-0"
                   />
-                </div>
+                </label>
               </div>
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700/80 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}

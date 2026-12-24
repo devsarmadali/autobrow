@@ -380,9 +380,23 @@ export class GoogleDriveSyncEngine {
   }
 
   /**
-   * Ensures a valid, non-expired Google OAuth access token (refreshing silently if needed)
+   * Detects OAuth errors requiring interactive user re-authentication or consent
    */
-  public static async getValidAccessToken(forceRefresh = false): Promise<string> {
+  public static isInteractionRequiredError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    return /interaction_required|login_required|consent_required|user interaction|account_selection_required|requires user interaction/i.test(
+      msg
+    );
+  }
+
+  /**
+   * Ensures a valid, non-expired Google OAuth access token (refreshing silently first,
+   * and seamlessly falling back to interactive re-auth when allowInteractive is true)
+   */
+  public static async getValidAccessToken(
+    forceRefresh = false,
+    allowInteractive = false
+  ): Promise<string> {
     const config = await this.getConfig();
     if (!config.signedIn) {
       throw new Error('Not signed in to a Google Account.');
@@ -398,34 +412,56 @@ export class GoogleDriveSyncEngine {
       return config.accessToken;
     }
 
-    // Silent background token refresh (no popup!)
-    const refreshed = await this.requestOAuthToken({
-      clientId: config.clientId,
-      interactive: false,
-      loginHint: config.user?.email,
-    });
-    await this.saveConfig({
-      accessToken: refreshed.accessToken,
-      tokenExpiresAt: refreshed.expiresAt,
-    });
-    return refreshed.accessToken;
+    try {
+      // Silent background token refresh (no popup!)
+      const refreshed = await this.requestOAuthToken({
+        clientId: config.clientId,
+        interactive: false,
+        loginHint: config.user?.email,
+      });
+      await this.saveConfig({
+        accessToken: refreshed.accessToken,
+        tokenExpiresAt: refreshed.expiresAt,
+      });
+      return refreshed.accessToken;
+    } catch (silentErr) {
+      if (this.isInteractionRequiredError(silentErr)) {
+        if (allowInteractive) {
+          const refreshed = await this.requestOAuthToken({
+            clientId: config.clientId,
+            interactive: true,
+            loginHint: config.user?.email,
+          });
+          await this.saveConfig({
+            accessToken: refreshed.accessToken,
+            tokenExpiresAt: refreshed.expiresAt,
+          });
+          return refreshed.accessToken;
+        }
+        throw new Error(
+          'Google session expired (interaction_required). Click Sync Now or Reconnect Google to refresh.'
+        );
+      }
+      throw silentErr;
+    }
   }
 
   /**
-   * Executes an authenticated Google API fetch with automatic 1x silent token refresh on HTTP 401
+   * Executes an authenticated Google API fetch with automatic 1x token refresh on HTTP 401
    */
   private static async googleFetch(
     url: string,
     init: RequestInit = {},
-    allowRetry = true
+    allowRetry = true,
+    allowInteractive = false
   ): Promise<Response> {
-    const token = await this.getValidAccessToken(false);
+    const token = await this.getValidAccessToken(false, allowInteractive);
     const headers = new Headers(init.headers || {});
     headers.set('Authorization', `Bearer ${token}`);
 
     const res = await fetch(url, { ...init, headers });
     if (res.status === 401 && allowRetry) {
-      const freshToken = await this.getValidAccessToken(true);
+      const freshToken = await this.getValidAccessToken(true, allowInteractive);
       const retryHeaders = new Headers(init.headers || {});
       retryHeaders.set('Authorization', `Bearer ${freshToken}`);
       return fetch(url, { ...init, headers: retryHeaders });
@@ -562,7 +598,10 @@ export class GoogleDriveSyncEngine {
   /**
    * Queries Google Drive `appDataFolder` for a named Autobrow JSON file
    */
-  public static async findAppDataFileByName(fileName: string): Promise<{
+  public static async findAppDataFileByName(
+    fileName: string,
+    allowInteractive = false
+  ): Promise<{
     id: string;
     name: string;
     modifiedTime: string;
@@ -571,7 +610,7 @@ export class GoogleDriveSyncEngine {
     const query = encodeURIComponent(`name='${fileName}' and trashed=false`);
     const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&orderBy=modifiedTime desc&pageSize=1&fields=files(id,name,modifiedTime,size)`;
 
-    const res = await this.googleFetch(url);
+    const res = await this.googleFetch(url, {}, true, allowInteractive);
     if (!res.ok) {
       const errText = await res.text();
       throw new Error(`Google Drive query failed (${res.status}): ${errText.slice(0, 140)}`);
@@ -592,25 +631,25 @@ export class GoogleDriveSyncEngine {
   /**
    * Queries Google Drive `appDataFolder` for Autobrow's main sync file metadata
    */
-  public static async findAppDataFile(): Promise<{
+  public static async findAppDataFile(allowInteractive = false): Promise<{
     id: string;
     name: string;
     modifiedTime: string;
     size?: string;
   } | null> {
-    return this.findAppDataFileByName(this.DRIVE_FILE_NAME);
+    return this.findAppDataFileByName(this.DRIVE_FILE_NAME, allowInteractive);
   }
 
   /**
    * Queries Google Drive `appDataFolder` for Autobrow's processing-files sync file metadata
    */
-  public static async findProcessingAppDataFile(): Promise<{
+  public static async findProcessingAppDataFile(allowInteractive = false): Promise<{
     id: string;
     name: string;
     modifiedTime: string;
     size?: string;
   } | null> {
-    return this.findAppDataFileByName(this.PROCESSING_DRIVE_FILE_NAME);
+    return this.findAppDataFileByName(this.PROCESSING_DRIVE_FILE_NAME, allowInteractive);
   }
 
   /**
@@ -619,11 +658,12 @@ export class GoogleDriveSyncEngine {
   private static async uploadAppDataJsonFile(
     fileName: string,
     jsonBody: string,
-    existingFileId?: string
+    existingFileId?: string,
+    allowInteractive = false
   ): Promise<{ id: string; modifiedTime: string; size?: string }> {
     let fileId = existingFileId;
     if (!fileId) {
-      const existing = await this.findAppDataFileByName(fileName);
+      const existing = await this.findAppDataFileByName(fileName, allowInteractive);
       fileId = existing?.id;
     }
 
@@ -635,7 +675,9 @@ export class GoogleDriveSyncEngine {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json; charset=UTF-8' },
           body: jsonBody,
-        }
+        },
+        true,
+        allowInteractive
       );
 
       // Recreate cleanly if the remote file was deleted externally
@@ -667,7 +709,9 @@ export class GoogleDriveSyncEngine {
           method: 'POST',
           headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
           body: multipartBody,
-        }
+        },
+        true,
+        allowInteractive
       );
     }
 
@@ -842,12 +886,13 @@ export class GoogleDriveSyncEngine {
   /**
    * Uploads the current Autobrow snapshot to the signed-in user's Google Drive `appDataFolder`
    */
-  public static async pushToDrive(): Promise<{
+  public static async pushToDrive(options?: { interactive?: boolean }): Promise<{
     success: boolean;
     fileId?: string;
     modifiedTime?: string;
     error?: string;
   }> {
+    const allowInteractive = Boolean(options?.interactive);
     if (this.syncInFlight) {
       return { success: true };
     }
@@ -864,7 +909,8 @@ export class GoogleDriveSyncEngine {
       const fileMeta = await this.uploadAppDataJsonFile(
         this.DRIVE_FILE_NAME,
         jsonBody,
-        config.driveFileId
+        config.driveFileId,
+        allowInteractive
       );
 
       let processingMeta: { id: string; modifiedTime: string; size?: string } | null = null;
@@ -886,7 +932,8 @@ export class GoogleDriveSyncEngine {
         processingMeta = await this.uploadAppDataJsonFile(
           this.PROCESSING_DRIVE_FILE_NAME,
           procJson,
-          config.processingDriveFileId
+          config.processingDriveFileId,
+          allowInteractive
         );
         if (compacted) compactedNote = ', compacted';
       }
@@ -932,6 +979,7 @@ export class GoogleDriveSyncEngine {
    */
   public static async pullFromDrive(options?: {
     mergeMode?: 'smart_merge' | 'replace';
+    interactive?: boolean;
   }): Promise<{
     success: boolean;
     restored?: {
@@ -944,19 +992,23 @@ export class GoogleDriveSyncEngine {
     error?: string;
   }> {
     const mergeMode = options?.mergeMode || 'smart_merge';
+    const allowInteractive = Boolean(options?.interactive);
     try {
       const config = await this.getConfig();
       if (!config.signedIn) {
         return { success: false, error: 'Not signed in with Google' };
       }
 
-      const fileMeta = await this.findAppDataFile();
+      const fileMeta = await this.findAppDataFile(allowInteractive);
       if (!fileMeta) {
         return { success: false, error: 'No Autobrow cloud backup found in this Google Account yet.' };
       }
 
       const res = await this.googleFetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileMeta.id)}?alt=media`
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileMeta.id)}?alt=media`,
+        {},
+        true,
+        allowInteractive
       );
       if (!res.ok) {
         const errText = await res.text();
@@ -970,10 +1022,13 @@ export class GoogleDriveSyncEngine {
       let procCounts = { tasksCount: counts.tasksCount, hiptRecordsCount: 0, logsCount: 0 };
 
       if (config.syncProcessingFiles !== false) {
-        processingFileMeta = await this.findProcessingAppDataFile();
+        processingFileMeta = await this.findProcessingAppDataFile(allowInteractive);
         if (processingFileMeta) {
           const procRes = await this.googleFetch(
-            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(processingFileMeta.id)}?alt=media`
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(processingFileMeta.id)}?alt=media`,
+            {},
+            true,
+            allowInteractive
           );
           if (procRes.ok) {
             const remoteProc = (await procRes.json()) as Partial<AutobrowProcessingPayload>;

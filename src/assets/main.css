@@ -21,14 +21,14 @@
   }
 
   body {
-    @apply font-sans text-xs leading-5 bg-slate-50 text-slate-900 dark:bg-slate-925 dark:text-slate-100 antialiased;
+    @apply font-sans text-xs leading-5 bg-slate-50 text-slate-900 dark:bg-slate-925 dark:text-slate-50 antialiased;
   }
 
   /* Ensure native dropdown <option> items remain crisp & legible on Dark Mode in Windows/Linux browsers */
   html.dark option,
   html[data-theme="dark"] option {
     background-color: #0f172a;
-    color: #f1f5f9;
+    color: #f8fafc;
   }
 
   code,
@@ -49,39 +49,39 @@
    ========================================================================= */
 @layer components {
   .ui-view-header {
-    @apply flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800 flex-shrink-0;
+    @apply flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-700/80 flex-shrink-0;
   }
 
   .ui-view-title {
-    @apply text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2;
+    @apply text-base font-semibold tracking-tight text-slate-900 dark:text-white flex items-center gap-2;
   }
 
   .ui-view-subtitle {
-    @apply text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed;
+    @apply text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed;
   }
 
   .ui-section-label {
-    @apply text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400;
+    @apply text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-300;
   }
 
   .ui-card {
-    @apply bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs;
+    @apply bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-xl shadow-xs;
   }
 
   .ui-subcard {
-    @apply bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg;
+    @apply bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/80 rounded-lg;
   }
 
   .ui-label {
-    @apply block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1;
+    @apply block text-xs font-medium text-slate-700 dark:text-slate-200 mb-1;
   }
 
   .ui-input {
-    @apply w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition-colors disabled:opacity-50;
+    @apply w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition-colors disabled:opacity-50;
   }
 
   .ui-select {
-    @apply bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition-colors disabled:opacity-50;
+    @apply bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-50 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition-colors disabled:opacity-50;
   }
 
   .ui-btn-primary {
@@ -89,31 +89,31 @@
   }
 
   .ui-btn-secondary {
-    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-750 dark:text-slate-200 dark:border-slate-700 shadow-xs transition-colors disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-100 dark:border-slate-600/80 shadow-xs transition-colors disabled:opacity-50 cursor-pointer;
   }
 
   .ui-btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-200 dark:hover:text-white dark:hover:bg-slate-800 transition-colors disabled:opacity-50 cursor-pointer;
   }
 
   .ui-badge-indigo {
-    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30;
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-400/40;
   }
 
   .ui-badge-emerald {
-    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30;
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/40;
   }
 
   .ui-badge-amber {
-    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30;
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40;
   }
 
   .ui-badge-rose {
-    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30;
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40;
   }
 
   .ui-badge-neutral {
-    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700;
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600/80;
   }
 }
 

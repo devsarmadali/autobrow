@@ -2561,4 +2561,56 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
     expect((runner as any).arrearLedger['v-9-16']?.systemPin).toBe('PH-060230205010-16');
     expect((runner as any).arrearLedger['v-9-28']?.systemPin).toBe('PH-060230205010-28');
   }, 15000);
+
+  it('strictly errors on missing/unmatched Manual PIN without filling presets and clears PIN after successful fill', async () => {
+    const runner = new HiptPropertyRunner() as any;
+    vi.spyOn(runner, 'navigateToNewPropertyFromSearch').mockResolvedValue(undefined);
+    const fillStaticSpy = vi.spyOn(runner, 'fillStaticOnly').mockResolvedValue(undefined);
+    const fillBulkSpy = vi.spyOn(runner, 'fillBulkUnit').mockResolvedValue('filled');
+
+    runner.bulkState = {
+      fileName: 'ready.csv',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rawTable: [],
+      records: [
+        {
+          id: 'r_8_5',
+          unitKey: 'V-8-5',
+          rowNumbers: [2],
+          status: 'pending',
+          arrearStatus: 'pending',
+          unit: { propertyNo: '5', serialNo: '5', owners: [], occupiers: [] },
+        },
+      ],
+      activeIndex: 0,
+    };
+
+    // Unmatched PIN must error & stop without calling static or bulk fill
+    runner.config.singleManualPin = 'V-99-999';
+    const badRes = await runner.fillSingleByManualPin('V-99-999');
+    expect(badRes).toBe('error');
+    expect(fillStaticSpy).not.toHaveBeenCalled();
+    expect(fillBulkSpy).not.toHaveBeenCalled();
+
+    // Empty PIN passed directly to fillSingleByManualPin must also error (never fills presets)
+    const emptyPinRes = await runner.fillSingleByManualPin('');
+    expect(emptyPinRes).toBe('error');
+    expect(fillStaticSpy).not.toHaveBeenCalled();
+
+    // Matching PIN fills with blockAutoSave: true and clears singleManualPin afterward
+    runner.config.singleManualPin = 'v-8-5';
+    const okRes = await runner.fillSingleByManualPin('v-8-5');
+    expect(okRes).toBe('filled');
+    expect(fillBulkSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ unitKey: 'V-8-5' }),
+      undefined,
+      { forceAutoSave: false, blockAutoSave: true }
+    );
+    expect(runner.config.singleManualPin).toBe('');
+
+    // Empty PIN via startSingleFill() falls back to static defaults as requested
+    await runner.startSingleFill();
+    expect(fillStaticSpy).toHaveBeenCalledTimes(1);
+  });
 });

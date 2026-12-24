@@ -3728,13 +3728,15 @@ export class HiptPropertyRunner {
     const trimmed = String(rawPin || '').trim();
     const key = normalizeUnitKey(trimmed);
     if (!key) {
-      this.setStatus('Enter a Manual PIN (e.g. V-8-5) or leave blank for static defaults.', 'warn');
+      const msg = 'Enter a Manual PIN (e.g. V-8-5) to fill from the uploaded Excel/CSV sheet.';
+      this.setStatus(msg, 'error');
+      this.addLog(msg, 'error');
       return 'error';
     }
     if (this.bulkState.records.length === 0) {
-      const msg = 'Upload an Excel/CSV file first to fill by Manual PIN.';
-      this.setStatus(msg, 'warn');
-      this.addLog(msg, 'warn');
+      const msg = 'No Excel/CSV uploaded — upload a sheet first to fill by Manual PIN.';
+      this.setStatus(msg, 'error');
+      this.addLog(msg, 'error');
       return 'error';
     }
     const idx = this.bulkState.records.findIndex((r) => normalizeUnitKey(r.unitKey) === key);
@@ -3756,20 +3758,30 @@ export class HiptPropertyRunner {
     );
 
     const curUrl = typeof window !== 'undefined' ? window.location.href : '';
+    let finalRes: 'saved' | 'filled' | 'error' | 'stopped';
     if (isHiptPropertySearchUrl(curUrl)) {
       const id = this.beginRun();
       try {
         await this.navigateToNewPropertyFromSearch(id);
-        const res = await this.fillBulkUnit(rec, id, { forceAutoSave: false, blockAutoSave: true });
-        return res === 'saved' ? 'filled' : res;
+        finalRes = await this.fillBulkUnit(rec, id, { forceAutoSave: false, blockAutoSave: true });
       } catch (err: any) {
         this.handleRunError(id, err);
         return 'error';
       }
+    } else {
+      finalRes = await this.fillBulkUnit(rec, undefined, { forceAutoSave: false, blockAutoSave: true });
     }
 
-    const res = await this.fillBulkUnit(rec, undefined, { forceAutoSave: false, blockAutoSave: true });
-    return res === 'saved' ? 'filled' : res;
+    const mapped = finalRes === 'saved' ? 'filled' : finalRes;
+    if (mapped === 'filled') {
+      // Clear PIN input after successful fill so the next property starts clean
+      this.config.singleManualPin = '';
+      this.saveConfig();
+      this.syncInputsFromConfig();
+      this.renderMode();
+      this.addLog(`Cleared Manual PIN field after filling ${rec.unitKey}.`, 'info');
+    }
+    return mapped;
   }
 
   private async startSingleFill(): Promise<void> {

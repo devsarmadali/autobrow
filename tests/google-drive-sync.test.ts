@@ -550,4 +550,59 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     const logs = await storage.getLogs();
     expect(logs.map((l) => l.id)).toEqual(['remote_1', 'local_1']);
   });
+
+  it('recovers automatically from interaction_required on interactive push and reports actionable message when non-interactive', async () => {
+    await GoogleDriveSyncEngine.saveConfig({
+      signedIn: true,
+      clientId: 'client-123.apps.googleusercontent.com',
+      accessToken: 'expired_tok',
+      tokenExpiresAt: Date.now() - 10_000,
+      user: { sub: 'u9', email: 'user@example.com', name: 'Test User' },
+      driveFileId: 'drive_f1',
+      syncProcessingFiles: false,
+    });
+
+    const interactiveFlags: boolean[] = [];
+    (globalThis as any).chrome = {
+      runtime: { id: 'testextid123', sendMessage: vi.fn() },
+      identity: {
+        getRedirectURL: () => 'https://testextid123.chromiumapp.org/google',
+        launchWebAuthFlow: (
+          { url, interactive }: { url: string; interactive: boolean },
+          cb: (responseUrl?: string) => void
+        ) => {
+          interactiveFlags.push(interactive);
+          const state = new URL(url).searchParams.get('state');
+          if (!interactive) {
+            cb(`https://testextid123.chromiumapp.org/google#error=interaction_required&state=${state}`);
+            return;
+          }
+          cb(
+            `https://testextid123.chromiumapp.org/google#access_token=ya29.fresh_interactive&expires_in=3600&state=${state}`
+          );
+        },
+      },
+    };
+
+    // Non-interactive refresh fails with clear actionable message
+    await expect(GoogleDriveSyncEngine.getValidAccessToken(false, false)).rejects.toThrow(
+      /interaction_required.*Reconnect Google/i
+    );
+
+    // Interactive push seamlessly falls back to interactive OAuth and succeeds
+    globalThis.fetch = vi.fn(async (input: any, init?: RequestInit) => {
+      if (String(input).includes('/upload/drive/v3/files/drive_f1') && init?.method === 'PATCH') {
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer ya29.fresh_interactive');
+        return new Response(
+          JSON.stringify({ id: 'drive_f1', modifiedTime: '2026-12-24T17:00:00.000Z' }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as any;
+
+    const pushRes = await GoogleDriveSyncEngine.pushToDrive({ interactive: true });
+    expect(pushRes.success).toBe(true);
+    expect(interactiveFlags).toEqual([false, false, true]);
+  });
 });

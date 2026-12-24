@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.8.1';
+export const EXTENSION_VERSION = '1.8.2';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,22 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.8.2',
+    date: '2026-12-24',
+    title: 'Google Re-Auth Fix, High-Contrast Dark Mode, Stacked Popup, Compact Schedule Modal & PIN Reset',
+    tag: 'Latest',
+    highlights: [
+      'Fixed Google Sync "interaction_required" errors on manual Sync Now / Pull from Cloud by automatically falling back to interactive OAuth re-auth when the 1-hour access token expires, and added an inline Reconnect Google button.',
+      'Boosted dark-mode typography and border contrast across the dashboard and popup; moved extension version below Autobrow title, upgraded New Script to a prominent soft pill button, stacked Site Zoom + Blocker in one compact row with bold zoom %, added Schedules shortcut in header & More Tools, and auto-closed the popup when launching HUDs.',
+      'Redesigned the Create/Edit Schedule modal to be compact, low-height, and responsive with side-by-side layout.',
+      'HIPT Single mode now keeps blank PIN filling static defaults, rejects non-matching PINs with an error (never falling back to defaults), and automatically clears the Manual PIN field after a successful fill.',
+    ],
+  },
+  {
     version: '1.8.1',
     date: '2026-12-24',
     title: 'Drive Processing Sync, Sleek Popup Banner, <all_urls> Guard & Scheduler Overhaul',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added dedicated passive JSON sync (autobrow-processing-files-v1.json) in private Google Drive appDataFolder for Excel/CSV batch tasks, HIPT bulk state, completion & arrear ledgers, execution logs, datasets, and resume cursors with compaction & loop guards.',
       'Overhauled the Popup Banner for instant startup (removed heavy sync import), domain-scoped HUD rows (HIPT & Excel only appear on matching sites), 3-button quick actions (Record / Smart Fill / Hard Reload), single top New Script button, single header Settings entry, and larger readable typography & controls.',

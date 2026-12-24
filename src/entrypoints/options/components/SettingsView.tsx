@@ -444,7 +444,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
     setIsGooglePushing(true);
     setGoogleStatus(null);
     try {
-      const res = await GoogleDriveSyncEngine.pushToDrive();
+      const res = await GoogleDriveSyncEngine.pushToDrive({ interactive: true });
       const updatedCfg = await GoogleDriveSyncEngine.getConfig();
       setGoogleConfig(updatedCfg);
       if (res.success) {
@@ -466,7 +466,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
     setIsGooglePulling(true);
     setGoogleStatus(null);
     try {
-      const res = await GoogleDriveSyncEngine.pullFromDrive({ mergeMode: 'smart_merge' });
+      const res = await GoogleDriveSyncEngine.pullFromDrive({ mergeMode: 'smart_merge', interactive: true });
       const updatedCfg = await GoogleDriveSyncEngine.getConfig();
       const updatedSettings = await storage.getSettings();
       setGoogleConfig(updatedCfg);
@@ -1016,18 +1016,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
 
           {googleStatus && (
             <div
-              className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+              className={`p-3 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
                 googleStatus.type === 'success'
                   ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
                   : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'
               }`}
             >
-              {googleStatus.type === 'success' ? (
-                <Check className="w-4 h-4 flex-shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 flex-shrink-0" />
-              )}
-              <span>{googleStatus.message}</span>
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                {googleStatus.type === 'success' ? (
+                  <Check className="w-4 h-4 flex-shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                )}
+                <span>{googleStatus.message}</span>
+              </div>
+              {googleStatus.type === 'error' &&
+                /interaction_required|expired|login_required|consent_required|not signed in/i.test(
+                  googleStatus.message
+                ) && (
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={isGoogleSigningIn}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {isGoogleSigningIn ? 'Reconnecting…' : 'Reconnect Google'}
+                  </button>
+                )}
             </div>
           )}
         </div>
