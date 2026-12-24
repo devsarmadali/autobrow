@@ -17,6 +17,7 @@ import {
   formatStatusForSheet,
   HIPT_ARREAR_YEARS,
   HIPT_DROPDOWN_CATALOG,
+  isValidPortalSystemPin,
   normalizeArrearAmount,
   normalizeCnicDigits,
   normalizePositiveAreaValue,
@@ -2395,5 +2396,117 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
     expect(readyRec.arrearStatus).toBe('saved');
     expect(state.arrearSubmitClicks).toBe(1);
     expect(state.submitConfirmClicks).toBe(1);
+  }, 15000);
+
+  it('enforces strict separation between Manual PIN and System PIN and rejects missing/manual PINs without serialNo fallback', async () => {
+    expect(isValidPortalSystemPin('PH-060230205010-16', 'V-9-16')).toBe(true);
+    expect(isValidPortalSystemPin('', 'V-9-16')).toBe(false);
+    expect(isValidPortalSystemPin(undefined, 'V-9-16')).toBe(false);
+    expect(isValidPortalSystemPin('V-9-16', 'V-9-16')).toBe(false);
+    expect(isValidPortalSystemPin('V-10-5', 'V-9-16')).toBe(false);
+    expect(isValidPortalSystemPin('PH-060230205010-16', 'PH-060230205010-16')).toBe(false);
+
+    const { state } = setupMockPropertySearchDom();
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1200,
+      autoSaveArrears: true,
+      autoSubmitAfterArrear: true,
+    };
+
+    const missingPinRec = makeArrearRecord({ unitKey: 'V-9-16', systemPin: '', status: 'saved', arrearStatus: 'pending' });
+    const resMissing = await runner.processUnitArrearsAndSubmit(missingPinRec);
+    expect(resMissing).toBe('error');
+    expect(missingPinRec.arrearError).toMatch(/no valid HIPT System PIN mapped/i);
+    expect(state.arrearSubmitClicks).toBe(0);
+    expect(state.submitConfirmClicks).toBe(0);
+
+    const manualPinRec = makeArrearRecord({ unitKey: 'V-9-16', systemPin: 'V-9-16', status: 'saved', arrearStatus: 'pending' });
+    const resManual = await runner.processUnitArrearsAndSubmit(manualPinRec);
+    expect(resManual).toBe('error');
+    expect(manualPinRec.arrearError).toMatch(/no valid HIPT System PIN mapped/i);
+    expect(state.arrearSubmitClicks).toBe(0);
+  }, 15000);
+
+  it('refuses to add arrears when Property Search returns more than 1 row for a System PIN', async () => {
+    const { state } = setupMockPropertySearchDom({
+      rowsData: [
+        { pin: 'PH-060230205010-16', serialNo: '16' },
+        { pin: 'PH-060230205010-16', serialNo: '16' },
+      ],
+    });
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 2500,
+      autoSaveArrears: true,
+      autoSubmitAfterArrear: true,
+    };
+
+    const rec = makeArrearRecord({ unitKey: 'V-9-16', systemPin: 'PH-060230205010-16', status: 'saved', arrearStatus: 'pending' });
+    const res = await runner.processUnitArrearsAndSubmit(rec);
+    expect(res).toBe('error');
+    expect(rec.arrearError).toMatch(/returned 2 rows instead of a single unit/i);
+    expect(state.arrearSubmitClicks).toBe(0);
+    expect(state.submitConfirmClicks).toBe(0);
+  }, 15000);
+
+  it('loops 1-by-1 across multiple Feed=Done units searching each System PIN individually and skipping missing SysPIN', async () => {
+    const { state } = setupMockPropertySearchDom({
+      rowsData: [
+        { pin: 'PH-060230205010-16', serialNo: '16' },
+        { pin: 'PH-060230205010-28', serialNo: '28' },
+        { pin: 'PH-060230205010-99', serialNo: '99' },
+      ],
+    });
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      interUnitDelayMs: 10,
+      waitTimeoutMs: 1500,
+      autoSaveArrears: true,
+      autoSubmitAfterArrear: true,
+      submitRemarks: 'Loop verified',
+    };
+
+    const missingSysPin = makeArrearRecord({ unitKey: 'V-9-99', systemPin: '', status: 'saved', arrearStatus: 'pending' });
+    const unit1 = makeArrearRecord({ unitKey: 'V-9-16', systemPin: 'PH-060230205010-16', status: 'saved', arrearStatus: 'pending' });
+    const unit2 = makeArrearRecord({ unitKey: 'V-9-28', systemPin: 'PH-060230205010-28', status: 'saved', arrearStatus: 'pending' });
+
+    const searchedPins: string[] = [];
+    const origSearch = runner.searchPropertyOnSearchPage.bind(runner);
+    vi.spyOn(runner, 'searchPropertyOnSearchPage').mockImplementation(async (u, id, uk) => {
+      searchedPins.push(`${uk}=>${u.systemPin}`);
+      return origSearch(u, id, uk);
+    });
+
+    (runner as any).bulkState = {
+      fileName: 'batch.csv',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rawTable: [],
+      records: [missingSysPin, unit1, unit2],
+      activeIndex: 0,
+    };
+
+    await runner.startAutonomousArrearRun();
+    expect(missingSysPin.arrearStatus).toBe('pending');
+    expect(unit1.arrearStatus).toBe('saved');
+    expect(unit2.arrearStatus).toBe('saved');
+    expect(searchedPins).toEqual(['V-9-16=>PH-060230205010-16', 'V-9-28=>PH-060230205010-28']);
+    expect(state.arrearSubmitClicks).toBe(2);
+    expect(state.submitConfirmClicks).toBe(2);
+    expect((runner as any).arrearLedger['v-9-16']?.systemPin).toBe('PH-060230205010-16');
+    expect((runner as any).arrearLedger['v-9-28']?.systemPin).toBe('PH-060230205010-28');
   }, 15000);
 });

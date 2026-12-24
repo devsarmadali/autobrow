@@ -28,6 +28,7 @@ import {
   HiptScannedCatalog,
   HiptStaticDefaults,
   HiptUnitAuditReport,
+  isValidPortalSystemPin,
   normalizeArrearAmount,
   normalizeCnicDigits,
   normalizeCollapsedText,
@@ -47,6 +48,7 @@ export type HiptRunPhase = 'idle' | 'running' | 'done' | 'stopped' | 'skipped' |
 
 export interface HiptCompletedEntry {
   unitKey: string;
+  systemPin?: string;
   propertyNo: string;
   serialNo: string;
   savedAt: number;
@@ -652,6 +654,7 @@ export class HiptPropertyRunner {
     if (!feedDone) return false;
     if ((rec.arrearStatus || 'pending') !== 'pending') return false;
     if (ledgerKey && Boolean(this.arrearLedger[ledgerKey])) return false;
+    if (!isValidPortalSystemPin(rec.unit?.systemPin, rec.unitKey)) return false;
     return true;
   }
 
@@ -1026,6 +1029,7 @@ export class HiptPropertyRunner {
         if (!this.completedLedger[k]) {
           this.completedLedger[k] = {
             unitKey: rec.unitKey,
+            systemPin: rec.unit.systemPin || undefined,
             propertyNo: rec.unit.propertyNo,
             serialNo: rec.unit.serialNo,
             savedAt: rec.updatedAt || Date.now(),
@@ -1059,6 +1063,7 @@ export class HiptPropertyRunner {
     if (key) {
       this.completedLedger[key] = {
         unitKey: rec.unitKey,
+        systemPin: rec.unit.systemPin || undefined,
         propertyNo: rec.unit.propertyNo,
         serialNo: rec.unit.serialNo,
         savedAt: now,
@@ -1091,6 +1096,7 @@ export class HiptPropertyRunner {
         if (!this.arrearLedger[k]) {
           this.arrearLedger[k] = {
             unitKey: rec.unitKey,
+            systemPin: rec.unit.systemPin || undefined,
             propertyNo: rec.unit.propertyNo,
             serialNo: rec.unit.serialNo,
             savedAt: rec.arrearUpdatedAt || Date.now(),
@@ -1126,6 +1132,7 @@ export class HiptPropertyRunner {
     if (key) {
       this.arrearLedger[key] = {
         unitKey: rec.unitKey,
+        systemPin: rec.unit.systemPin || undefined,
         propertyNo: rec.unit.propertyNo,
         serialNo: rec.unit.serialNo,
         savedAt: now,
@@ -1134,7 +1141,7 @@ export class HiptPropertyRunner {
       this.saveArrearLedger();
     }
     this.addLog(
-      `${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`} Arrear & Submit marked Done (${reason}).`,
+      `${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`}${rec.unit.systemPin ? ` [SysPIN: ${rec.unit.systemPin}]` : ''} Arrear & Submit marked Done (${reason}).`,
       'success'
     );
     if (this.linkedCsvHandle) {
@@ -3920,36 +3927,43 @@ export class HiptPropertyRunner {
     return null;
   }
 
-  private findMatchedSearchRow(unit: HiptPropertyUnit): HTMLElement | null {
+  private getSearchTotalRecordsCount(): number | null {
     if (typeof document === 'undefined') return null;
-    const rows = Array.from(document.querySelectorAll('.ag-center-cols-container [role="row"]')) as HTMLElement[];
-    const wantPin = normalizeCompareText(unit.systemPin || '');
-    const wantSerial = normalizeCompareText(unit.serialNo || '');
-
-    if (wantPin) {
-      return (
-        rows.find((row) => {
-          const pinCell = row.querySelector('[col-id="pin"]');
-          return normalizeCompareText(pinCell?.textContent || '') === wantPin;
-        }) || null
-      );
-    }
-    if (wantSerial) {
-      const matches = rows.filter((row) => {
-        const srCell = row.querySelector('[col-id="serialNo"]');
-        return normalizeCompareText(srCell?.textContent || '') === wantSerial;
-      });
-      return matches.length === 1 ? matches[0] : null;
+    const candidates = Array.from(document.querySelectorAll('a, span')) as HTMLElement[];
+    for (const el of candidates) {
+      const m = /total\s*records\s*:\s*(\d+)/i.exec(String(el.textContent || ''));
+      if (m) return Number(m[1]);
     }
     return null;
   }
 
-  public async searchPropertyOnSearchPage(unit: HiptPropertyUnit, runId: number): Promise<HTMLElement> {
+  private findMatchedSearchRow(unit: HiptPropertyUnit): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    const wantPin = normalizeCompareText(unit.systemPin || '');
+    if (!wantPin) return null;
+
+    const totalRecords = this.getSearchTotalRecordsCount();
+    if (totalRecords !== null && totalRecords !== 1) return null;
+
+    const rows = Array.from(document.querySelectorAll('.ag-center-cols-container [role="row"]')) as HTMLElement[];
+    if (rows.length !== 1) return null;
+
+    const pinCell = rows[0].querySelector('[col-id="pin"]');
+    return normalizeCompareText(pinCell?.textContent || '') === wantPin ? rows[0] : null;
+  }
+
+  public async searchPropertyOnSearchPage(
+    unit: HiptPropertyUnit,
+    runId: number,
+    unitKey?: string
+  ): Promise<HTMLElement> {
     const wantPin = String(unit.systemPin || '').trim();
-    const wantSerial = String(unit.serialNo || '').trim();
-    if (!wantPin && !wantSerial) {
-      throw new Error('Unit has neither HIPT System PIN nor Serial No to search.');
+    if (!isValidPortalSystemPin(wantPin, unitKey)) {
+      throw new Error(
+        `Unit ${unitKey || ''} has no valid HIPT System PIN mapped (manual PINs like V-9-1 cannot be searched in the portal).`.trim()
+      );
     }
+    const wantPinNorm = normalizeCompareText(wantPin);
 
     const drawer = await this.openPropertySearchOptions(runId);
 
@@ -3961,19 +3975,11 @@ export class HiptPropertyRunner {
       await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 220));
     }
 
-    if (wantPin) {
-      const pinInput = drawer.querySelector('input[formcontrolname="pin"]') as HTMLInputElement | null;
-      if (!pinInput) {
-        throw new Error('Property Pin filter input ([formcontrolname="pin"]) not found in Search Options.');
-      }
-      await this.setInputValue(pinInput, wantPin, { label: 'Property Pin Filter', runId });
-    } else {
-      const serialInput = drawer.querySelector('input[formcontrolname="serialNo"]') as HTMLInputElement | null;
-      if (!serialInput) {
-        throw new Error('Serial No filter input ([formcontrolname="serialNo"]) not found in Search Options.');
-      }
-      await this.setInputValue(serialInput, wantSerial, { label: 'Serial No Filter', runId });
+    const pinInput = drawer.querySelector('input[formcontrolname="pin"]') as HTMLInputElement | null;
+    if (!pinInput) {
+      throw new Error('Property Pin filter input ([formcontrolname="pin"]) not found in Search Options.');
     }
+    await this.setInputValue(pinInput, wantPin, { label: 'Property Pin Filter', runId });
 
     const statusNg = this.findSearchStatusNgSelect(drawer);
     if (!statusNg) {
@@ -3989,16 +3995,48 @@ export class HiptPropertyRunner {
       throw new Error('"Search" button was not found in Search Options.');
     }
     HiptPropertyRunner.realClick(searchBtn);
+    await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 250));
 
-    const matchedRow = await this.waitForCondition(
-      () => this.findMatchedSearchRow(unit),
-      this.config.waitTimeoutMs,
-      150,
-      runId
-    );
+    let multiRowDetectedAt = 0;
+    let lastMultiCount = 0;
+    const deadline = Date.now() + this.config.waitTimeoutMs;
+    let matchedRow: HTMLElement | null = null;
+
+    while (Date.now() < deadline) {
+      this.checkRunActive(runId);
+      const exactSingle = this.findMatchedSearchRow(unit);
+      if (exactSingle) {
+        matchedRow = exactSingle;
+        break;
+      }
+
+      const rows = Array.from(document.querySelectorAll('.ag-center-cols-container [role="row"]')) as HTMLElement[];
+      const hasWantPin = rows.some(
+        (row) => normalizeCompareText(row.querySelector('[col-id="pin"]')?.textContent || '') === wantPinNorm
+      );
+      if (rows.length > 1 && hasWantPin) {
+        lastMultiCount = rows.length;
+        if (!multiRowDetectedAt) {
+          multiRowDetectedAt = Date.now();
+        } else if (Date.now() - multiRowDetectedAt >= 1500) {
+          throw new Error(
+            `Search for System PIN "${wantPin}" returned ${lastMultiCount} rows instead of a single unit; refusing to add arrears.`
+          );
+        }
+      } else {
+        multiRowDetectedAt = 0;
+      }
+
+      await this.sleep(150);
+    }
+
     if (!matchedRow) {
-      const keyLabel = wantPin || `Serial ${wantSerial}`;
-      throw new Error(`Could not find unique "Newly Added" property row for ${keyLabel} on Property Search.`);
+      if (multiRowDetectedAt) {
+        throw new Error(
+          `Search for System PIN "${wantPin}" returned ${lastMultiCount} rows instead of a single unit; refusing to add arrears.`
+        );
+      }
+      throw new Error(`Could not find a unique "Newly Added" property row for System PIN "${wantPin}" on Property Search.`);
     }
 
     const openDrawer = this.findVisibleSearchDrawer();
@@ -4012,7 +4050,11 @@ export class HiptPropertyRunner {
       }
     }
 
-    return matchedRow;
+    const verifiedRow = this.findMatchedSearchRow(unit);
+    if (!verifiedRow) {
+      throw new Error(`Result grid changed after searching System PIN "${wantPin}"; refusing to add arrears.`);
+    }
+    return verifiedRow;
   }
 
   private async openRowMenuAndClickItem(
@@ -4209,8 +4251,12 @@ export class HiptPropertyRunner {
         throw new Error('Open HIPT Property Search page to run Arrears & Submit.');
       }
 
-      this.setStatus(`Searching ${rec.unitKey || rec.unit.systemPin || rec.unit.serialNo}...`, 'neutral');
-      const matchedRow = await this.searchPropertyOnSearchPage(rec.unit, runId);
+      this.setStatus(`Searching System PIN ${rec.unit.systemPin || 'missing'} (${rec.unitKey})...`, 'neutral');
+      this.addLog(
+        `Manual PIN ${rec.unitKey} [System PIN: ${rec.unit.systemPin || 'MISSING'}] — starting Arrears & Submit.`,
+        'info'
+      );
+      const matchedRow = await this.searchPropertyOnSearchPage(rec.unit, runId, rec.unitKey);
 
       // Step 2: Open Menu -> Add Arrear
       const existingToasts = new Set(this.getToastElements());
@@ -4308,7 +4354,7 @@ export class HiptPropertyRunner {
       await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 400));
       let rowForSubmit = this.findMatchedSearchRow(rec.unit);
       if (!rowForSubmit) {
-        rowForSubmit = await this.searchPropertyOnSearchPage(rec.unit, runId);
+        rowForSubmit = await this.searchPropertyOnSearchPage(rec.unit, runId, rec.unitKey);
       }
 
       const remarks = String(this.config.submitRemarks || 'Verified and submitted').trim() || 'Verified and submitted';
@@ -4432,6 +4478,12 @@ export class HiptPropertyRunner {
       this.setStatus('Upload an Excel/CSV file first.', 'warn');
       return;
     }
+    if (!isValidPortalSystemPin(rec.unit?.systemPin, rec.unitKey)) {
+      const msg = `Unit ${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`} has no valid HIPT System PIN mapped (manual PINs like V-9-1 cannot be searched in the portal).`;
+      this.setStatus(msg, 'error');
+      this.addLog(msg, 'error');
+      return;
+    }
     const ledgerKey = normalizeUnitKey(rec.unitKey);
     const alreadyDone =
       rec.arrearStatus === 'saved' || (ledgerKey !== '' && Boolean(this.arrearLedger[ledgerKey]));
@@ -4472,9 +4524,21 @@ export class HiptPropertyRunner {
     this.readStaticInputsIntoConfig();
     if (this.findNextPendingArrearIndex() < 0) {
       this.setAutonomousActive(false);
-      this.setStatus('No units ready for Arrears & Submit (requires Feed=Done & Arrear=Pending).', 'ok');
+      this.setStatus('No units ready for Arrears & Submit (requires Feed=Done, Arrear=Pending, and valid System PIN).', 'ok');
       return;
     }
+
+    const readyCount = this.bulkState.records.filter((r) => this.isRecordPendingArrear(r)).length;
+    const missingPinCount = this.bulkState.records.filter((r) => {
+      const k = normalizeUnitKey(r.unitKey);
+      const feedDone = r.status === 'saved' || (k !== '' && Boolean(this.completedLedger[k]));
+      const arrPend = (r.arrearStatus || 'pending') === 'pending' && !(k !== '' && Boolean(this.arrearLedger[k]));
+      return feedDone && arrPend && !isValidPortalSystemPin(r.unit?.systemPin, r.unitKey);
+    }).length;
+    this.addLog(
+      `Starting 1-by-1 Arrears & Submit loop: ${readyCount} ready unit(s)${missingPinCount > 0 ? ` (${missingPinCount} Feed=Done skipped — missing HIPT System PIN)` : ''}.`,
+      missingPinCount > 0 ? 'warn' : 'info'
+    );
 
     this.setAutonomousActive(true);
     const id = this.beginRun();
@@ -5159,7 +5223,7 @@ export class HiptPropertyRunner {
       { className: 'stack' },
       this.el('p', {
         className: 'desc',
-        text: 'On Property Search: fills 6-year Demand/Recovery (2020-21..2025-26) for Feed=Done units, then opens Submit.',
+        text: 'Searches each unit 1-by-1 by HIPT System PIN (kept separate from Manual PIN), verifies a single row appears, fills 6-year arrears (2020-21..2025-26), and submits.',
       }),
       this.makeCheckboxField('autoSaveArrears', 'Auto-click "Add Arrear" after 12/12 verification'),
       this.makeCheckboxField('autoSubmitAfterArrear', 'Auto-Submit property after Add Arrear'),
@@ -5398,7 +5462,7 @@ export class HiptPropertyRunner {
 
     records.forEach((rec, idx) => {
       const ownerSummary = rec.unit.owners.map((o) => o.name).filter(Boolean).join(', ') || 'No owner';
-      const pinNote = rec.unit.systemPin ? ` · ${rec.unit.systemPin}` : '';
+      const pinNote = rec.unit.systemPin ? ` · SysPIN: ${rec.unit.systemPin}` : ' · No SysPIN';
       const arrSt = rec.arrearStatus || 'pending';
       const badgeGroup = this.el(
         'div',

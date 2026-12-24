@@ -587,7 +587,7 @@ export interface HiptTemplateColumnDef {
 }
 
 export const HIPT_TEMPLATE_COLUMNS: HiptTemplateColumnDef[] = [
-  { key: 'unitKey', header: 'PIN', aliases: ['pin', 'sourcepin', 'propertyid', 'unitid', 'unitkey', 'id'], sample1: 'V-8-1', sample2: 'V-8-2' },
+  { key: 'unitKey', header: 'PIN', aliases: ['pin', 'manualpin', 'dbpin', 'sourcepin', 'propertyid', 'unitid', 'unitkey', 'id'], sample1: 'V-8-1', sample2: 'V-8-2' },
   { key: 'status', header: 'Feed Status', aliases: ['feedstatus', 'status', 'hiptstatus', 'syncstatus'], sample1: 'Pending', sample2: 'Pending' },
   { key: 'arrearStatus', header: 'Arrear & Submit Status', aliases: ['arrearsubmitstatus', 'arrearandsubmitstatus', 'arrearstatus', 'submissionstatus', 'submitstatus'], sample1: 'Pending', sample2: 'Pending' },
   { key: 'serialNo', header: 'Serial No', aliases: ['serial', 'serialno', 'srno', 'sr'], sample1: '101', sample2: '102' },
@@ -633,7 +633,7 @@ export const HIPT_TEMPLATE_COLUMNS: HiptTemplateColumnDef[] = [
   { key: 'dcRateSquareNo', header: 'Square No', aliases: ['squareno', 'square', 'dcratesquareno'], sample1: '64', sample2: '64' },
   { key: 'dcRateKillaNo', header: 'Killa No', aliases: ['killano', 'killa', 'qila', 'dcratekillano'], sample1: '14;16;18;24-25', sample2: '' },
   { key: 'dcRateKhasraNo', header: 'Khasra No', aliases: ['khasrano', 'khasra', 'dcratekhasrano'], sample1: '', sample2: '' },
-  { key: 'systemPin', header: 'HIPT System PIN', aliases: ['hiptsystempin', 'systempin', 'portalpin', 'propertypin'], sample1: '', sample2: '' },
+  { key: 'systemPin', header: 'HIPT System PIN', aliases: ['hiptsystempin', 'systempin', 'systemgeneratedpin', 'portalpin', 'propertypin'], sample1: '', sample2: '' },
   ...HIPT_ARREAR_YEARS.flatMap((fy) => {
     const slug = fy.replace('-', '_');
     const digits = fy.replace(/\D/g, '');
@@ -673,6 +673,15 @@ export function normalizeCollapsedText(raw: string): string {
   return String(raw || '')
     .toLowerCase()
     .replace(/\s+/g, '');
+}
+
+export function isValidPortalSystemPin(pin: string | undefined, manualUnitKey?: string): boolean {
+  const cleaned = String(pin ?? '').trim();
+  if (!cleaned) return false;
+  if (/^V-\d+-\d+$/i.test(cleaned)) return false;
+  const manual = String(manualUnitKey ?? '').trim();
+  if (manual && normalizeCompareText(cleaned) === normalizeCompareText(manual)) return false;
+  return true;
 }
 
 export function normalizeUnitKey(raw: string): string {

@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.7';
+export const EXTENSION_VERSION = '1.7.8';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.8',
+    date: '2026-12-24',
+    title: 'Strict System PIN Single-Unit Search & 1-by-1 Arrears Loop',
+    tag: 'Latest',
+    highlights: [
+      'Enforced strict separation between Manual DB PIN (e.g. V-9-1) and portal HIPT System PIN (e.g. PH-060230205010-16) with zero alias overlap and isValidPortalSystemPin validation.',
+      'Removed serialNo fallback from Property Search arrear lookups and added a strict single-row guard (requires Total Records == 1 and exactly 1 matching AG Grid row) before Add Arrear or Submit can execute.',
+      'Stored mapped systemPin inside completion/arrear ledgers, displayed SysPIN labels in queue rows, and warned when Feed=Done units are skipped due to missing HIPT System PIN in the 1-by-1 autonomous arrears loop.',
+    ],
+  },
+  {
     version: '1.7.7',
     date: '2026-12-24',
     title: 'Split Feed / Arrear Status, 6-Year Arrears (2020-21..2025-26) & Submit Workflow',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Split Bulk status tracking into Feed Status and Arrear & Submit Status with independent persistent completion ledgers (autobrow_hipt_completed_ledger_v1 & autobrow_hipt_arrear_ledger_v1) and dual F:/A: queue badges.',
       'Added HIPT System PIN and 6-year Demand/Recovery columns (2020-21 through 2025-26) to hipt-schema.ts parsing, template generation, and CSV/XLSX status exports while keeping legacy single Status sheets compatible.',
