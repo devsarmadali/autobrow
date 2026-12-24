@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.6';
+export const EXTENSION_VERSION = '1.7.7';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.7.7',
+    date: '2026-12-24',
+    title: 'Split Feed / Arrear Status, 6-Year Arrears (2020-21..2025-26) & Submit Workflow',
+    tag: 'Latest',
+    highlights: [
+      'Split Bulk status tracking into Feed Status and Arrear & Submit Status with independent persistent completion ledgers (autobrow_hipt_completed_ledger_v1 & autobrow_hipt_arrear_ledger_v1) and dual F:/A: queue badges.',
+      'Added HIPT System PIN and 6-year Demand/Recovery columns (2020-21 through 2025-26) to hipt-schema.ts parsing, template generation, and CSV/XLSX status exports while keeping legacy single Status sheets compatible.',
+      'Added live-verified Property Search automation for Add Arrear (12-input offcanvas drawer with mathematical verification & repair pass, plus already-exists toast handling) and SweetAlert2 Submit confirmation modal (remarks injection, optional pause-before-confirm or full auto-submit).',
+    ],
+  },
+  {
     version: '1.7.6',
     date: '2026-12-22',
     title: 'Live-Verified Blank Square No Selection & Stale Cache Healing',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Removed the hardcoded mock dcRateSquareNo ("64") default in hipt-schema.ts so blank Square No values stay blank on Off-Road Mauzas.',
       'Selected the live blank option (click / Enter) inside ng-select when Square No has only an empty option for a Mauza, keeping the N/A DC Rate table row intact and passing verification.',

@@ -11,12 +11,14 @@ import {
   isHiptTargetUrl,
 } from '../matcher';
 import {
+  buildEmptyArrears,
   buildHiptStatusExportWorkbook,
   buildHiptTemplateWorkbook,
   buildUpdatedHiptCsv,
   DEFAULT_HIPT_STATIC_CONFIG,
   formatCnicDashed,
   formatStatusForSheet,
+  HIPT_ARREAR_YEARS,
   HIPT_DROPDOWN_CATALOG,
   HiptBulkUnitRecord,
   HiptFieldAuditItem,
@@ -26,6 +28,7 @@ import {
   HiptScannedCatalog,
   HiptStaticDefaults,
   HiptUnitAuditReport,
+  normalizeArrearAmount,
   normalizeCnicDigits,
   normalizeCollapsedText,
   normalizeCompareText,
@@ -39,6 +42,7 @@ import {
 } from './hipt-schema';
 
 export type HiptHudMode = 'single' | 'bulk';
+export type HiptBulkWorkflow = 'feed' | 'arrear';
 export type HiptRunPhase = 'idle' | 'running' | 'done' | 'stopped' | 'skipped' | 'error';
 
 export interface HiptCompletedEntry {
@@ -70,7 +74,9 @@ const STORAGE_KEYS = {
   BULK: 'autobrow_hipt_bulk_state_v1',
   CATALOG: 'autobrow_hipt_scanned_catalog_v1',
   MODE: 'autobrow_hipt_mode_v1',
+  BULK_WORKFLOW: 'autobrow_hipt_bulk_workflow_v1',
   LEDGER: 'autobrow_hipt_completed_ledger_v1',
+  ARREAR_LEDGER: 'autobrow_hipt_arrear_ledger_v1',
   AUTO_RUN: 'autobrow_hipt_autonomous_active_v1',
   MIGRATION_V166: 'autobrow_hipt_migration_v166_done',
   MIGRATION_V176: 'autobrow_hipt_migration_v176_done',
@@ -330,13 +336,21 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 .queue-meta { min-width: 0; flex: 1; }
 .queue-title { font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .queue-sub { font-size: 10px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
 .badge {
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 650;
   text-transform: uppercase;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 .badge.pending { background: var(--wash); color: var(--ink-2); }
 .badge.filled { background: var(--blue-wash); color: var(--blue); }
@@ -383,6 +397,7 @@ export class HiptPropertyRunner {
   private panelEl: HTMLElement | null = null;
 
   private mode: HiptHudMode = 'single';
+  private bulkWorkflow: HiptBulkWorkflow = 'feed';
   private phase: HiptRunPhase = 'idle';
   private isOpen = false;
   private manualLaunch = false;
@@ -392,6 +407,7 @@ export class HiptPropertyRunner {
   private scannedCatalog: HiptScannedCatalog = {};
   private currentWorkbookBytes: Uint8Array | null = null;
   private completedLedger: Record<string, HiptCompletedEntry> = {};
+  private arrearLedger: Record<string, HiptCompletedEntry> = {};
   private linkedCsvHandle: any = null;
   private bulkState: PersistedBulkState = {
     fileName: '',
@@ -422,6 +438,10 @@ export class HiptPropertyRunner {
   private progressBarFillEl: HTMLElement | null = null;
   private singleTabBtn: HTMLButtonElement | null = null;
   private bulkTabBtn: HTMLButtonElement | null = null;
+  private wfFeedTabBtn: HTMLButtonElement | null = null;
+  private wfArrearTabBtn: HTMLButtonElement | null = null;
+  private feedControlsEl: HTMLElement | null = null;
+  private arrearControlsEl: HTMLElement | null = null;
   private primaryActionBtn: HTMLButtonElement | null = null;
   private stopBtn: HTMLButtonElement | null = null;
   private singlePaneEl: HTMLElement | null = null;
@@ -537,6 +557,10 @@ export class HiptPropertyRunner {
       if (savedMode === 'single' || savedMode === 'bulk') {
         this.mode = savedMode;
       }
+      const savedWf = localStorage.getItem(STORAGE_KEYS.BULK_WORKFLOW);
+      if (savedWf === 'feed' || savedWf === 'arrear') {
+        this.bulkWorkflow = savedWf;
+      }
       const rawCfg = localStorage.getItem(STORAGE_KEYS.CONFIG);
       if (rawCfg) {
         const parsed = JSON.parse(rawCfg);
@@ -567,6 +591,13 @@ export class HiptPropertyRunner {
           this.completedLedger = parsedLedger;
         }
       }
+      const rawArrearLedger = localStorage.getItem(STORAGE_KEYS.ARREAR_LEDGER);
+      if (rawArrearLedger) {
+        const parsedArrearLedger = JSON.parse(rawArrearLedger);
+        if (parsedArrearLedger && typeof parsedArrearLedger === 'object') {
+          this.arrearLedger = parsedArrearLedger;
+        }
+      }
       const rawBulk = localStorage.getItem(STORAGE_KEYS.BULK);
       if (rawBulk) {
         const parsed = JSON.parse(rawBulk);
@@ -580,6 +611,7 @@ export class HiptPropertyRunner {
         };
         this.ensureRecordKeys(this.bulkState.records);
         this.reconcileRecordsWithLedger(this.bulkState.records);
+        this.reconcileArrearsWithLedger(this.bulkState.records);
         if (this.sanitizeCachedBulkSquares()) {
           localStorage.setItem(STORAGE_KEYS.BULK, JSON.stringify(this.bulkState));
         }
@@ -613,8 +645,43 @@ export class HiptPropertyRunner {
     } catch {}
   }
 
+  private isRecordPendingArrear(rec: HiptBulkUnitRecord | null | undefined): boolean {
+    if (!rec) return false;
+    const ledgerKey = normalizeUnitKey(rec.unitKey);
+    const feedDone = rec.status === 'saved' || (ledgerKey !== '' && Boolean(this.completedLedger[ledgerKey]));
+    if (!feedDone) return false;
+    if ((rec.arrearStatus || 'pending') !== 'pending') return false;
+    if (ledgerKey && Boolean(this.arrearLedger[ledgerKey])) return false;
+    return true;
+  }
+
+  private findNextPendingArrearIndex(): number {
+    const { records, activeIndex } = this.bulkState;
+    for (let i = activeIndex; i < records.length; i++) {
+      if (this.isRecordPendingArrear(records[i])) return i;
+    }
+    for (let i = 0; i < records.length; i++) {
+      if (this.isRecordPendingArrear(records[i])) return i;
+    }
+    return -1;
+  }
+
   private scheduleAutonomousResume(): void {
     if (!this.autonomousActive || this.mode !== 'bulk' || this.activeRunId || this.autonomousResumeTimer) {
+      return;
+    }
+    if (this.bulkWorkflow === 'arrear') {
+      if (this.findNextPendingArrearIndex() < 0) {
+        this.setAutonomousActive(false);
+        return;
+      }
+      const waitMs = Math.max(this.config.interUnitDelayMs ?? DEFAULT_HIPT_STATIC_CONFIG.interUnitDelayMs, 150);
+      this.autonomousResumeTimer = setTimeout(() => {
+        this.autonomousResumeTimer = null;
+        if (this.autonomousActive && this.mode === 'bulk' && this.bulkWorkflow === 'arrear' && !this.activeRunId) {
+          void this.startAutonomousArrearRun();
+        }
+      }, waitMs);
       return;
     }
     if (this.findNextPendingIndex() < 0) {
@@ -634,11 +701,14 @@ export class HiptPropertyRunner {
     try {
       const data = await this.extStorageGet([
         STORAGE_KEYS.LEDGER,
+        STORAGE_KEYS.ARREAR_LEDGER,
         STORAGE_KEYS.BULK,
         STORAGE_KEYS.CONFIG,
         STORAGE_KEYS.MODE,
+        STORAGE_KEYS.BULK_WORKFLOW,
         STORAGE_KEYS.CATALOG,
         STORAGE_KEYS.MIGRATION_V166,
+        STORAGE_KEYS.MIGRATION_V176,
       ]);
 
       let changed = false;
@@ -654,9 +724,27 @@ export class HiptPropertyRunner {
         }
       }
 
+      const storedArrearLedger = data[STORAGE_KEYS.ARREAR_LEDGER];
+      if (storedArrearLedger && typeof storedArrearLedger === 'object') {
+        for (const [k, entry] of Object.entries(storedArrearLedger as Record<string, HiptCompletedEntry>)) {
+          if (!entry || typeof entry !== 'object') continue;
+          const prev = this.arrearLedger[k];
+          if (!prev || (entry.savedAt || 0) > (prev.savedAt || 0)) {
+            this.arrearLedger[k] = entry;
+            changed = true;
+          }
+        }
+      }
+
       const hasLsMode = typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEYS.MODE);
       if ((data[STORAGE_KEYS.MODE] === 'single' || data[STORAGE_KEYS.MODE] === 'bulk') && !hasLsMode) {
         this.mode = data[STORAGE_KEYS.MODE];
+        changed = true;
+      }
+
+      const hasLsWf = typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEYS.BULK_WORKFLOW);
+      if ((data[STORAGE_KEYS.BULK_WORKFLOW] === 'feed' || data[STORAGE_KEYS.BULK_WORKFLOW] === 'arrear') && !hasLsWf) {
+        this.bulkWorkflow = data[STORAGE_KEYS.BULK_WORKFLOW];
         changed = true;
       }
 
@@ -709,7 +797,8 @@ export class HiptPropertyRunner {
 
       this.ensureRecordKeys(this.bulkState.records);
       const { restoredDoneCount } = this.reconcileRecordsWithLedger(this.bulkState.records);
-      if (restoredDoneCount > 0) changed = true;
+      const { restoredDoneCount: restoredArrearCount } = this.reconcileArrearsWithLedger(this.bulkState.records);
+      if (restoredDoneCount > 0 || restoredArrearCount > 0) changed = true;
       if (this.sanitizeCachedBulkSquares()) {
         this.saveBulkState();
         changed = true;
@@ -841,6 +930,9 @@ export class HiptPropertyRunner {
           ? `${rec.unit.highway || this.config.highway}::${rec.unit.propertyNo}`
           : rec.id;
       }
+      if (!rec.arrearStatus) {
+        rec.arrearStatus = 'pending';
+      }
     }
   }
 
@@ -851,6 +943,24 @@ export class HiptPropertyRunner {
       }
     } catch {}
     this.extStorageSet({ [STORAGE_KEYS.LEDGER]: this.completedLedger });
+  }
+
+  private saveArrearLedger(): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEYS.ARREAR_LEDGER, JSON.stringify(this.arrearLedger));
+      }
+    } catch {}
+    this.extStorageSet({ [STORAGE_KEYS.ARREAR_LEDGER]: this.arrearLedger });
+  }
+
+  private saveBulkWorkflow(): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEYS.BULK_WORKFLOW, this.bulkWorkflow);
+      }
+    } catch {}
+    this.extStorageSet({ [STORAGE_KEYS.BULK_WORKFLOW]: this.bulkWorkflow });
   }
 
   private saveConfig(): void {
@@ -958,6 +1068,73 @@ export class HiptPropertyRunner {
     }
     this.addLog(
       `${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`} (Prop ${rec.unit.propertyNo || '—'}) marked Done (${reason}).`,
+      'success'
+    );
+    if (this.linkedCsvHandle) {
+      void this.writeUpdatedCsvToLinkedFile();
+    }
+  }
+
+  private reconcileArrearsWithLedger(
+    records: HiptBulkUnitRecord[]
+  ): { csvDoneCount: number; ledgerDoneCount: number; restoredDoneCount: number } {
+    this.ensureRecordKeys(records);
+    let csvDoneCount = 0;
+    let ledgerDoneCount = 0;
+    let ledgerUpdated = false;
+
+    for (const rec of records) {
+      const k = normalizeUnitKey(rec.unitKey);
+      if (!k) continue;
+      if (rec.arrearStatus === 'saved') {
+        csvDoneCount++;
+        if (!this.arrearLedger[k]) {
+          this.arrearLedger[k] = {
+            unitKey: rec.unitKey,
+            propertyNo: rec.unit.propertyNo,
+            serialNo: rec.unit.serialNo,
+            savedAt: rec.arrearUpdatedAt || Date.now(),
+            fileName: this.bulkState.fileName,
+          };
+          ledgerUpdated = true;
+        }
+      } else if (this.arrearLedger[k]) {
+        rec.arrearStatus = 'saved';
+        rec.arrearUpdatedAt = this.arrearLedger[k].savedAt;
+        ledgerDoneCount++;
+      }
+    }
+
+    if (ledgerUpdated) {
+      this.saveArrearLedger();
+    }
+
+    return {
+      csvDoneCount,
+      ledgerDoneCount,
+      restoredDoneCount: csvDoneCount + ledgerDoneCount,
+    };
+  }
+
+  private markRecordArrearDone(rec: HiptBulkUnitRecord, reason: string): void {
+    const now = Date.now();
+    rec.arrearStatus = 'saved';
+    rec.arrearError = undefined;
+    rec.arrearNotes = reason;
+    rec.arrearUpdatedAt = now;
+    const key = normalizeUnitKey(rec.unitKey);
+    if (key) {
+      this.arrearLedger[key] = {
+        unitKey: rec.unitKey,
+        propertyNo: rec.unit.propertyNo,
+        serialNo: rec.unit.serialNo,
+        savedAt: now,
+        fileName: this.bulkState.fileName,
+      };
+      this.saveArrearLedger();
+    }
+    this.addLog(
+      `${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`} Arrear & Submit marked Done (${reason}).`,
       'success'
     );
     if (this.linkedCsvHandle) {
@@ -3664,6 +3841,705 @@ export class HiptPropertyRunner {
     }
   }
 
+  // =========================================================================
+  // PROPERTY SEARCH — ARREARS & SUBMIT AUTOMATION (VERIFIED LIVE SELECTORS)
+  // =========================================================================
+
+  private findVisibleSearchDrawer(): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    const drawers = Array.from(document.querySelectorAll('div.offcanvas.offcanvas-bottom.show')) as HTMLElement[];
+    return drawers.find((d) => HiptPropertyRunner.isVisible(d)) || drawers[0] || null;
+  }
+
+  private async openPropertySearchOptions(runId: number): Promise<HTMLElement> {
+    const existing = this.findVisibleSearchDrawer();
+    if (existing) return existing;
+
+    const toggle = (Array.from(document.querySelectorAll('a, button')) as HTMLElement[]).find((el) => {
+      const t = normalizeCompareText(el.textContent || '');
+      return t.includes('show search options');
+    });
+    if (!toggle) {
+      throw new Error('"Show Search Options" toggle was not found on the Property Search page.');
+    }
+    HiptPropertyRunner.realClick(toggle);
+
+    const drawer = await this.waitForCondition(
+      () => this.findVisibleSearchDrawer(),
+      this.config.waitTimeoutMs,
+      120,
+      runId
+    );
+    if (!drawer) {
+      throw new Error('Search Options drawer did not open on the Property Search page.');
+    }
+    await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 250));
+    return drawer;
+  }
+
+  private findSearchStatusNgSelect(drawer: Element): HTMLElement | null {
+    const groups = Array.from(
+      drawer.querySelectorAll('.form-group, .mb-2, .mb-3, .col, [class*="col-"]')
+    ) as HTMLElement[];
+
+    for (const grp of groups) {
+      const directLabel = Array.from(grp.querySelectorAll('label')).find((lbl) => {
+        const txt = normalizeCompareText((lbl.textContent || '').replace(/\*/g, ''));
+        return txt === 'status';
+      });
+      if (!directLabel) continue;
+      // Ensure this container does not accidentally wrap "Pt10 Status" from a wider parent
+      const hasNg = grp.querySelector('ng-select') as HTMLElement | null;
+      if (hasNg) {
+        const siblingLabels = Array.from(grp.querySelectorAll('label')).filter((l) => {
+          const t = normalizeCompareText((l.textContent || '').replace(/\*/g, ''));
+          return t === 'status' || t === 'pt10 status';
+        });
+        if (siblingLabels.length === 1 && siblingLabels[0] === directLabel) {
+          return hasNg;
+        }
+      }
+    }
+
+    // Fallback: inspect every ng-select in drawer and match its nearest preceding label
+    const allNg = Array.from(drawer.querySelectorAll('ng-select')) as HTMLElement[];
+    for (const ng of allNg) {
+      let cur: Element | null = ng.parentElement;
+      while (cur && cur !== drawer) {
+        const labels = Array.from(cur.querySelectorAll('label')).filter((l) =>
+          Boolean(l.textContent && l.textContent.trim())
+        );
+        if (labels.length === 1) {
+          const t = normalizeCompareText((labels[0].textContent || '').replace(/\*/g, ''));
+          if (t === 'status') return ng;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+    return null;
+  }
+
+  private findMatchedSearchRow(unit: HiptPropertyUnit): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    const rows = Array.from(document.querySelectorAll('.ag-center-cols-container [role="row"]')) as HTMLElement[];
+    const wantPin = normalizeCompareText(unit.systemPin || '');
+    const wantSerial = normalizeCompareText(unit.serialNo || '');
+
+    if (wantPin) {
+      return (
+        rows.find((row) => {
+          const pinCell = row.querySelector('[col-id="pin"]');
+          return normalizeCompareText(pinCell?.textContent || '') === wantPin;
+        }) || null
+      );
+    }
+    if (wantSerial) {
+      const matches = rows.filter((row) => {
+        const srCell = row.querySelector('[col-id="serialNo"]');
+        return normalizeCompareText(srCell?.textContent || '') === wantSerial;
+      });
+      return matches.length === 1 ? matches[0] : null;
+    }
+    return null;
+  }
+
+  public async searchPropertyOnSearchPage(unit: HiptPropertyUnit, runId: number): Promise<HTMLElement> {
+    const wantPin = String(unit.systemPin || '').trim();
+    const wantSerial = String(unit.serialNo || '').trim();
+    if (!wantPin && !wantSerial) {
+      throw new Error('Unit has neither HIPT System PIN nor Serial No to search.');
+    }
+
+    const drawer = await this.openPropertySearchOptions(runId);
+
+    const clearBtn = (Array.from(drawer.querySelectorAll('button')) as HTMLButtonElement[]).find(
+      (b) => normalizeCompareText(b.textContent || '') === 'clear filter'
+    );
+    if (clearBtn) {
+      HiptPropertyRunner.realClick(clearBtn);
+      await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 220));
+    }
+
+    if (wantPin) {
+      const pinInput = drawer.querySelector('input[formcontrolname="pin"]') as HTMLInputElement | null;
+      if (!pinInput) {
+        throw new Error('Property Pin filter input ([formcontrolname="pin"]) not found in Search Options.');
+      }
+      await this.setInputValue(pinInput, wantPin, { label: 'Property Pin Filter', runId });
+    } else {
+      const serialInput = drawer.querySelector('input[formcontrolname="serialNo"]') as HTMLInputElement | null;
+      if (!serialInput) {
+        throw new Error('Serial No filter input ([formcontrolname="serialNo"]) not found in Search Options.');
+      }
+      await this.setInputValue(serialInput, wantSerial, { label: 'Serial No Filter', runId });
+    }
+
+    const statusNg = this.findSearchStatusNgSelect(drawer);
+    if (!statusNg) {
+      throw new Error('Status dropdown (<ng-select>) not found in Search Options.');
+    }
+    await this.selectNgSelect(statusNg, 'Newly Added', { label: 'Search Status', runId });
+
+    const searchBtn =
+      (Array.from(drawer.querySelectorAll('button.btn-success, button')) as HTMLButtonElement[]).find(
+        (b) => normalizeCompareText(b.textContent || '') === 'search'
+      ) || null;
+    if (!searchBtn) {
+      throw new Error('"Search" button was not found in Search Options.');
+    }
+    HiptPropertyRunner.realClick(searchBtn);
+
+    const matchedRow = await this.waitForCondition(
+      () => this.findMatchedSearchRow(unit),
+      this.config.waitTimeoutMs,
+      150,
+      runId
+    );
+    if (!matchedRow) {
+      const keyLabel = wantPin || `Serial ${wantSerial}`;
+      throw new Error(`Could not find unique "Newly Added" property row for ${keyLabel} on Property Search.`);
+    }
+
+    const openDrawer = this.findVisibleSearchDrawer();
+    if (openDrawer) {
+      const closeBtn = (Array.from(openDrawer.querySelectorAll('button')) as HTMLButtonElement[]).find(
+        (b) => normalizeCompareText(b.textContent || '') === 'close'
+      );
+      if (closeBtn) {
+        HiptPropertyRunner.realClick(closeBtn);
+        await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 220));
+      }
+    }
+
+    return matchedRow;
+  }
+
+  private async openRowMenuAndClickItem(
+    row: Element,
+    itemLabel: 'Add Arrear' | 'Submit',
+    runId: number
+  ): Promise<void> {
+    const menuBtn =
+      (row.querySelector('[col-id="action"] button.menuBtn') as HTMLButtonElement | null) ||
+      (row.querySelector('button.menuBtn') as HTMLButtonElement | null);
+    if (!menuBtn) {
+      throw new Error(`Row "Menu" button (button.menuBtn) not found for "${itemLabel}".`);
+    }
+    HiptPropertyRunner.realClick(menuBtn);
+
+    const targetNorm = normalizeCompareText(itemLabel);
+    const menuItem = await this.waitForCondition(
+      () => {
+        const menus = Array.from(
+          document.querySelectorAll(
+            'tippy-box[role="tooltip"] .tippy-content[data-state="visible"] .dropdown-menu, .tippy-content .dropdown-menu'
+          )
+        ) as HTMLElement[];
+        for (const menu of menus) {
+          if (!HiptPropertyRunner.isVisible(menu)) continue;
+          const items = Array.from(menu.querySelectorAll('a.dropdown-item, button.dropdown-item')) as HTMLElement[];
+          const hit = items.find((item) => normalizeCompareText(item.textContent || '') === targetNorm);
+          if (hit) return hit;
+        }
+        return null;
+      },
+      5000,
+      100,
+      runId
+    );
+    if (!menuItem) {
+      throw new Error(`Menu item "${itemLabel}" did not appear after clicking row Menu.`);
+    }
+    HiptPropertyRunner.realClick(menuItem);
+  }
+
+  private findOpenAddArrearDrawer(): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    const drawers = Array.from(document.querySelectorAll('div.offcanvas.offcanvas-end.show')) as HTMLElement[];
+    return (
+      drawers.find(
+        (d) =>
+          Boolean(d.querySelector('[formarrayname="arrears"]')) ||
+          normalizeCompareText(d.querySelector('#offcanvasRightLabel, h5')?.textContent || '') === 'add arrear'
+      ) || null
+    );
+  }
+
+  private findArrearYearRow(drawer: Element, year: string): HTMLElement | null {
+    const scope = drawer.querySelector('[formarrayname="arrears"]') || drawer;
+    const rows = Array.from(scope.querySelectorAll('.row.align-items-center, .row')) as HTMLElement[];
+    const want = normalizeCompareText(year);
+    return (
+      rows.find((row) => {
+        if (!row.querySelector('input[formcontrolname="payableAmount"]')) return false;
+        const txt = normalizeCompareText(row.textContent || '');
+        return txt.includes(want);
+      }) || null
+    );
+  }
+
+  private getExpectedArrears(unit: HiptPropertyUnit) {
+    const src = Array.isArray(unit.arrears) && unit.arrears.length > 0 ? unit.arrears : buildEmptyArrears();
+    return HIPT_ARREAR_YEARS.map((year) => {
+      const found = src.find((a) => a.year === year);
+      return {
+        year,
+        demand: normalizeArrearAmount(found?.demand ?? '0'),
+        recovery: normalizeArrearAmount(found?.recovery ?? '0'),
+      };
+    });
+  }
+
+  public verifyAddArrearDrawer(unit: HiptPropertyUnit, drawer: Element): HiptUnitAuditReport {
+    const items: HiptFieldAuditItem[] = [];
+    const expectedRows = this.getExpectedArrears(unit);
+
+    for (const entry of expectedRows) {
+      const row = this.findArrearYearRow(drawer, entry.year);
+      const demandEl = row?.querySelector('input[formcontrolname="payableAmount"]') as HTMLInputElement | null;
+      const recoveryEl = row?.querySelector('input[formcontrolname="paidAmount"]') as HTMLInputElement | null;
+      const actualDemand = demandEl ? String(demandEl.value ?? '').trim() : '';
+      const actualRecovery = recoveryEl ? String(recoveryEl.value ?? '').trim() : '';
+
+      items.push({
+        section: 'Property',
+        field: `Arrear ${entry.year} Demand`,
+        controlName: 'payableAmount',
+        expected: entry.demand,
+        actual: actualDemand,
+        matched: Boolean(demandEl) && HiptPropertyRunner.valuesMatchMathematically(actualDemand, entry.demand, 'number'),
+        kind: 'number',
+      });
+      items.push({
+        section: 'Property',
+        field: `Arrear ${entry.year} Recovery`,
+        controlName: 'paidAmount',
+        expected: entry.recovery,
+        actual: actualRecovery,
+        matched: Boolean(recoveryEl) && HiptPropertyRunner.valuesMatchMathematically(actualRecovery, entry.recovery, 'number'),
+        kind: 'number',
+      });
+    }
+
+    const mismatches = items.filter((i) => !i.matched);
+    return {
+      passed: mismatches.length === 0,
+      totalChecked: items.length,
+      passedCount: items.length - mismatches.length,
+      mismatches,
+      items,
+    };
+  }
+
+  private async fillAndVerifyAddArrearDrawer(
+    unit: HiptPropertyUnit,
+    drawer: Element,
+    runId: number
+  ): Promise<HTMLButtonElement> {
+    const expectedRows = this.getExpectedArrears(unit);
+
+    const fillPass = async () => {
+      for (const entry of expectedRows) {
+        const row = this.findArrearYearRow(drawer, entry.year);
+        if (!row) {
+          throw new Error(`Add Arrear row for year "${entry.year}" not found.`);
+        }
+        const demandEl = row.querySelector('input[formcontrolname="payableAmount"]') as HTMLInputElement | null;
+        const recoveryEl = row.querySelector('input[formcontrolname="paidAmount"]') as HTMLInputElement | null;
+        if (!demandEl || !recoveryEl) {
+          throw new Error(`Demand/Recovery inputs missing for year "${entry.year}".`);
+        }
+        await this.setInputValue(demandEl, entry.demand, { label: `${entry.year} Demand`, runId });
+        await this.setInputValue(recoveryEl, entry.recovery, { label: `${entry.year} Recovery`, runId });
+      }
+    };
+
+    await fillPass();
+    await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 300));
+
+    let report = this.verifyAddArrearDrawer(unit, drawer);
+    if (!report.passed) {
+      this.addLog(
+        `[Arrear Verify] ${report.mismatches.length} mismatch(es) detected; running repair pass...`,
+        'warn'
+      );
+      await fillPass();
+      await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 250));
+      report = this.verifyAddArrearDrawer(unit, drawer);
+    }
+
+    if (!report.passed) {
+      const msg = report.mismatches
+        .map((m) => `${m.field}: expected "${m.expected}", got "${m.actual || 'empty'}"`)
+        .join('; ');
+      throw new Error(`Add Arrear verification failed: ${msg}`);
+    }
+
+    const submitBtn = (Array.from(
+      drawer.querySelectorAll('button[type="submit"].btn-success, button[type="submit"]')
+    ) as HTMLButtonElement[]).find((b) => /add\s*arrear/i.test(b.textContent || ''));
+
+    if (!submitBtn) {
+      throw new Error('"Add Arrear" submit button not found inside drawer.');
+    }
+    if (submitBtn.disabled) {
+      throw new Error('"Add Arrear" submit button stayed disabled after filling all 12 yearly inputs.');
+    }
+    return submitBtn;
+  }
+
+  private findOpenSubmitSwal(): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    const popups = Array.from(document.querySelectorAll('div.swal2-popup.swal2-show')) as HTMLElement[];
+    return popups.find((p) => Boolean(p.querySelector('#swal2-textarea, button.swal2-confirm'))) || popups[0] || null;
+  }
+
+  public async processUnitArrearsAndSubmit(
+    rec: HiptBulkUnitRecord,
+    existingRunId?: number,
+    options?: { forceAutoSaveArrears?: boolean; keepRunOpen?: boolean }
+  ): Promise<'saved' | 'filled' | 'error'> {
+    const ownsRun = existingRunId === undefined;
+    const runId = existingRunId ?? this.beginRun();
+
+    try {
+      const curUrl = typeof window !== 'undefined' ? window.location.href : '';
+      if (!isHiptPropertySearchUrl(curUrl)) {
+        throw new Error('Open HIPT Property Search page to run Arrears & Submit.');
+      }
+
+      this.setStatus(`Searching ${rec.unitKey || rec.unit.systemPin || rec.unit.serialNo}...`, 'neutral');
+      const matchedRow = await this.searchPropertyOnSearchPage(rec.unit, runId);
+
+      // Step 2: Open Menu -> Add Arrear
+      const existingToasts = new Set(this.getToastElements());
+      await this.openRowMenuAndClickItem(matchedRow, 'Add Arrear', runId);
+
+      // Step 3: Wait for Add Arrear drawer OR "already exist" / error toast
+      let alreadyExists = false;
+      let toastError = '';
+      const drawerOrToast = await this.waitForCondition(
+        () => {
+          const openDrawer = this.findOpenAddArrearDrawer();
+          if (openDrawer) return { kind: 'drawer' as const, drawer: openDrawer };
+          const freshToasts = this.getToastElements().filter((t) => !existingToasts.has(t));
+          for (const t of freshToasts) {
+            const msg = String(t.textContent || '').trim();
+            if (/already\s*exist/i.test(msg)) {
+              return { kind: 'exists' as const, msg };
+            }
+            if (t.classList.contains('toast-error') || /error|failed|invalid/i.test(msg)) {
+              return { kind: 'error' as const, msg: msg || 'Portal returned an error opening Add Arrear.' };
+            }
+          }
+          return null;
+        },
+        Math.min(this.config.waitTimeoutMs, 10000),
+        120,
+        runId
+      );
+
+      if (!drawerOrToast) {
+        throw new Error(`Add Arrear drawer did not open for ${rec.unitKey}.`);
+      }
+      if (drawerOrToast.kind === 'error') {
+        toastError = drawerOrToast.msg;
+        throw new Error(toastError);
+      }
+
+      if (drawerOrToast.kind === 'exists') {
+        alreadyExists = true;
+        this.addLog(`Manual arrears already exist for ${rec.unitKey}; proceeding to Submit step.`, 'warn');
+      } else {
+        const submitArrearBtn = await this.fillAndVerifyAddArrearDrawer(rec.unit, drawerOrToast.drawer, runId);
+        this.addLog(`[Arrear Verify PASS] ${rec.unitKey}: 12/12 yearly fields matched.`, 'success');
+
+        const shouldSaveArrears = Boolean(options?.forceAutoSaveArrears || this.config.autoSaveArrears);
+        if (!shouldSaveArrears) {
+          rec.arrearStatus = 'filled';
+          rec.arrearError = undefined;
+          rec.arrearNotes = 'Arrear drawer filled & verified (paused before Add Arrear)';
+          rec.arrearUpdatedAt = Date.now();
+          this.saveBulkState();
+          this.renderBulkQueue();
+          if (ownsRun && !options?.keepRunOpen) {
+            this.endRun(
+              'done',
+              `Verified 12/12 arrear fields for ${rec.unitKey}. Review and click Add Arrear.`,
+              'ok'
+            );
+          }
+          return 'filled';
+        }
+
+        const beforeSaveToasts = new Set(this.getToastElements());
+        HiptPropertyRunner.realClick(submitArrearBtn);
+
+        const arrearOutcome = await this.waitForCondition(
+          () => {
+            const freshToasts = this.getToastElements().filter((t) => !beforeSaveToasts.has(t));
+            for (const t of freshToasts) {
+              const msg = String(t.textContent || '').trim();
+              if (t.classList.contains('toast-error') || /error|failed|invalid/i.test(msg)) {
+                return { ok: false, msg: msg || 'Add Arrear failed.' };
+              }
+              if (t.classList.contains('toast-success') || /success|added|saved/i.test(msg)) {
+                return { ok: true, msg };
+              }
+            }
+            if (!this.findOpenAddArrearDrawer()) {
+              return { ok: true, msg: 'Add Arrear drawer closed' };
+            }
+            return null;
+          },
+          Math.min(this.config.waitTimeoutMs, 12000),
+          120,
+          runId
+        );
+
+        if (!arrearOutcome || !arrearOutcome.ok) {
+          throw new Error(arrearOutcome?.msg || `Timed out waiting for Add Arrear confirmation on ${rec.unitKey}.`);
+        }
+        this.addLog(`Add Arrear saved for ${rec.unitKey}.`, 'success');
+      }
+
+      // Step 4: Menu -> Submit
+      await this.sleep(Math.min(Math.max(this.config.settleMs, 20), 400));
+      let rowForSubmit = this.findMatchedSearchRow(rec.unit);
+      if (!rowForSubmit) {
+        rowForSubmit = await this.searchPropertyOnSearchPage(rec.unit, runId);
+      }
+
+      const remarks = String(this.config.submitRemarks || 'Verified and submitted').trim() || 'Verified and submitted';
+
+      if (!this.config.autoSubmitAfterArrear) {
+        if (options?.keepRunOpen) {
+          rec.arrearStatus = 'filled';
+          rec.arrearError = undefined;
+          rec.arrearNotes = alreadyExists ? 'Arrears exist; Submit pending' : 'Arrears added; Submit pending';
+          rec.arrearUpdatedAt = Date.now();
+          this.saveBulkState();
+          this.renderBulkQueue();
+          return 'filled';
+        }
+
+        await this.openRowMenuAndClickItem(rowForSubmit, 'Submit', runId);
+        const popup = await this.waitForCondition(() => this.findOpenSubmitSwal(), 6000, 100, runId);
+        if (!popup) {
+          throw new Error(`Submit confirmation modal did not open for ${rec.unitKey}.`);
+        }
+        const remarksEl = popup.querySelector('textarea#swal2-textarea, textarea') as HTMLTextAreaElement | null;
+        if (remarksEl) {
+          this.writeNativeInputValue(remarksEl, remarks, false);
+        }
+        rec.arrearStatus = 'filled';
+        rec.arrearError = undefined;
+        rec.arrearNotes = 'Arrears saved; Submit modal opened for confirmation';
+        rec.arrearUpdatedAt = Date.now();
+        this.saveBulkState();
+        this.renderBulkQueue();
+        if (ownsRun) {
+          this.endRun(
+            'done',
+            `Arrears saved & Submit confirmation opened for ${rec.unitKey}. Click Submit to confirm.`,
+            'ok'
+          );
+        }
+        return 'filled';
+      }
+
+      // Auto-Submit enabled: open modal, fill remarks, click Submit confirm, wait for closure/toast
+      const beforeSubmitToasts = new Set(this.getToastElements());
+      await this.openRowMenuAndClickItem(rowForSubmit, 'Submit', runId);
+      const popup = await this.waitForCondition(() => this.findOpenSubmitSwal(), 6000, 100, runId);
+      if (!popup) {
+        throw new Error(`Submit confirmation modal did not open for ${rec.unitKey}.`);
+      }
+      const remarksEl = popup.querySelector('textarea#swal2-textarea, textarea') as HTMLTextAreaElement | null;
+      if (remarksEl) {
+        this.writeNativeInputValue(remarksEl, remarks, false);
+      }
+      const confirmBtn = popup.querySelector('button.swal2-confirm') as HTMLButtonElement | null;
+      if (!confirmBtn) {
+        throw new Error('Submit confirmation button (button.swal2-confirm) not found in modal.');
+      }
+      HiptPropertyRunner.realClick(confirmBtn);
+
+      const submitOutcome = await this.waitForCondition(
+        () => {
+          const freshToasts = this.getToastElements().filter((t) => !beforeSubmitToasts.has(t));
+          for (const t of freshToasts) {
+            const msg = String(t.textContent || '').trim();
+            if (t.classList.contains('toast-error') || /error|failed|invalid/i.test(msg)) {
+              return { ok: false, msg: msg || 'Submit failed.' };
+            }
+            if (t.classList.contains('toast-success') || /success|submitted/i.test(msg)) {
+              return { ok: true, msg };
+            }
+          }
+          if (!this.findOpenSubmitSwal()) {
+            return { ok: true, msg: 'Submit modal closed' };
+          }
+          return null;
+        },
+        Math.min(this.config.waitTimeoutMs, 12000),
+        120,
+        runId
+      );
+
+      if (!submitOutcome || !submitOutcome.ok) {
+        throw new Error(submitOutcome?.msg || `Timed out waiting for Submit confirmation on ${rec.unitKey}.`);
+      }
+
+      this.markRecordArrearDone(
+        rec,
+        alreadyExists ? 'Arrears existed & Property submitted' : 'Arrear added & Property submitted'
+      );
+      this.saveBulkState();
+      this.renderBulkQueue();
+      if (ownsRun && !options?.keepRunOpen) {
+        this.endRun('done', `Arrears added & Property submitted for ${rec.unitKey}.`, 'ok');
+      }
+      return 'saved';
+    } catch (err: any) {
+      if (err instanceof HiptAbortedError || this.activeRunId !== runId) {
+        return 'error';
+      }
+      rec.arrearStatus = 'error';
+      rec.arrearError = err?.message || String(err);
+      rec.arrearUpdatedAt = Date.now();
+      this.saveBulkState();
+      this.renderBulkQueue();
+      if (ownsRun && !options?.keepRunOpen) {
+        this.handleRunError(runId, err);
+      } else {
+        this.addLog(`Arrear error on ${rec.unitKey}: ${rec.arrearError}`, 'error');
+        this.setStatus(`Arrear error (${rec.unitKey}): ${rec.arrearError}`, 'error');
+      }
+      return 'error';
+    }
+  }
+
+  public async startBulkArrearCurrent(): Promise<void> {
+    if (this.activeRunId) return;
+    if (this.config.autonomousBulkMode) {
+      await this.startAutonomousArrearRun();
+      return;
+    }
+    const rec = this.getActiveRecord();
+    if (!rec) {
+      this.setStatus('Upload an Excel/CSV file first.', 'warn');
+      return;
+    }
+    const ledgerKey = normalizeUnitKey(rec.unitKey);
+    const alreadyDone =
+      rec.arrearStatus === 'saved' || (ledgerKey !== '' && Boolean(this.arrearLedger[ledgerKey]));
+    if (!this.isRecordPendingArrear(rec)) {
+      const unitDesc = `${rec.unitKey || `Row #${rec.rowNumbers.join(',')}`}`;
+      const reasonMsg = alreadyDone
+        ? `Unit ${unitDesc} already has Arrear & Submit marked DONE. Run it again anyway?`
+        : rec.status !== 'saved'
+        ? `Unit ${unitDesc} does not have Feed Status = Done yet. Run Arrears anyway?`
+        : `Unit ${unitDesc} has Arrear status "${formatStatusForSheet(rec.arrearStatus || 'pending')}". Run it anyway?`;
+      const confirmed =
+        typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(reasonMsg)
+          : false;
+      if (!confirmed) {
+        this.setStatus(`Skipped ${unitDesc}. Select a Feed=Done / Arrear=Pending unit.`, 'warn');
+        return;
+      }
+    }
+    this.readStaticInputsIntoConfig();
+    this.saveConfig();
+    await this.processUnitArrearsAndSubmit(rec);
+  }
+
+  public async startAutonomousArrearRun(): Promise<void> {
+    if (this.activeRunId) return;
+    if (this.bulkState.records.length === 0) {
+      this.setStatus('Upload an Excel/CSV file first.', 'warn');
+      return;
+    }
+    const curUrl = typeof window !== 'undefined' ? window.location.href : '';
+    if (!isHiptPropertySearchUrl(curUrl)) {
+      this.setAutonomousActive(false);
+      this.setStatus('Open HIPT Property Search page to run Arrears & Submit batch.', 'error');
+      return;
+    }
+
+    this.readStaticInputsIntoConfig();
+    if (this.findNextPendingArrearIndex() < 0) {
+      this.setAutonomousActive(false);
+      this.setStatus('No units ready for Arrears & Submit (requires Feed=Done & Arrear=Pending).', 'ok');
+      return;
+    }
+
+    this.setAutonomousActive(true);
+    const id = this.beginRun();
+    let processedCount = 0;
+
+    try {
+      while (this.activeRunId === id && this.autonomousActive) {
+        this.checkRunActive(id);
+        const nextIdx = this.findNextPendingArrearIndex();
+        if (nextIdx < 0) break;
+
+        this.bulkState.activeIndex = nextIdx;
+        const rec = this.bulkState.records[nextIdx];
+        this.saveBulkState();
+        this.renderBulkQueue();
+
+        const outcome = await this.processUnitArrearsAndSubmit(rec, id, {
+          forceAutoSaveArrears: true,
+          keepRunOpen: true,
+        });
+        if (outcome === 'error') {
+          this.setAutonomousActive(false);
+          this.endRun('error', `Stopped on ${rec.unitKey}: ${rec.arrearError || 'Arrear step failed.'}`, 'error');
+          return;
+        }
+
+        processedCount++;
+        if (this.findNextPendingArrearIndex() >= 0) {
+          const delayMs = Math.max(this.config.interUnitDelayMs ?? DEFAULT_HIPT_STATIC_CONFIG.interUnitDelayMs, 100);
+          await this.sleep(delayMs);
+          this.checkRunActive(id);
+        }
+      }
+
+      if (this.activeRunId === id) {
+        this.setAutonomousActive(false);
+        this.endRun(
+          'done',
+          `Arrears batch finished (${processedCount} unit${processedCount === 1 ? '' : 's'} processed).`,
+          'ok'
+        );
+      }
+    } catch (err: any) {
+      if (err instanceof HiptAbortedError || this.activeRunId !== id) return;
+      this.setAutonomousActive(false);
+      this.handleRunError(id, err);
+    }
+  }
+
+  private handleMarkArrearSavedAndNext(): void {
+    const rec = this.getActiveRecord();
+    if (!rec) return;
+    this.markRecordArrearDone(rec, 'Marked Done manually');
+    const next = this.findNextPendingArrearIndex();
+    if (next >= 0) {
+      this.bulkState.activeIndex = next;
+      const nextRec = this.bulkState.records[next];
+      this.setStatus(`Moved to ${nextRec.unitKey || `Row #${nextRec.rowNumbers.join(',')}`}.`, 'ok');
+    } else {
+      this.setStatus('All Feed=Done units have Arrear & Submit marked Done!', 'ok');
+    }
+    this.saveBulkState();
+    this.renderBulkQueue();
+  }
+
   private handleMarkSavedAndNext(): void {
     const rec = this.getActiveRecord();
     if (!rec) return;
@@ -3706,7 +4582,9 @@ export class HiptPropertyRunner {
         activeIndex: 0,
       };
       const { restoredDoneCount } = this.reconcileRecordsWithLedger(this.bulkState.records);
-      const nextPending = this.findNextPendingIndex();
+      this.reconcileArrearsWithLedger(this.bulkState.records);
+      const nextPending =
+        this.bulkWorkflow === 'arrear' ? this.findNextPendingArrearIndex() : this.findNextPendingIndex();
       this.bulkState.activeIndex = nextPending >= 0 ? nextPending : 0;
 
       this.saveBulkState();
@@ -3857,6 +4735,8 @@ export class HiptPropertyRunner {
     this.primaryActionBtn.addEventListener('click', () => {
       if (this.mode === 'single') {
         this.startSingleFill();
+      } else if (this.bulkWorkflow === 'arrear') {
+        this.startBulkArrearCurrent();
       } else {
         this.startBulkFillCurrent();
       }
@@ -4113,7 +4993,9 @@ export class HiptPropertyRunner {
           groupByPropertyNo: this.config.groupByPropertyNo,
         });
         const { restoredDoneCount } = this.reconcileRecordsWithLedger(this.bulkState.records);
-        const nextPending = this.findNextPendingIndex();
+        this.reconcileArrearsWithLedger(this.bulkState.records);
+        const nextPending =
+          this.bulkWorkflow === 'arrear' ? this.findNextPendingArrearIndex() : this.findNextPendingIndex();
         this.bulkState.activeIndex = nextPending >= 0 ? nextPending : 0;
         const suffix = restoredDoneCount > 0 ? ` (${restoredDoneCount} already Done)` : '';
         this.setStatus(`Switched to "${sheetName}" (${this.bulkState.records.length} unit(s)${suffix}).`, 'ok');
@@ -4132,7 +5014,9 @@ export class HiptPropertyRunner {
           groupByPropertyNo: this.config.groupByPropertyNo,
         });
         this.reconcileRecordsWithLedger(this.bulkState.records);
-        const nextPending = this.findNextPendingIndex();
+        this.reconcileArrearsWithLedger(this.bulkState.records);
+        const nextPending =
+          this.bulkWorkflow === 'arrear' ? this.findNextPendingArrearIndex() : this.findNextPendingIndex();
         this.bulkState.activeIndex = nextPending >= 0 ? nextPending : 0;
         this.saveBulkState();
         this.renderBulkQueue();
@@ -4154,9 +5038,31 @@ export class HiptPropertyRunner {
 
     this.queueListEl = this.el('div', { className: 'queue-list' });
 
+    const wfFeedBtn = this.el('button', { className: 'tab', text: 'Feed Units', type: 'button' });
+    const wfArrearBtn = this.el('button', { className: 'tab', text: 'Arrears & Submit', type: 'button' });
+    this.wfFeedTabBtn = wfFeedBtn;
+    this.wfArrearTabBtn = wfArrearBtn;
+    wfFeedBtn.addEventListener('click', () => {
+      if (this.phase === 'running') return;
+      this.bulkWorkflow = 'feed';
+      this.saveBulkWorkflow();
+      this.renderMode();
+      this.renderBulkQueue();
+    });
+    wfArrearBtn.addEventListener('click', () => {
+      if (this.phase === 'running') return;
+      this.bulkWorkflow = 'arrear';
+      this.saveBulkWorkflow();
+      this.renderMode();
+      this.renderBulkQueue();
+    });
+    const wfTabs = this.el('div', { className: 'tabs' }, wfFeedBtn, wfArrearBtn);
+
     const runAllBtn = this.el('button', { className: 'btn primary sm', text: 'Run All Pending', type: 'button' });
     const verifyBtn = this.el('button', { className: 'btn secondary sm', text: 'Verify Row', type: 'button' });
     const markSavedBtn = this.el('button', { className: 'btn secondary sm', text: 'Mark Done & Next', type: 'button' });
+    const runAllArrearsBtn = this.el('button', { className: 'btn primary sm', text: 'Run All Arrears', type: 'button' });
+    const markArrearDoneBtn = this.el('button', { className: 'btn secondary sm', text: 'Mark Arrear Done', type: 'button' });
     const exportCsvBtn = this.el('button', { className: 'btn secondary sm', text: 'Export CSV', type: 'button' });
     const exportBtn = this.el('button', { className: 'btn secondary sm', text: 'Export XLSX', type: 'button' });
     const clearBtn = this.el('button', { className: 'btn secondary sm', text: 'Clear Queue', type: 'button' });
@@ -4164,6 +5070,10 @@ export class HiptPropertyRunner {
     runAllBtn.addEventListener('click', () => {
       void this.startAutonomousBulkRun();
     });
+    runAllArrearsBtn.addEventListener('click', () => {
+      void this.startAutonomousArrearRun();
+    });
+    markArrearDoneBtn.addEventListener('click', () => this.handleMarkArrearSavedAndNext());
 
     verifyBtn.addEventListener('click', () => {
       const rec = this.getActiveRecord();
@@ -4215,12 +5125,9 @@ export class HiptPropertyRunner {
       this.setStatus('Cleared active queue (permanent Done history stays protected).', 'neutral');
     });
 
-    pane.append(
-      fileInput,
-      this.el('div', { className: 'btn-row' }, uploadBtn, linkCsvBtn, tplBtn),
-      this.fileLabelEl,
-      this.csvLinkLabelEl,
-      this.sheetWrapEl,
+    const feedControls = this.el(
+      'div',
+      { className: 'stack' },
       groupCb,
       this.makeCheckboxField('clickAddOwner', 'Click Owner "Add" button automatically'),
       this.makeCheckboxField('clickAddOccupier', 'Click Occupier "Add" button automatically'),
@@ -4243,9 +5150,36 @@ export class HiptPropertyRunner {
         });
         return autoRow;
       })(),
+      this.el('div', { className: 'btn-row' }, runAllBtn, verifyBtn, markSavedBtn)
+    );
+    this.feedControlsEl = feedControls;
+
+    const arrearControls = this.el(
+      'div',
+      { className: 'stack' },
+      this.el('p', {
+        className: 'desc',
+        text: 'On Property Search: fills 6-year Demand/Recovery (2020-21..2025-26) for Feed=Done units, then opens Submit.',
+      }),
+      this.makeCheckboxField('autoSaveArrears', 'Auto-click "Add Arrear" after 12/12 verification'),
+      this.makeCheckboxField('autoSubmitAfterArrear', 'Auto-Submit property after Add Arrear'),
+      this.makeTextField('submitRemarks', 'Submit Remarks'),
+      this.el('div', { className: 'btn-row' }, runAllArrearsBtn, markArrearDoneBtn)
+    );
+    this.arrearControlsEl = arrearControls;
+
+    pane.append(
+      fileInput,
+      this.el('div', { className: 'btn-row' }, uploadBtn, linkCsvBtn, tplBtn),
+      this.fileLabelEl,
+      this.csvLinkLabelEl,
+      this.sheetWrapEl,
+      wfTabs,
+      feedControls,
+      arrearControls,
       statsGrid,
       this.queueListEl,
-      this.el('div', { className: 'btn-row' }, runAllBtn, verifyBtn, markSavedBtn, exportCsvBtn, exportBtn, clearBtn)
+      this.el('div', { className: 'btn-row' }, exportCsvBtn, exportBtn, clearBtn)
     );
     return pane;
   }
@@ -4402,13 +5336,22 @@ export class HiptPropertyRunner {
 
   private renderMode(): void {
     const isSingle = this.mode === 'single';
+    const isArrear = this.bulkWorkflow === 'arrear';
     this.singleTabBtn?.classList.toggle('active', isSingle);
     this.bulkTabBtn?.classList.toggle('active', !isSingle);
+    this.wfFeedTabBtn?.classList.toggle('active', !isArrear);
+    this.wfArrearTabBtn?.classList.toggle('active', isArrear);
     if (this.singlePaneEl) this.singlePaneEl.hidden = !isSingle;
     if (this.bulkPaneEl) this.bulkPaneEl.hidden = isSingle;
+    if (this.feedControlsEl) this.feedControlsEl.hidden = isArrear;
+    if (this.arrearControlsEl) this.arrearControlsEl.hidden = !isArrear;
     if (this.primaryActionBtn) {
       this.primaryActionBtn.textContent = isSingle
         ? 'Fill Static'
+        : isArrear
+        ? this.config.autonomousBulkMode
+          ? 'Run All Arrears'
+          : 'Run Current Arrear'
         : this.config.autonomousBulkMode
         ? 'Run All Pending'
         : 'Fill Current Row';
@@ -4434,8 +5377,12 @@ export class HiptPropertyRunner {
       this.sheetWrapEl.hidden = sheetNames.length <= 1;
     }
 
+    const isArrear = this.bulkWorkflow === 'arrear';
     const counts: Record<string, number> = { total: records.length, pending: 0, filled: 0, saved: 0, error: 0, skipped: 0 };
-    for (const r of records) counts[r.status] = (counts[r.status] || 0) + 1;
+    for (const r of records) {
+      const st = isArrear ? r.arrearStatus || 'pending' : r.status;
+      counts[st] = (counts[st] || 0) + 1;
+    }
     for (const [k, v] of Object.entries(counts)) {
       if (this.statsEls[k]) this.statsEls[k].textContent = String(v);
     }
@@ -4451,6 +5398,20 @@ export class HiptPropertyRunner {
 
     records.forEach((rec, idx) => {
       const ownerSummary = rec.unit.owners.map((o) => o.name).filter(Boolean).join(', ') || 'No owner';
+      const pinNote = rec.unit.systemPin ? ` · ${rec.unit.systemPin}` : '';
+      const arrSt = rec.arrearStatus || 'pending';
+      const badgeGroup = this.el(
+        'div',
+        { className: 'badge-group' },
+        this.el('span', {
+          className: `badge ${rec.status}`,
+          text: `F:${rec.status === 'saved' ? 'Done' : rec.status === 'skipped' ? 'Skip' : rec.status}`,
+        }),
+        this.el('span', {
+          className: `badge ${arrSt}`,
+          text: `A:${arrSt === 'saved' ? 'Done' : arrSt === 'skipped' ? 'Skip' : arrSt}`,
+        })
+      );
       const item = this.el(
         'div',
         { className: `queue-item${idx === activeIndex ? ' active' : ''}` },
@@ -4463,13 +5424,10 @@ export class HiptPropertyRunner {
           }),
           this.el('div', {
             className: 'queue-sub',
-            text: `${ownerSummary} (${rec.unit.owners.length}O / ${rec.unit.occupiers.length}Occ)`,
+            text: `${ownerSummary} (${rec.unit.owners.length}O / ${rec.unit.occupiers.length}Occ)${pinNote}`,
           })
         ),
-        this.el('span', {
-          className: `badge ${rec.status}`,
-          text: rec.status === 'saved' ? 'Done' : rec.status === 'skipped' ? 'Skipped' : rec.status,
-        })
+        badgeGroup
       );
       item.addEventListener('click', () => {
         this.bulkState.activeIndex = idx;

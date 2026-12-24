@@ -15,7 +15,9 @@ import {
   DEFAULT_HIPT_STATIC_CONFIG,
   formatCnicDashed,
   formatStatusForSheet,
+  HIPT_ARREAR_YEARS,
   HIPT_DROPDOWN_CATALOG,
+  normalizeArrearAmount,
   normalizeCnicDigits,
   normalizePositiveAreaValue,
   parseRowsToHiptUnits,
@@ -224,6 +226,42 @@ function matchesSelector(el: MockNode, sel: string): boolean {
   }
   if (sel === 'button.btn-success') {
     return el.tagName === 'BUTTON' && el.classList.contains('btn-success');
+  }
+  if (sel.includes(' ')) {
+    const parts = sel.trim().split(/\s+/);
+    const tail = parts[parts.length - 1];
+    if (!matchesSelector(el, tail)) return false;
+    let cur = el.parent;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      while (cur && !matchesSelector(cur, parts[i])) {
+        cur = cur.parent;
+      }
+      if (!cur) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+  if (sel.startsWith('[') && sel.endsWith(']') && !sel.slice(1, -1).includes('[')) {
+    const inner = sel.slice(1, -1);
+    const subMatch = /^([a-zA-Z0-9_-]+)\*="([^"]+)"$/.exec(inner);
+    if (subMatch) {
+      return (el.getAttribute(subMatch[1]) || '').includes(subMatch[2]);
+    }
+    const eqMatch = /^([a-zA-Z0-9_-]+)="([^"]*)"$/.exec(inner);
+    if (eqMatch) {
+      return (el.getAttribute(eqMatch[1]) || '') === eqMatch[2];
+    }
+    return el.getAttribute(inner) !== null;
+  }
+  // General compound selector support (tag, #id, .cls, [attr="val"])
+  const compoundMatch = /^([a-zA-Z0-9_-]+)?((?:#[a-zA-Z0-9_-]+|\.[a-zA-Z0-9_-]+|\[[^\]]+\])+)$/.exec(sel);
+  if (compoundMatch) {
+    const [, tag, rest] = compoundMatch;
+    const tokens = rest.match(/#[a-zA-Z0-9_-]+|\.[a-zA-Z0-9_-]+|\[[^\]]+\]/g) || [];
+    if (tokens.length > 1 || tag) {
+      if (tag && el.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+      return tokens.every((tok) => matchesSelector(el, tok));
+    }
   }
   if (sel.startsWith('#')) return el.id === sel.slice(1);
   if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
@@ -475,8 +513,9 @@ describe('HIPT Schema, Dropdown Catalog & Excel/CSV Parser', () => {
     expect(exportWb.SheetNames).toEqual(['HIPT Status']);
     const exportRows = XLSX.utils.sheet_to_json(exportWb.Sheets['HIPT Status'], { header: 1 });
     expect(exportRows[1][0]).toBe('V-8-1');
-    expect(exportRows[1][2]).toBe('Done');
-    expect(exportRows[1][6]).toBe('201');
+    expect(exportRows[1][3]).toBe('Done');
+    expect(exportRows[1][4]).toBe('Pending');
+    expect(exportRows[1][10]).toBe('201');
   });
 
   it('keeps distinct PIN units separate across clusters sharing Property No and round-trips Status in CSV', () => {
@@ -1839,4 +1878,522 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       (runner as any).fillDcRateSection(unitWithDefaultSq, undefined)
     ).rejects.toThrow(/Option "64" not found in Square No\. Available: 16/);
   }, 20000);
+});
+
+describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property Search Submit Flow', () => {
+  afterEach(() => {
+    HiptPropertyRunner.resetForTests();
+    vi.restoreAllMocks();
+  });
+
+  it('parses Feed Status, Arrear & Submit Status, HIPT System PIN, and all 12 yearly arrear columns with comma stripping', () => {
+    expect(normalizeArrearAmount('12,450')).toBe('12450');
+    expect(normalizeArrearAmount('')).toBe('0');
+    expect(normalizeArrearAmount('-50')).toBe('0');
+    expect(normalizeArrearAmount('0')).toBe('0');
+
+    const headers = [
+      'PIN',
+      'Feed Status',
+      'Arrear & Submit Status',
+      'Serial No',
+      'Property No',
+      'HIPT System PIN',
+      ...HIPT_ARREAR_YEARS.flatMap((fy) => [`Net Payable Tax ${fy}`, `Amount Paid ${fy}`]),
+    ];
+    const row1 = [
+      'V-9-1',
+      'Done',
+      'Pending',
+      '16',
+      '1',
+      'PH-060230205010-16',
+      '4,115', '0',
+      '5,029', '0',
+      '5,300', '5,300',
+      '5,800', '0',
+      '6,332', '23,269',
+      '7,100', '',
+    ];
+    const row2 = [
+      'V-9-2',
+      'Pending',
+      'Pending',
+      '17',
+      '2',
+      '',
+      '', '', '', '', '', '', '', '', '', '', '', '',
+    ];
+
+    const records = parseRowsToHiptUnits([headers, row1, row2]);
+    expect(records).toHaveLength(2);
+    expect(records[0].status).toBe('saved');
+    expect(records[0].arrearStatus).toBe('pending');
+    expect(records[0].unit.systemPin).toBe('PH-060230205010-16');
+    expect(records[0].unit.arrears).toEqual([
+      { year: '2020-21', demand: '4115', recovery: '0' },
+      { year: '2021-22', demand: '5029', recovery: '0' },
+      { year: '2022-23', demand: '5300', recovery: '5300' },
+      { year: '2023-24', demand: '5800', recovery: '0' },
+      { year: '2024-25', demand: '6332', recovery: '23269' },
+      { year: '2025-26', demand: '7100', recovery: '0' },
+    ]);
+    expect(records[1].status).toBe('pending');
+    expect(records[1].arrearStatus).toBe('pending');
+    expect(records[1].unit.systemPin).toBeUndefined();
+    expect(records[1].unit.arrears?.every((a) => a.demand === '0' && a.recovery === '0')).toBe(true);
+
+    // Export CSV updates both status columns independently
+    records[0].arrearStatus = 'saved';
+    const csv = buildUpdatedHiptCsv([headers, row1, row2], records);
+    const lines = csv.split('\r\n');
+    expect(lines[0]).toContain('Feed Status,Arrear & Submit Status');
+    expect(lines[1].startsWith('V-9-1,Done,Done,')).toBe(true);
+    expect(lines[2].startsWith('V-9-2,Pending,Pending,')).toBe(true);
+
+    // Export XLSX includes PIN, HIPT System PIN, Feed Status, and Arrear & Submit Status
+    const wb = buildHiptStatusExportWorkbook(records);
+    const parsed = parseWorkbookToTable(workbookToUint8Array(wb));
+    expect(parsed.rows[0].slice(0, 5)).toEqual([
+      'PIN',
+      'HIPT System PIN',
+      'Rows',
+      'Feed Status',
+      'Arrear & Submit Status',
+    ]);
+    expect(parsed.rows[1].slice(0, 5)).toEqual(['V-9-1', 'PH-060230205010-16', '2', 'Done', 'Done']);
+  });
+
+  function setupMockPropertySearchDom(options?: {
+    rowsData?: Array<{ pin: string; serialNo: string }>;
+    arrearAlreadyExists?: boolean;
+  }) {
+    const rowsData = options?.rowsData ?? [{ pin: 'PH-060230205010-16', serialNo: '16' }];
+    const state = {
+      arrearSubmitClicks: 0,
+      arrearSubmittedValues: [] as Array<{ year: string; demand: string; recovery: string }>,
+      submitConfirmClicks: 0,
+      submitRemarksCaptured: '',
+      statusSelected: '',
+      lastSearchedPin: '',
+    };
+
+    const body = makeMockNode('body');
+    const doc = {
+      body,
+      activeElement: body,
+      createElement: (tag: string) => makeMockNode(tag),
+      createTextNode: (text: string) => makeMockNode('#text', {}, text),
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+      getElementById: (id: string) => body.querySelectorAll(`#${id}`)[0] || null,
+    };
+    const win = {
+      location: { href: 'http://116.0.52.43:90/PunjabHighway/main/property/propertySearch' },
+      confirm: () => true,
+      getComputedStyle: (el: any) => ({
+        display: el?.style?.display || 'block',
+        visibility: el?.style?.visibility || 'visible',
+      }),
+    };
+
+    const addToast = (cls: string, text: string) => {
+      const t = makeMockNode('div', { class: `toast ${cls}` }, text);
+      body.appendChild(t);
+    };
+
+    // Show Search Options toggle
+    const toggle = makeMockNode('a', { class: 'd-sm-flex text-navy px-1' }, 'Show Search Options');
+    body.appendChild(toggle);
+
+    // Search Options bottom offcanvas drawer
+    const searchDrawer = makeMockNode('div', { class: 'offcanvas offcanvas-bottom bg-light' });
+    const pinInput = makeMockNode('input', { formcontrolname: 'pin', type: 'text' });
+    const serialInput = makeMockNode('input', { formcontrolname: 'serialNo', type: 'number' });
+    const statusCol = makeMockNode('div', { class: 'col-md-3' });
+    statusCol.appendChild(makeMockNode('label', {}, 'Status'));
+    const statusNg = createMockNgSelect('searchStatus', ['Approved', 'Newly Added', 'Submitted']);
+    statusNg.addEventListener('change', () => {
+      state.statusSelected = HiptPropertyRunner.readNgSelectDisplayText(statusNg);
+    });
+    statusCol.appendChild(statusNg);
+
+    const pt10Col = makeMockNode('div', { class: 'col-md-3' });
+    pt10Col.appendChild(makeMockNode('label', {}, 'Pt10 Status'));
+    const pt10Ng = createMockNgSelect('pt10Status', ['Pending', 'Approved']);
+    pt10Col.appendChild(pt10Ng);
+
+    const clearBtn = makeMockNode('button', { type: 'button', class: 'btn btn-primary btn-sm' }, 'Clear Filter');
+    clearBtn.addEventListener('click', () => {
+      pinInput.value = '';
+      serialInput.value = '';
+    });
+    const searchBtn = makeMockNode('button', { type: 'button', class: 'btn btn-success btn-sm' }, 'Search');
+    const closeSearchBtn = makeMockNode('button', { type: 'button', class: 'btn btn-dark btn-sm' }, 'Close');
+    closeSearchBtn.addEventListener('click', () => {
+      searchDrawer.classList.remove('show');
+    });
+
+    searchDrawer.appendChild(pinInput);
+    searchDrawer.appendChild(serialInput);
+    searchDrawer.appendChild(statusCol);
+    searchDrawer.appendChild(pt10Col);
+    searchDrawer.appendChild(clearBtn);
+    searchDrawer.appendChild(searchBtn);
+    searchDrawer.appendChild(closeSearchBtn);
+    body.appendChild(searchDrawer);
+
+    toggle.addEventListener('click', () => {
+      searchDrawer.classList.add('show');
+    });
+
+    // AG Grid container
+    const grid = makeMockNode('div', { class: 'ag-center-cols-container' });
+    body.appendChild(grid);
+
+    const clearTippyMenus = () => {
+      body.children = body.children.filter((c) => c.tagName !== 'TIPPY-BOX');
+    };
+
+    const openTippyForRow = (rowPin: string) => {
+      clearTippyMenus();
+      const tippy = makeMockNode('tippy-box', { role: 'tooltip' });
+      const content = makeMockNode('div', { class: 'tippy-content', 'data-state': 'visible' });
+      const menu = makeMockNode('div', { class: 'dropdown-menu' });
+
+      const addArrearItem = makeMockNode('a', { class: 'dropdown-item' }, 'Add Arrear');
+      addArrearItem.addEventListener('click', () => {
+        clearTippyMenus();
+        if (options?.arrearAlreadyExists) {
+          addToast('toast-warning', 'Manual arrear already exists for this property');
+          return;
+        }
+        openAddArrearDrawer();
+      });
+
+      const submitItem = makeMockNode('a', { class: 'dropdown-item' }, 'Submit');
+      submitItem.addEventListener('click', () => {
+        clearTippyMenus();
+        openSubmitSwal(rowPin);
+      });
+
+      menu.appendChild(addArrearItem);
+      menu.appendChild(submitItem);
+      content.appendChild(menu);
+      tippy.appendChild(content);
+      body.appendChild(tippy);
+    };
+
+    const openAddArrearDrawer = () => {
+      const existing = body.querySelector('div.offcanvas.offcanvas-end.show');
+      if (existing) return;
+      const drawer = makeMockNode('div', { class: 'offcanvas offcanvas-end show' });
+      drawer.appendChild(makeMockNode('h5', { id: 'offcanvasRightLabel' }, 'Add Arrear'));
+      const formArr = makeMockNode('div', { formarrayname: 'arrears' });
+      const rowRefs: Array<{ year: string; demand: MockNode; recovery: MockNode }> = [];
+
+      const submitArrearBtn = makeMockNode('button', { type: 'submit', class: 'btn btn-success' }, 'Add Arrear');
+      submitArrearBtn.disabled = true;
+
+      const refreshValid = () => {
+        submitArrearBtn.disabled = rowRefs.some((r) => r.demand.value === '' || r.recovery.value === '');
+      };
+
+      for (const fy of HIPT_ARREAR_YEARS) {
+        const row = makeMockNode('div', { class: 'row align-items-center' });
+        row.appendChild(makeMockNode('span', { class: 'fw-bold' }, fy));
+        const dIn = makeMockNode('input', { type: 'number', formcontrolname: 'payableAmount', placeholder: 'Demand' });
+        const rIn = makeMockNode('input', { type: 'number', formcontrolname: 'paidAmount', placeholder: 'Recovery' });
+        dIn.addEventListener('input', refreshValid);
+        rIn.addEventListener('input', refreshValid);
+        row.appendChild(dIn);
+        row.appendChild(rIn);
+        formArr.appendChild(row);
+        rowRefs.push({ year: fy, demand: dIn, recovery: rIn });
+      }
+
+      submitArrearBtn.addEventListener('click', () => {
+        if (submitArrearBtn.disabled) return;
+        state.arrearSubmitClicks++;
+        state.arrearSubmittedValues = rowRefs.map((r) => ({
+          year: r.year,
+          demand: r.demand.value,
+          recovery: r.recovery.value,
+        }));
+        drawer.classList.remove('show');
+        body.children = body.children.filter((c) => c !== drawer);
+        addToast('toast-success', 'Arrears added successfully');
+      });
+
+      drawer.appendChild(formArr);
+      drawer.appendChild(submitArrearBtn);
+      body.appendChild(drawer);
+    };
+
+    const openSubmitSwal = (_rowPin: string) => {
+      const popup = makeMockNode('div', { class: 'swal2-popup swal2-modal swal2-icon-question swal2-show' });
+      const ta = makeMockNode('textarea', { id: 'swal2-textarea', class: 'swal2-textarea', placeholder: 'Enter your Remarks...' });
+      const confirmBtn = makeMockNode('button', { type: 'button', class: 'swal2-confirm swal2-styled' }, 'Submit');
+      confirmBtn.addEventListener('click', () => {
+        state.submitConfirmClicks++;
+        state.submitRemarksCaptured = ta.value;
+        popup.classList.remove('swal2-show');
+        body.children = body.children.filter((c) => c !== popup);
+        addToast('toast-success', 'Property submitted successfully');
+      });
+      popup.appendChild(ta);
+      popup.appendChild(confirmBtn);
+      body.appendChild(popup);
+    };
+
+    const renderRows = (pinFilter: string) => {
+      grid.children.length = 0;
+      const filtered = rowsData.filter(
+        (r) => !pinFilter || r.pin.toLowerCase() === pinFilter.trim().toLowerCase()
+      );
+      for (const item of filtered) {
+        const row = makeMockNode('div', { role: 'row' });
+        row.appendChild(makeMockNode('div', { 'col-id': 'pin' }, item.pin));
+        row.appendChild(makeMockNode('div', { 'col-id': 'serialNo' }, item.serialNo));
+        // Mirror live AG Grid quirk: action cell sits at DOM index 6 BEFORE taxAmount/paidAmount/balance
+        row.appendChild(makeMockNode('div', { 'col-id': 'propertyNo' }, '1'));
+        row.appendChild(makeMockNode('div', { 'col-id': 'ownerName' }, 'Test Owner'));
+        row.appendChild(makeMockNode('div', { 'col-id': 'totalLandAreaInSqYds' }, '120'));
+        row.appendChild(makeMockNode('div', { 'col-id': 'totalCoveredAreaSqFt' }, '500'));
+        const actionCell = makeMockNode('div', { 'col-id': 'action' });
+        const menuBtn = makeMockNode('button', { type: 'button', class: 'btn btn-primary btn-sm menuBtn' }, 'Menu');
+        menuBtn.addEventListener('click', () => openTippyForRow(item.pin));
+        actionCell.appendChild(menuBtn);
+        row.appendChild(actionCell);
+        row.appendChild(makeMockNode('div', { 'col-id': 'taxAmount' }, '0'));
+        row.appendChild(makeMockNode('div', { 'col-id': 'paidAmount' }, '0'));
+        row.appendChild(makeMockNode('div', { 'col-id': 'balance' }, '0'));
+        grid.appendChild(row);
+      }
+    };
+
+    searchBtn.addEventListener('click', () => {
+      state.lastSearchedPin = pinInput.value;
+      renderRows(pinInput.value);
+    });
+
+    (globalThis as any).document = doc;
+    (globalThis as any).window = win;
+    return { state, doc, body };
+  }
+
+  function makeArrearRecord(overrides?: {
+    unitKey?: string;
+    systemPin?: string;
+    status?: 'pending' | 'saved';
+    arrearStatus?: 'pending' | 'saved';
+  }) {
+    return {
+      id: `unit_${overrides?.unitKey || 'V-9-16'}`,
+      unitKey: overrides?.unitKey || 'V-9-16',
+      rowNumbers: [2],
+      status: overrides?.status ?? ('saved' as const),
+      arrearStatus: overrides?.arrearStatus ?? ('pending' as const),
+      unit: {
+        ...DEFAULT_HIPT_STATIC_CONFIG,
+        serialNo: '16',
+        propertyNo: '1',
+        totalLandArea: '120',
+        propertyAddress: '24/WB',
+        owners: [{ name: 'Owner', cnic: '3666666666666' }],
+        occupiers: [],
+        systemPin: overrides?.systemPin ?? 'PH-060230205010-16',
+        arrears: [
+          { year: '2020-21' as const, demand: '4115', recovery: '0' },
+          { year: '2021-22' as const, demand: '5029', recovery: '0' },
+          { year: '2022-23' as const, demand: '5300', recovery: '5300' },
+          { year: '2023-24' as const, demand: '5800', recovery: '0' },
+          { year: '2024-25' as const, demand: '6332', recovery: '23269' },
+          { year: '2025-26' as const, demand: '7100', recovery: '0' },
+        ],
+      },
+    };
+  }
+
+  it('fills & verifies all 12 Add Arrear inputs and pauses before clicking Add Arrear when autoSaveArrears=false', async () => {
+    const { state } = setupMockPropertySearchDom();
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      autoSaveArrears: false,
+      autoSubmitAfterArrear: false,
+    };
+
+    const rec = makeArrearRecord();
+    const result = await runner.processUnitArrearsAndSubmit(rec);
+
+    expect(result).toBe('filled');
+    expect(state.lastSearchedPin).toBe('PH-060230205010-16');
+    expect(state.statusSelected).toBe('Newly Added');
+    expect(state.arrearSubmitClicks).toBe(0);
+    expect(state.submitConfirmClicks).toBe(0);
+    expect(rec.arrearStatus).toBe('filled');
+  }, 15000);
+
+  it('saves arrears and opens Submit confirmation with remarks without clicking Submit when autoSubmitAfterArrear=false', async () => {
+    const { state, doc } = setupMockPropertySearchDom();
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      autoSaveArrears: true,
+      autoSubmitAfterArrear: false,
+      submitRemarks: 'ETI reviewed arrears',
+    };
+
+    const rec = makeArrearRecord();
+    const result = await runner.processUnitArrearsAndSubmit(rec);
+
+    expect(result).toBe('filled');
+    expect(state.arrearSubmitClicks).toBe(1);
+    expect(state.arrearSubmittedValues).toHaveLength(6);
+    expect(state.arrearSubmittedValues[0]).toEqual({ year: '2020-21', demand: '4115', recovery: '0' });
+    expect(state.arrearSubmittedValues[4]).toEqual({ year: '2024-25', demand: '6332', recovery: '23269' });
+    expect(state.submitConfirmClicks).toBe(0);
+    const ta = doc.querySelector('#swal2-textarea')!;
+    expect(ta.value).toBe('ETI reviewed arrears');
+    expect(rec.arrearStatus).toBe('filled');
+  }, 15000);
+
+  it('completes full auto-arrear + auto-submit, persists arrear ledger, and prevents double submission on reload', async () => {
+    const { state } = setupMockPropertySearchDom();
+    const origLs = (globalThis as any).localStorage;
+    const origChrome = (globalThis as any).chrome;
+    const lsMap = new Map<string, string>();
+    const chromeMap = new Map<string, any>();
+
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (lsMap.has(k) ? lsMap.get(k)! : null),
+      setItem: (k: string, v: string) => lsMap.set(k, String(v)),
+      removeItem: (k: string) => lsMap.delete(k),
+    };
+    (globalThis as any).chrome = {
+      storage: {
+        local: {
+          get: (keys: string[], cb: (res: Record<string, any>) => void) => {
+            const out: Record<string, any> = {};
+            for (const k of keys) {
+              if (chromeMap.has(k)) out[k] = JSON.parse(JSON.stringify(chromeMap.get(k)));
+            }
+            cb(out);
+          },
+          set: (items: Record<string, any>, cb?: () => void) => {
+            for (const [k, v] of Object.entries(items)) {
+              chromeMap.set(k, JSON.parse(JSON.stringify(v)));
+            }
+            cb?.();
+          },
+        },
+      },
+    };
+
+    try {
+      HiptPropertyRunner.resetForTests();
+      const runner1 = HiptPropertyRunner.getInstance();
+      (runner1 as any).config = {
+        ...DEFAULT_HIPT_STATIC_CONFIG,
+        settleMs: 5,
+        dropdownReadyDelayMs: 5,
+        gapMs: 5,
+        waitTimeoutMs: 1500,
+        autoSaveArrears: true,
+        autoSubmitAfterArrear: true,
+        submitRemarks: 'Auto submitted',
+      };
+
+      const rec = makeArrearRecord();
+      const res = await runner1.processUnitArrearsAndSubmit(rec);
+      expect(res).toBe('saved');
+      expect(state.arrearSubmitClicks).toBe(1);
+      expect(state.submitConfirmClicks).toBe(1);
+      expect(state.submitRemarksCaptured).toBe('Auto submitted');
+      expect(rec.arrearStatus).toBe('saved');
+      expect(chromeMap.get('autobrow_hipt_arrear_ledger_v1')?.['v-9-16']).toBeTruthy();
+
+      // Reload & ensure arrear ledger blocks reprocessing
+      lsMap.clear();
+      HiptPropertyRunner.resetForTests();
+      const runner2 = HiptPropertyRunner.getInstance();
+      await runner2.hydrateFromExtensionStorage();
+      const freshRec = makeArrearRecord({ status: 'saved', arrearStatus: 'pending' });
+      (runner2 as any).reconcileArrearsWithLedger([freshRec]);
+      expect(freshRec.arrearStatus).toBe('saved');
+    } finally {
+      (globalThis as any).localStorage = origLs;
+      (globalThis as any).chrome = origChrome;
+    }
+  }, 15000);
+
+  it('skips Add Arrear drawer when portal reports arrears already exist and proceeds cleanly to Submit', async () => {
+    const { state } = setupMockPropertySearchDom({ arrearAlreadyExists: true });
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      waitTimeoutMs: 1500,
+      autoSaveArrears: true,
+      autoSubmitAfterArrear: true,
+      submitRemarks: 'Already had arrears',
+    };
+
+    const rec = makeArrearRecord();
+    const res = await runner.processUnitArrearsAndSubmit(rec);
+    expect(res).toBe('saved');
+    expect(state.arrearSubmitClicks).toBe(0);
+    expect(state.submitConfirmClicks).toBe(1);
+    expect(state.submitRemarksCaptured).toBe('Already had arrears');
+    expect(rec.arrearStatus).toBe('saved');
+  }, 15000);
+
+  it('autonomous arrear batch skips Feed!=Done units and processes only Feed=Done && Arrear=Pending', async () => {
+    const { state } = setupMockPropertySearchDom({
+      rowsData: [
+        { pin: 'PH-060230205010-16', serialNo: '16' },
+        { pin: 'PH-060230205010-99', serialNo: '99' },
+      ],
+    });
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      interUnitDelayMs: 10,
+      waitTimeoutMs: 1500,
+      autoSaveArrears: true,
+      autoSubmitAfterArrear: true,
+      submitRemarks: 'Batch submit',
+    };
+
+    const feedPendingRec = makeArrearRecord({ unitKey: 'V-9-99', systemPin: 'PH-060230205010-99', status: 'pending', arrearStatus: 'pending' });
+    const readyRec = makeArrearRecord({ unitKey: 'V-9-16', systemPin: 'PH-060230205010-16', status: 'saved', arrearStatus: 'pending' });
+    (runner as any).bulkState = {
+      fileName: 'batch.csv',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rawTable: [],
+      records: [feedPendingRec, readyRec],
+      activeIndex: 0,
+    };
+
+    await runner.startAutonomousArrearRun();
+    expect(feedPendingRec.arrearStatus).toBe('pending');
+    expect(readyRec.arrearStatus).toBe('saved');
+    expect(state.arrearSubmitClicks).toBe(1);
+    expect(state.submitConfirmClicks).toBe(1);
+  }, 15000);
 });

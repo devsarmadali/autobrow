@@ -3,6 +3,23 @@ import type * as XLSXTypes from 'xlsx';
 import * as XLSXMini from 'xlsx/dist/xlsx.mini.min.js';
 const XLSX: typeof XLSXTypes = ((XLSXMini as any)?.default || XLSXMini) as typeof XLSXTypes;
 
+export const HIPT_ARREAR_YEARS = [
+  '2020-21',
+  '2021-22',
+  '2022-23',
+  '2023-24',
+  '2024-25',
+  '2025-26',
+] as const;
+
+export type HiptArrearYear = (typeof HIPT_ARREAR_YEARS)[number];
+
+export interface HiptArrearYearEntry {
+  year: HiptArrearYear;
+  demand: string;
+  recovery: string;
+}
+
 export type HiptUnitStatus = 'pending' | 'filled' | 'saved' | 'error' | 'skipped';
 
 export interface HiptStaticDefaults {
@@ -47,6 +64,9 @@ export interface HiptStaticDefaults {
   clickAddOccupier: boolean;
   autoSaveInBulk: boolean;
   autonomousBulkMode: boolean;
+  autoSaveArrears: boolean;
+  autoSubmitAfterArrear: boolean;
+  submitRemarks: string;
   autoCueNextOnNewForm: boolean;
   groupByPropertyNo: boolean;
   delayMs: number;
@@ -132,6 +152,10 @@ export interface HiptPropertyUnit {
   dcRateSquareNo: string;
   dcRateKillaNo: string;
   dcRateKhasraNo: string;
+
+  // Portal System PIN & 6-year Arrear History (2020-21..2025-26)
+  systemPin?: string;
+  arrears?: HiptArrearYearEntry[];
 }
 
 export interface HiptBulkUnitRecord {
@@ -140,9 +164,13 @@ export interface HiptBulkUnitRecord {
   rowNumbers: number[]; // 1-based Excel/CSV row numbers
   unit: HiptPropertyUnit;
   status: HiptUnitStatus;
+  arrearStatus?: HiptUnitStatus;
   notes?: string;
   error?: string;
+  arrearNotes?: string;
+  arrearError?: string;
   updatedAt?: number;
+  arrearUpdatedAt?: number;
 }
 
 export interface HiptScannedCatalog {
@@ -208,6 +236,9 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   clickAddOccupier: true,
   autoSaveInBulk: false,
   autonomousBulkMode: false,
+  autoSaveArrears: false,
+  autoSubmitAfterArrear: false,
+  submitRemarks: 'Verified and submitted',
   autoCueNextOnNewForm: true,
   groupByPropertyNo: true,
   delayMs: 1000,
@@ -557,7 +588,8 @@ export interface HiptTemplateColumnDef {
 
 export const HIPT_TEMPLATE_COLUMNS: HiptTemplateColumnDef[] = [
   { key: 'unitKey', header: 'PIN', aliases: ['pin', 'sourcepin', 'propertyid', 'unitid', 'unitkey', 'id'], sample1: 'V-8-1', sample2: 'V-8-2' },
-  { key: 'status', header: 'Status', aliases: ['status', 'hiptstatus', 'feedstatus', 'syncstatus'], sample1: 'Pending', sample2: 'Pending' },
+  { key: 'status', header: 'Feed Status', aliases: ['feedstatus', 'status', 'hiptstatus', 'syncstatus'], sample1: 'Pending', sample2: 'Pending' },
+  { key: 'arrearStatus', header: 'Arrear & Submit Status', aliases: ['arrearsubmitstatus', 'arrearandsubmitstatus', 'arrearstatus', 'submissionstatus', 'submitstatus'], sample1: 'Pending', sample2: 'Pending' },
   { key: 'serialNo', header: 'Serial No', aliases: ['serial', 'serialno', 'srno', 'sr'], sample1: '101', sample2: '102' },
   { key: 'propertyNo', header: 'Property No', aliases: ['propertyno', 'propertynumber', 'propno', 'unitno'], sample1: '201', sample2: '202' },
   { key: 'propertyType', header: 'Property Type', aliases: ['propertytype', 'proptype'], sample1: 'Regular', sample2: 'Plaza' },
@@ -601,6 +633,27 @@ export const HIPT_TEMPLATE_COLUMNS: HiptTemplateColumnDef[] = [
   { key: 'dcRateSquareNo', header: 'Square No', aliases: ['squareno', 'square', 'dcratesquareno'], sample1: '64', sample2: '64' },
   { key: 'dcRateKillaNo', header: 'Killa No', aliases: ['killano', 'killa', 'qila', 'dcratekillano'], sample1: '14;16;18;24-25', sample2: '' },
   { key: 'dcRateKhasraNo', header: 'Khasra No', aliases: ['khasrano', 'khasra', 'dcratekhasrano'], sample1: '', sample2: '' },
+  { key: 'systemPin', header: 'HIPT System PIN', aliases: ['hiptsystempin', 'systempin', 'portalpin', 'propertypin'], sample1: '', sample2: '' },
+  ...HIPT_ARREAR_YEARS.flatMap((fy) => {
+    const slug = fy.replace('-', '_');
+    const digits = fy.replace(/\D/g, '');
+    return [
+      {
+        key: `demand_${slug}`,
+        header: `Net Payable Tax ${fy}`,
+        aliases: [`netpayabletax${digits}`, `demand${digits}`, `tax${digits}`],
+        sample1: '0',
+        sample2: '0',
+      },
+      {
+        key: `paid_${slug}`,
+        header: `Amount Paid ${fy}`,
+        aliases: [`amountpaid${digits}`, `recovery${digits}`, `paid${digits}`],
+        sample1: '0',
+        sample2: '0',
+      },
+    ];
+  }),
 ];
 
 export function normalizeHeaderKey(raw: string): string {
@@ -655,6 +708,18 @@ export function cellToString(val: unknown): string {
 export function parseBooleanFlag(raw: unknown): boolean {
   const s = normalizeCompareText(cellToString(raw));
   return s === 'yes' || s === 'true' || s === '1' || s === 'y' || s === 'org' || s === 'organization';
+}
+
+export function normalizeArrearAmount(raw: unknown): string {
+  const cleaned = cellToString(raw).replace(/,/g, '').replace(/\s+/g, '');
+  if (!cleaned) return '0';
+  const n = Number(cleaned);
+  if (!Number.isFinite(n) || n < 0) return '0';
+  return String(n);
+}
+
+export function buildEmptyArrears(): HiptArrearYearEntry[] {
+  return HIPT_ARREAR_YEARS.map((year) => ({ year, demand: '0', recovery: '0' }));
 }
 
 export function parseShareFraction(raw: string): [string, string] {
@@ -921,6 +986,17 @@ export function parseRowsToHiptUnits(
     const rawUnitKey = getFieldCell(row, colMap, 'unitKey');
     const rawStatus = getFieldCell(row, colMap, 'status');
     const parsedStatus = parseUnitStatus(rawStatus);
+    const rawArrearStatus = getFieldCell(row, colMap, 'arrearStatus');
+    const parsedArrearStatus = parseUnitStatus(rawArrearStatus);
+    const systemPin = getFieldCell(row, colMap, 'systemPin');
+    const arrears: HiptArrearYearEntry[] = HIPT_ARREAR_YEARS.map((year) => {
+      const slug = year.replace('-', '_');
+      return {
+        year,
+        demand: normalizeArrearAmount(getFieldCell(row, colMap, `demand_${slug}`)),
+        recovery: normalizeArrearAmount(getFieldCell(row, colMap, `paid_${slug}`)),
+      };
+    });
 
     const serialNo = getFieldCell(row, colMap, 'serialNo');
     const propertyNo = getFieldCell(row, colMap, 'propertyNo');
@@ -953,6 +1029,12 @@ export function parseRowsToHiptUnits(
       mergeUniqueOccupiers(prev.unit.occupiers, occupiers);
       if (parsedStatus === 'saved') {
         prev.status = 'saved';
+      }
+      if (parsedArrearStatus === 'saved') {
+        prev.arrearStatus = 'saved';
+      }
+      if (systemPin && !prev.unit.systemPin) {
+        prev.unit.systemPin = systemPin;
       }
       continue;
     }
@@ -1001,6 +1083,9 @@ export function parseRowsToHiptUnits(
         : sameMauzaAsDefault
           ? defaults.dcRateKhasraNo
           : '',
+
+      systemPin: systemPin || undefined,
+      arrears,
     };
 
     records.push({
@@ -1009,6 +1094,7 @@ export function parseRowsToHiptUnits(
       rowNumbers: [r + 1],
       unit,
       status: parsedStatus,
+      arrearStatus: parsedArrearStatus,
     });
     prevHasExplicitKey = hasExplicitKey;
   }
@@ -1108,6 +1194,10 @@ function recordFieldValueForColumn(rec: HiptBulkUnitRecord, key: string): string
       return rec.unitKey;
     case 'status':
       return formatStatusForSheet(rec.status);
+    case 'arrearStatus':
+      return formatStatusForSheet(rec.arrearStatus || 'pending');
+    case 'systemPin':
+      return u.systemPin || '';
     case 'serialNo':
       return u.serialNo;
     case 'propertyNo':
@@ -1188,8 +1278,15 @@ function recordFieldValueForColumn(rec: HiptBulkUnitRecord, key: string): string
       return u.dcRateKillaNo;
     case 'dcRateKhasraNo':
       return u.dcRateKhasraNo;
-    default:
+    default: {
+      if (key.startsWith('demand_') || key.startsWith('paid_')) {
+        const isDemand = key.startsWith('demand_');
+        const fy = key.slice(isDemand ? 7 : 5).replace('_', '-');
+        const entry = u.arrears?.find((a) => a.year === fy);
+        return entry ? (isDemand ? entry.demand : entry.recovery) : '0';
+      }
       return '';
+    }
   }
 }
 
@@ -1204,25 +1301,38 @@ export function buildUpdatedHiptCsv(
     const colMap = resolveColumnMap(rows[0] || []);
     let statusColIdx = colMap.status;
     if (statusColIdx === undefined) {
-      rows[0].push('Status');
+      rows[0].push('Feed Status');
       statusColIdx = rows[0].length - 1;
     }
 
+    const shouldWriteArrearCol =
+      colMap.arrearStatus !== undefined || records.some((r) => (r.arrearStatus || 'pending') !== 'pending');
+    let arrearColIdx = colMap.arrearStatus;
+    if (shouldWriteArrearCol && arrearColIdx === undefined) {
+      rows[0].push('Arrear & Submit Status');
+      arrearColIdx = rows[0].length - 1;
+    }
+
+    const maxNeededIdx = Math.max(statusColIdx, arrearColIdx ?? -1);
     for (const row of rows) {
-      while (row.length <= statusColIdx) {
+      while (row.length <= maxNeededIdx) {
         row.push('');
       }
     }
 
     for (const rec of records) {
       const statusLabel = formatStatusForSheet(rec.status);
+      const arrearLabel = formatStatusForSheet(rec.arrearStatus || 'pending');
       for (const rowNum of rec.rowNumbers) {
         const rIdx = rowNum - 1;
         if (rIdx >= 1 && rIdx < rows.length) {
-          while (rows[rIdx].length <= statusColIdx) {
+          while (rows[rIdx].length <= maxNeededIdx) {
             rows[rIdx].push('');
           }
           rows[rIdx][statusColIdx] = statusLabel;
+          if (arrearColIdx !== undefined) {
+            rows[rIdx][arrearColIdx] = arrearLabel;
+          }
         }
       }
     }
@@ -1239,10 +1349,14 @@ export function buildUpdatedHiptCsv(
 export function buildHiptStatusExportWorkbook(records: HiptBulkUnitRecord[]): XLSXTypes.WorkBook {
   const headers = [
     'PIN',
+    'HIPT System PIN',
     'Rows',
-    'Status',
+    'Feed Status',
+    'Arrear & Submit Status',
     'Notes',
     'Error',
+    'Arrear Notes',
+    'Arrear Error',
     'Serial No',
     'Property No',
     'Property Type',
@@ -1270,10 +1384,14 @@ export function buildHiptStatusExportWorkbook(records: HiptBulkUnitRecord[]): XL
     const u = rec.unit;
     rows.push([
       rec.unitKey,
+      u.systemPin || '',
       rec.rowNumbers.join(','),
       formatStatusForSheet(rec.status),
+      formatStatusForSheet(rec.arrearStatus || 'pending'),
       rec.notes || '',
       rec.error || '',
+      rec.arrearNotes || '',
+      rec.arrearError || '',
       u.serialNo,
       u.propertyNo,
       u.propertyType,
