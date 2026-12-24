@@ -2,7 +2,7 @@
  * Single source of truth for Autobrow extension version and structured release history.
  */
 
-export const EXTENSION_VERSION = '1.7.9';
+export const EXTENSION_VERSION = '1.8.0';
 
 export interface VersionReleaseEntry {
   version: string;
@@ -14,10 +14,22 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.8.0',
+    date: '2026-12-24',
+    title: 'State Preservation, Per-URL Zoom Activation, Recorded Flow Runner & Sleek Popup',
+    tag: 'Latest',
+    highlights: [
+      'Preserved script enabled/disabled states across built-in updates, imports, deduplication, and Google Drive sync using dedicated stateUpdatedAt timestamps; added HIPT ledgers, config, and zoom rules to appDataFolder sync.',
+      'Restricted the floating Zoom widget to URLs with an active saved custom zoom rule (hidden on unconfigured pages and destroyed immediately when reset/cleared).',
+      'Fixed Recorded Automation Flow port matching (e.g. :90), added deterministic zero-eval MacroEngine execution for recorded flows across Firefox & Chrome, and added live storage sync in the Dashboard.',
+      'Redesigned the Popup Banner to be compact and subtitle-free with a header Hard Refresh button, clickable <> editor links, icon-only Run buttons, stacked Record Flow / Smart Fill buttons, silent script toggles, and an inline Site Zoom stepper.',
+    ],
+  },
+  {
     version: '1.7.9',
     date: '2026-12-24',
     title: 'Single-Mode Manual PIN Fill & Strict Zero Auto-Save Guard',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Added Manual PIN lookup (case-insensitive, e.g. "v-8-5") with autocomplete datalist and Excel/CSV uploader directly in Single mode to fill any row from your uploaded spreadsheet.',
       'Enforced strict zero Auto-Save (blockAutoSave: true) for both Single-mode Manual PIN fills and manual single-row Bulk fills even when autoSaveInBulk is enabled.',

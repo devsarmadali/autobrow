@@ -6,6 +6,7 @@ import {
   getBuiltinPortalEntry,
   isBuiltinPortalScriptUnmodified,
 } from './builtin-portal-scripts';
+import { isRecordedFlowScript } from './recorded-script-runner';
 
 function getBrowserNamespace(): any {
   const b = (globalThis as any).browser;
@@ -109,7 +110,15 @@ export async function executeTabScript(
  */
 export async function runSafeScriptInTab(
   tabId: number,
-  script: { id?: string; name?: string; code?: string },
+  script: {
+    id?: string;
+    name?: string;
+    code?: string;
+    namespace?: string;
+    tags?: string[];
+    recordedSteps?: any[];
+    macroWorkflowId?: string;
+  },
   options?: { wrappedCode?: string; world?: 'MAIN' | 'USER_SCRIPT' }
 ): Promise<{
   success: boolean;
@@ -119,6 +128,7 @@ export async function runSafeScriptInTab(
     | 'hard_refresh'
     | 'zoom_profiles'
     | 'builtin_portal'
+    | 'recorded_flow'
     | 'chrome_userScripts'
     | 'unsupported';
   error?: string;
@@ -180,6 +190,11 @@ export async function runSafeScriptInTab(
       await sendTabMessage(tabId, { type: 'EXECUTE_SCRIPT_NOW', script });
       return { success: true, mode: 'builtin_portal' };
     }
+  }
+
+  if (isRecordedFlowScript(script)) {
+    await sendTabMessage(tabId, { type: 'EXECUTE_SCRIPT_NOW', script });
+    return { success: true, mode: 'recorded_flow' };
   }
 
   if (import.meta.env.BROWSER !== 'firefox') {

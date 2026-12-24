@@ -21,6 +21,7 @@ import {
   USERSCRIPTS_STATUS_STORAGE_KEY,
   UserScriptsSyncStatus,
 } from '../utils/userscript-registration';
+import { isRecordedFlowScript } from '../utils/recorded-script-runner';
 import {
   getBuiltinPortalEntry,
   isBuiltinPortalScriptUnmodified,
@@ -206,9 +207,10 @@ async function handleMessage(
 ): Promise<any> {
   switch (message.type) {
     case 'GET_SCRIPTS_FOR_URL': {
-      const [allScripts, settings] = await Promise.all([
+      const [allScripts, settings, zoomCfg] = await Promise.all([
         storage.getScripts(),
         storage.getSettings(),
+        loadZoomProfilesConfig(),
       ]);
       const matched = allScripts.filter(
         (s) =>
@@ -220,14 +222,17 @@ async function handleMessage(
         const sess = await storage.get<any>('autobrow_active_recording_session', null);
         activeRecordingCached = !!sess?.isRecording;
       }
+      const matchedZoom = resolveZoomForUrl(message.url, zoomCfg);
       return {
         scripts: matched,
         hasActiveRecording: activeRecordingCached,
         excelAutoMount: Boolean(settings.excelBatchAutoMount),
         hiptAutoMount: Boolean(settings.hiptHudAutoMount),
         excelUrlPatterns: settings.excelBatchUrlPatterns,
-        enableHardRefreshWidget: Boolean(settings.enableHardRefreshWidget),
-        enableZoomProfileWidget: Boolean(settings.enableZoomProfileWidget),
+        enableHardRefreshWidget: false,
+        enableZoomProfileWidget: Boolean(matchedZoom),
+        hasMatchedZoomRule: Boolean(matchedZoom),
+        matchedZoomPercent: matchedZoom?.zoomPercent ?? null,
       };
     }
 
@@ -458,14 +463,21 @@ async function handleMessage(
       const newScript: UserScript = {
         id: 'script_' + Math.random().toString(36).slice(2, 10),
         ...metadata,
+        namespace: metadata.namespace || 'autobrow.recorded',
         code: scriptCode,
         enabled: true,
+        stateUpdatedAt: Date.now(),
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        tags: ['recorded'],
+        tags: Array.from(new Set([...(metadata.tags || []), 'recorded'])),
+        ...(macroWorkflow?.id ? { macroWorkflowId: macroWorkflow.id } : {}),
+        ...(Array.isArray(macroWorkflow?.steps) && macroWorkflow.steps.length > 0
+          ? { recordedSteps: macroWorkflow.steps }
+          : {}),
       };
 
       await storage.saveScript(newScript);
+      await syncUserScriptsWithChrome();
 
       if (macroWorkflow) {
         const STORAGE_MACRO_KEY = 'autobrow_workflows';
@@ -734,6 +746,7 @@ async function syncUserScriptsWithChrome(): Promise<UserScriptsSyncStatus | null
         s.enabled &&
         !NATIVE_MODULE_SCRIPT_IDS.has(s.id) &&
         !isBuiltinPortalScriptUnmodified(s) &&
+        !isRecordedFlowScript(s) &&
         (settings.enableStarterScripts || !isStarterTemplateScript(s))
     );
 

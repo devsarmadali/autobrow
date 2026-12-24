@@ -289,15 +289,28 @@ export class PageUtilityWidgets {
     if (opts.openZoomPopover) {
       this.state.zoomProfiles = true;
       this.state.popoverOpen = true;
-    }
-
-    if (!this.state.hardRefresh && !this.state.zoomProfiles) {
+    } else if (!this.state.hardRefresh && !this.state.zoomProfiles) {
+      this.state.popoverOpen = false;
       this.destroy();
       return;
     }
 
     this.state.config = await loadZoomProfilesConfig();
+    const matched =
+      typeof window !== 'undefined' && window.location?.href
+        ? resolveZoomForUrl(window.location.href, this.state.config)
+        : null;
+
+    if (!this.state.hardRefresh && !this.state.popoverOpen && !matched) {
+      this.destroy();
+      return;
+    }
+
     await this.applyMatchedZoomForCurrentUrl();
+    if (!this.state.hardRefresh && !this.state.popoverOpen && !resolveZoomForUrl(window.location?.href || '', this.state.config)) {
+      this.destroy();
+      return;
+    }
     this.mountAndRender();
   }
 
@@ -320,8 +333,14 @@ export class PageUtilityWidgets {
         this.state.currentZoomPercent = 100;
       }
       this.state.activeProfileId = undefined;
+      if (!this.state.hardRefresh && !this.state.popoverOpen) {
+        this.destroy();
+        return;
+      }
     }
-    this.render();
+    if (this.hostEl) {
+      this.render();
+    }
   }
 
   private static async applyZoomPercent(pct: number, profileId?: string): Promise<void> {
@@ -586,8 +605,15 @@ export class PageUtilityWidgets {
         clearBtn.addEventListener('click', async () => {
           this.state.config = removeZoomRule(this.state.config, activeMatch.rule.id);
           await saveZoomProfilesConfig(this.state.config);
+          await sendRuntimeMessage({ type: 'SET_TAB_ZOOM', zoomFactor: 1.0 });
+          this.state.currentZoomPercent = 100;
+          this.state.activeProfileId = undefined;
+          if (!this.state.hardRefresh) {
+            this.destroy();
+            return;
+          }
           this.state.statusNote = 'Cleared URL rule';
-          await this.applyZoomPercent(100, 'zp_standard');
+          this.render();
         });
         saveRow.appendChild(clearBtn);
       }
@@ -631,6 +657,14 @@ export class PageUtilityWidgets {
           delBtn.addEventListener('click', async () => {
             this.state.config = removeZoomRule(this.state.config, r.id);
             await saveZoomProfilesConfig(this.state.config);
+            if (
+              !this.state.hardRefresh &&
+              !this.state.popoverOpen &&
+              !resolveZoomForUrl(window.location?.href || '', this.state.config)
+            ) {
+              this.destroy();
+              return;
+            }
             this.state.statusNote = `Deleted rule for ${r.pattern}`;
             this.render();
           });
@@ -686,6 +720,14 @@ export class PageUtilityWidgets {
       btnZoom.addEventListener('click', () => {
         this.state.popoverOpen = !this.state.popoverOpen;
         this.state.statusNote = '';
+        if (
+          !this.state.popoverOpen &&
+          !this.state.hardRefresh &&
+          !resolveZoomForUrl(window.location?.href || '', this.state.config)
+        ) {
+          this.destroy();
+          return;
+        }
         this.render();
       });
       dock.appendChild(btnZoom);

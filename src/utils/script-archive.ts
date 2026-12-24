@@ -337,6 +337,13 @@ function normalizeImportedScriptObject(raw: any): UserScript | null {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
+    ...(typeof raw.stateUpdatedAt === 'number' ? { stateUpdatedAt: raw.stateUpdatedAt } : {}),
+    ...(typeof raw.macroWorkflowId === 'string' && raw.macroWorkflowId.trim()
+      ? { macroWorkflowId: raw.macroWorkflowId.trim() }
+      : {}),
+    ...(Array.isArray(raw.recordedSteps) && raw.recordedSteps.length > 0
+      ? { recordedSteps: raw.recordedSteps }
+      : {}),
   };
 }
 
@@ -519,12 +526,22 @@ export function mergeImportedScripts(
     const targetId = builtinEntry ? builtinEntry.id : existingMatch ? existingMatch.id : raw.id;
 
     if (existingMatch) {
+      const incomingStateTs = raw.stateUpdatedAt || 0;
+      const existingStateTs = existingMatch.stateUpdatedAt || existingMatch.updatedAt || 0;
+      const shouldTakeIncomingState =
+        incomingStateTs > 0 && incomingStateTs > existingStateTs;
+      const preservedEnabled = shouldTakeIncomingState ? raw.enabled : existingMatch.enabled;
+      const preservedStateUpdatedAt = shouldTakeIncomingState
+        ? raw.stateUpdatedAt
+        : existingMatch.stateUpdatedAt;
+
       if (fromBatchIds.has(targetId)) {
         if (compareScriptVersions(raw.version, existingMatch.version) >= 0) {
           const updated: UserScript = {
             ...raw,
             id: targetId,
-            enabled: builtinEntry ? existingMatch.enabled : raw.enabled,
+            enabled: preservedEnabled,
+            ...(preservedStateUpdatedAt ? { stateUpdatedAt: preservedStateUpdatedAt } : {}),
             createdAt: existingMatch.createdAt || raw.createdAt,
             updatedAt: Date.now(),
           };
@@ -540,7 +557,8 @@ export function mergeImportedScripts(
       const updated: UserScript = {
         ...raw,
         id: targetId,
-        enabled: builtinEntry ? existingMatch.enabled : raw.enabled,
+        enabled: preservedEnabled,
+        ...(preservedStateUpdatedAt ? { stateUpdatedAt: preservedStateUpdatedAt } : {}),
         createdAt: existingMatch.createdAt || raw.createdAt,
         updatedAt: Date.now(),
       };

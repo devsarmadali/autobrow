@@ -308,24 +308,39 @@ export function deduplicateBuiltinPortalScripts(
     const winner = sorted[0];
 
     const canonicalCandidate = candidates.find((c) => c.id === builtin.id);
-    const mostRecentByTime = [...candidates].sort(
-      (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
-    )[0];
-    const preservedEnabled = canonicalCandidate
-      ? canonicalCandidate.enabled
-      : mostRecentByTime.enabled;
+    const candidatesWithStateTs = candidates.filter((c) => (c.stateUpdatedAt || 0) > 0);
+    let preservedEnabled: boolean;
+    let preservedStateUpdatedAt: number | undefined;
+    if (candidatesWithStateTs.length > 0) {
+      const latestStateCandidate = [...candidatesWithStateTs].sort(
+        (a, b) => (b.stateUpdatedAt || 0) - (a.stateUpdatedAt || 0)
+      )[0];
+      preservedEnabled = latestStateCandidate.enabled;
+      preservedStateUpdatedAt = latestStateCandidate.stateUpdatedAt;
+    } else {
+      const mostRecentByTime = [...candidates].sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+      )[0];
+      preservedEnabled = canonicalCandidate
+        ? canonicalCandidate.enabled
+        : mostRecentByTime.enabled;
+      preservedStateUpdatedAt = undefined;
+    }
 
     const positiveCreated = candidates
       .map((c) => c.createdAt)
       .filter((t): t is number => typeof t === 'number' && t > 0);
     const preservedCreatedAt =
       positiveCreated.length > 0 ? Math.min(...positiveCreated) : winner.createdAt;
+    const maxUpdatedAt = Math.max(...candidates.map((c) => c.updatedAt || 0));
 
     const collapsed: UserScript = {
       ...winner,
       id: builtin.id,
       enabled: preservedEnabled,
+      ...(preservedStateUpdatedAt ? { stateUpdatedAt: preservedStateUpdatedAt } : {}),
       createdAt: preservedCreatedAt,
+      updatedAt: Math.max(winner.updatedAt || 0, maxUpdatedAt),
       builtinUserModified:
         winner.builtinUserModified !== undefined
           ? winner.builtinUserModified

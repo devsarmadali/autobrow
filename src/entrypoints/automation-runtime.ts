@@ -8,6 +8,10 @@ import {
   StealthEngine,
 } from '../utils/automation-helpers';
 import { MacroEngine } from '../utils/automation-modules/macro-engine';
+import {
+  extractMacroStepsFromRecordedCode,
+  isRecordedFlowScript,
+} from '../utils/recorded-script-runner';
 import { sendRuntimeMessage, storageLocalSet } from '../utils/webext';
 
 function executeUserScriptInPage(script: UserScript): void {
@@ -26,6 +30,74 @@ function executeUserScriptInPage(script: UserScript): void {
       (script.code || '').includes('autobrow-excel-hud')
     ) {
       sendRuntimeMessage({ type: 'INJECT_EXCEL_HUD', action: 'mount_manual' });
+      return;
+    }
+
+    if (isRecordedFlowScript(script)) {
+      const steps =
+        Array.isArray(script.recordedSteps) && script.recordedSteps.length > 0
+          ? script.recordedSteps
+          : extractMacroStepsFromRecordedCode(script.code || '');
+      if (steps.length === 0) {
+        sendRuntimeMessage({
+          type: 'LOG_MESSAGE',
+          log: {
+            scriptId: script.id,
+            scriptName: script.name,
+            level: 'warn',
+            message: 'Recorded flow has no executable steps.',
+            timestamp: Date.now(),
+            url: window.location.href,
+          },
+        });
+        return;
+      }
+      const helper = createAutobrowHelper(script.id, (msg) => sendRuntimeMessage(msg));
+      MacroEngine.executeWorkflow(
+        {
+          id: script.macroWorkflowId || script.id,
+          name: script.name,
+          description: script.description || 'Recorded Automation Flow',
+          targetUrl: window.location.href,
+          runAtUrlMatch: script.matches?.[0] || window.location.href,
+          steps,
+          createdAt: script.createdAt || Date.now(),
+          updatedAt: script.updatedAt || Date.now(),
+        },
+        helper
+      )
+        .then((res) => {
+          helper.toast(
+            res.success
+              ? `Recorded flow completed (${res.executedSteps}/${res.totalSteps})`
+              : `Recorded flow stopped: ${res.message}`,
+            2500
+          );
+          sendRuntimeMessage({
+            type: 'LOG_MESSAGE',
+            log: {
+              scriptId: script.id,
+              scriptName: script.name,
+              level: res.success ? 'info' : 'warn',
+              message: res.message || `Executed ${res.executedSteps}/${res.totalSteps} step(s)`,
+              timestamp: Date.now(),
+              url: window.location.href,
+            },
+          });
+        })
+        .catch((err: any) => {
+          sendRuntimeMessage({
+            type: 'LOG_MESSAGE',
+            log: {
+              scriptId: script.id,
+              scriptName: script.name,
+              level: 'error',
+              message: err?.message || String(err),
+              timestamp: Date.now(),
+              url: window.location.href,
+            },
+          });
+        });
       return;
     }
 

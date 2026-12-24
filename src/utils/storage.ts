@@ -582,6 +582,9 @@ class ExtensionStorage {
           working[existingIdx] = {
             ...builtin,
             enabled: existing.enabled,
+            ...(existing.stateUpdatedAt ? { stateUpdatedAt: existing.stateUpdatedAt } : {}),
+            createdAt: existing.createdAt || builtin.createdAt,
+            updatedAt: Math.max(existing.updatedAt || 0, builtin.updatedAt || 0),
             builtinUserModified: false,
           };
           modified = true;
@@ -602,6 +605,58 @@ class ExtensionStorage {
     }
     if (missingBuiltins.length > 0) {
       working.unshift(...missingBuiltins);
+    }
+
+    // Repair previously recorded flows whose @match stripped a non-default port (e.g. :90)
+    const hasPortlessRecorded = working.some(
+      (s) =>
+        (s.namespace === 'autobrow.recorded' || (s.tags || []).includes('recorded')) &&
+        (s.matches || []).some((m) => /^https?:\/\/[^/:*]+\/\*/i.test(m.trim()))
+    );
+    if (hasPortlessRecorded) {
+      const workflows = await this.get<Array<{ id?: string; targetUrl?: string; name?: string }>>(
+        'autobrow_workflows',
+        []
+      );
+      if (Array.isArray(workflows) && workflows.length > 0) {
+        const portHostsByOriginKey = new Map<string, string>();
+        for (const wf of workflows) {
+          if (!wf?.targetUrl) continue;
+          try {
+            const parsed = new URL(wf.targetUrl);
+            if (parsed.port) {
+              portHostsByOriginKey.set(
+                `${parsed.protocol}//${parsed.hostname}`.toLowerCase(),
+                `${parsed.protocol}//${parsed.host}/*`
+              );
+            }
+          } catch {}
+        }
+        if (portHostsByOriginKey.size > 0) {
+          working = working.map((s) => {
+            if (s.namespace !== 'autobrow.recorded' && !(s.tags || []).includes('recorded')) {
+              return s;
+            }
+            let scriptChanged = false;
+            let nextCode = s.code || '';
+            const nextMatches = (s.matches || []).map((m) => {
+              const trimmed = m.trim();
+              const match = trimmed.match(/^(https?:\/\/[^/:*]+)\/\*$/i);
+              if (!match) return m;
+              const repaired = portHostsByOriginKey.get(match[1].toLowerCase());
+              if (repaired && repaired !== trimmed) {
+                scriptChanged = true;
+                nextCode = nextCode.replace(trimmed, repaired);
+                return repaired;
+              }
+              return m;
+            });
+            if (!scriptChanged) return s;
+            modified = true;
+            return { ...s, matches: nextMatches, code: nextCode };
+          });
+        }
+      }
     }
 
     if (deletedMapChanged) {
@@ -635,9 +690,18 @@ class ExtensionStorage {
       (originalId !== targetId ? scripts.find((s) => s.id === originalId) : undefined);
 
     const cleanCode = script.code ? sanitizeScriptCode(script.code) : script.code;
+    const resolvedEnabled =
+      script.enabled !== undefined ? script.enabled : existing?.enabled ?? true;
+    const resolvedStateUpdatedAt = existing
+      ? existing.enabled !== resolvedEnabled
+        ? now
+        : script.stateUpdatedAt ?? existing.stateUpdatedAt
+      : script.stateUpdatedAt;
     const toSave: UserScript = {
       ...script,
       id: targetId,
+      enabled: resolvedEnabled,
+      ...(resolvedStateUpdatedAt ? { stateUpdatedAt: resolvedStateUpdatedAt } : {}),
       createdAt: existing?.createdAt || script.createdAt || now,
       updatedAt: now,
       code: cleanCode,
@@ -754,11 +818,21 @@ class ExtensionStorage {
       const baseIdx = existingIdx >= 0 ? existingIdx : legacyIdx;
       const base = baseIdx >= 0 ? scripts[baseIdx] : undefined;
 
+      const incomingStateTs = rawScript.stateUpdatedAt || 0;
+      const baseStateTs = base ? base.stateUpdatedAt || base.updatedAt || 0 : 0;
+      const useIncomingState = !base || (incomingStateTs > 0 && incomingStateTs > baseStateTs);
+      const resolvedEnabled = useIncomingState ? rawScript.enabled : base.enabled;
+      const resolvedStateUpdatedAt = useIncomingState
+        ? rawScript.stateUpdatedAt ?? base?.stateUpdatedAt
+        : base.stateUpdatedAt;
+
       const script: UserScript = {
         ...rawScript,
         id: targetId,
+        enabled: resolvedEnabled,
+        ...(resolvedStateUpdatedAt ? { stateUpdatedAt: resolvedStateUpdatedAt } : {}),
         createdAt: base?.createdAt || rawScript.createdAt || now,
-        updatedAt: rawScript.updatedAt || now,
+        updatedAt: Math.max(base?.updatedAt || 0, rawScript.updatedAt || now),
         code: cleanCode,
       };
       if (builtinEntry) {
@@ -856,7 +930,7 @@ class ExtensionStorage {
     const updated = scripts.map((s) => {
       if (!idSet.has(s.id)) return s;
       changed = true;
-      return { ...s, enabled, updatedAt: now };
+      return { ...s, enabled, updatedAt: now, stateUpdatedAt: now };
     });
 
     if (changed) {

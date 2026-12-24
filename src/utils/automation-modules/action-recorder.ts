@@ -747,7 +747,7 @@ export class ActionRecorderEngine {
     let originMatch = '*://*/*';
     try {
       const parsed = new URL(targetUrl);
-      originMatch = `${parsed.protocol}//${parsed.hostname}/*`;
+      originMatch = `${parsed.protocol}//${parsed.host}/*`;
     } catch {
       originMatch = targetUrl;
     }
@@ -919,7 +919,7 @@ export class ActionRecorderEngine {
     let runAtUrlMatch = '*://*/*';
     try {
       const parsed = new URL(targetUrl);
-      runAtUrlMatch = `${parsed.protocol}//${parsed.hostname}/*`;
+      runAtUrlMatch = `${parsed.protocol}//${parsed.host}/*`;
     } catch {
       runAtUrlMatch = targetUrl;
     }

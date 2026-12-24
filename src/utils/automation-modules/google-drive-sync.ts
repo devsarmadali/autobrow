@@ -69,6 +69,10 @@ export interface AutobrowCloudPayload {
   datasets: ScrapedDataset[];
   blockedElements?: ElementBlockRule[];
   deletedBlockedElementIds?: Record<string, number>;
+  hiptCompletedLedger?: Record<string, any>;
+  hiptArrearLedger?: Record<string, any>;
+  hiptConfig?: Record<string, any>;
+  zoomProfiles?: any;
 }
 
 export const DEFAULT_GOOGLE_SYNC_CONFIG: GoogleSyncConfig = {
@@ -563,6 +567,10 @@ export class GoogleDriveSyncEngine {
       datasets,
       blockedElements,
       deletedBlockedElementIds,
+      hiptCompletedLedger,
+      hiptArrearLedger,
+      hiptConfig,
+      zoomProfiles,
     ] = await Promise.all([
       this.getConfig(),
       storage.getScripts(),
@@ -577,6 +585,10 @@ export class GoogleDriveSyncEngine {
       storage.getDatasets(),
       storage.getElementBlockRules(),
       storage.getDeletedElementBlockIds(),
+      storage.get<Record<string, any>>('autobrow_hipt_completed_ledger_v1', {}),
+      storage.get<Record<string, any>>('autobrow_hipt_arrear_ledger_v1', {}),
+      storage.get<Record<string, any> | null>('autobrow_hipt_config_v1', null),
+      storage.get<any>('autobrow_zoom_profiles_v1', null),
     ]);
 
     return {
@@ -598,6 +610,10 @@ export class GoogleDriveSyncEngine {
       datasets,
       blockedElements,
       deletedBlockedElementIds,
+      hiptCompletedLedger,
+      hiptArrearLedger,
+      ...(hiptConfig ? { hiptConfig } : {}),
+      ...(zoomProfiles ? { zoomProfiles } : {}),
     };
   }
 
@@ -806,6 +822,66 @@ export class GoogleDriveSyncEngine {
       const resolveKey = (s: UserScript) =>
         isBuiltinPortalScript(s) ? s.id : findBuiltinPortalEntryByLegacyName(s.name)?.id || s.id;
 
+      const resolveMergedEnabled = (
+        existing: UserScript,
+        candidate: UserScript
+      ): { enabled: boolean; stateUpdatedAt?: number } => {
+        const eStateTs = existing.stateUpdatedAt || 0;
+        const cStateTs = candidate.stateUpdatedAt || 0;
+        if (eStateTs > 0 || cStateTs > 0) {
+          if (cStateTs > eStateTs) {
+            return { enabled: candidate.enabled, stateUpdatedAt: cStateTs };
+          }
+          return { enabled: existing.enabled, stateUpdatedAt: eStateTs };
+        }
+        const eUpd = existing.updatedAt || 0;
+        const cUpd = candidate.updatedAt || 0;
+        if (cUpd > eUpd) {
+          return { enabled: candidate.enabled };
+        }
+        return { enabled: existing.enabled };
+      };
+
+      const mergePair = (existing: UserScript, candidate: UserScript, key: string): UserScript => {
+        const statePick = resolveMergedEnabled(existing, candidate);
+        const statePatch = statePick.stateUpdatedAt ? { stateUpdatedAt: statePick.stateUpdatedAt } : {};
+        if (isBuiltinPortalScript({ id: key })) {
+          const verCmp = compareScriptVersions(candidate.version, existing.version);
+          if (
+            verCmp > 0 ||
+            (verCmp === 0 && (candidate.updatedAt || 0) >= (existing.updatedAt || 0))
+          ) {
+            return {
+              ...candidate,
+              enabled: statePick.enabled,
+              ...statePatch,
+              createdAt: Math.min(existing.createdAt || candidate.createdAt, candidate.createdAt || existing.createdAt),
+              updatedAt: Math.max(existing.updatedAt || 0, candidate.updatedAt || 0),
+            };
+          }
+          return {
+            ...existing,
+            enabled: statePick.enabled,
+            ...statePatch,
+          };
+        }
+        if (
+          isStarterTemplateScript(candidate) ||
+          (candidate.updatedAt || 0) >= (existing.updatedAt || 0)
+        ) {
+          return {
+            ...candidate,
+            enabled: statePick.enabled,
+            ...statePatch,
+          };
+        }
+        return {
+          ...existing,
+          enabled: statePick.enabled,
+          ...statePatch,
+        };
+      };
+
       for (const ls of localScripts) {
         const key = resolveKey(ls);
         const deletedAt = Math.max(mergedDeleted[ls.id] || 0, mergedDeleted[key] || 0);
@@ -818,22 +894,8 @@ export class GoogleDriveSyncEngine {
         const existing = byId.get(key);
         if (!existing) {
           byId.set(key, candidate);
-        } else if (isBuiltinPortalScript({ id: key })) {
-          const verCmp = compareScriptVersions(candidate.version, existing.version);
-          if (
-            verCmp > 0 ||
-            (verCmp === 0 && (candidate.updatedAt || 0) >= (existing.updatedAt || 0))
-          ) {
-            byId.set(key, {
-              ...candidate,
-              enabled: ls.id === key ? candidate.enabled : existing.enabled,
-            });
-          }
-        } else if (
-          isStarterTemplateScript(candidate) ||
-          (candidate.updatedAt || 0) >= (existing.updatedAt || 0)
-        ) {
-          byId.set(key, candidate);
+        } else {
+          byId.set(key, mergePair(existing, candidate, key));
         }
       }
 
@@ -849,25 +911,8 @@ export class GoogleDriveSyncEngine {
         const existing = byId.get(key);
         if (!existing) {
           byId.set(key, candidate);
-        } else if (isBuiltinPortalScript({ id: key })) {
-          const verCmp = compareScriptVersions(candidate.version, existing.version);
-          if (
-            verCmp > 0 ||
-            (verCmp === 0 && (candidate.updatedAt || 0) >= (existing.updatedAt || 0))
-          ) {
-            byId.set(key, {
-              ...candidate,
-              enabled:
-                rs.id === key && (rs.updatedAt || 0) > (existing.updatedAt || 0)
-                  ? candidate.enabled
-                  : existing.enabled,
-            });
-          }
-        } else if (
-          isStarterTemplateScript(candidate) ||
-          (candidate.updatedAt || 0) >= (existing.updatedAt || 0)
-        ) {
-          byId.set(key, candidate);
+        } else {
+          byId.set(key, mergePair(existing, candidate, key));
         }
       }
 
@@ -971,6 +1016,71 @@ export class GoogleDriveSyncEngine {
         mergeMode
       );
       await storage.saveElementBlockRulesBulk(mergedBlocks, { syncCloud: false, replaceAll: true });
+    }
+
+    // 8. HIPT processing ledgers & static defaults (passive status data for cross-PC resume)
+    const mergeHiptLedger = async (storageKey: string, incoming?: Record<string, any>) => {
+      if (!incoming || typeof incoming !== 'object') return;
+      if (mergeMode === 'replace') {
+        await storage.set(storageKey, incoming);
+        return;
+      }
+      const localLedger = await storage.get<Record<string, any>>(storageKey, {});
+      const merged: Record<string, any> = { ...(localLedger || {}) };
+      for (const [k, rEntry] of Object.entries(incoming)) {
+        const lEntry = merged[k];
+        if (!lEntry || (rEntry?.savedAt || 0) >= (lEntry?.savedAt || 0)) {
+          merged[k] = rEntry;
+        }
+      }
+      await storage.set(storageKey, merged);
+    };
+    await mergeHiptLedger('autobrow_hipt_completed_ledger_v1', remote.hiptCompletedLedger);
+    await mergeHiptLedger('autobrow_hipt_arrear_ledger_v1', remote.hiptArrearLedger);
+    if (remote.hiptConfig && typeof remote.hiptConfig === 'object') {
+      if (mergeMode === 'replace') {
+        await storage.set('autobrow_hipt_config_v1', remote.hiptConfig);
+      } else {
+        const localCfg = await storage.get<Record<string, any> | null>('autobrow_hipt_config_v1', null);
+        if (!localCfg) {
+          await storage.set('autobrow_hipt_config_v1', remote.hiptConfig);
+        }
+      }
+    }
+
+    // 9. Per-URL Zoom Profiles & Rules
+    if (remote.zoomProfiles && typeof remote.zoomProfiles === 'object') {
+      if (mergeMode === 'replace') {
+        await storage.set('autobrow_zoom_profiles_v1', remote.zoomProfiles);
+      } else {
+        const localZoom = await storage.get<any>('autobrow_zoom_profiles_v1', {
+          profiles: [],
+          rules: [],
+        });
+        const profMap = new Map<string, any>();
+        for (const p of Array.isArray(localZoom?.profiles) ? localZoom.profiles : []) {
+          if (p?.id) profMap.set(p.id, p);
+        }
+        for (const p of Array.isArray(remote.zoomProfiles?.profiles) ? remote.zoomProfiles.profiles : []) {
+          if (p?.id && !profMap.has(p.id)) profMap.set(p.id, p);
+        }
+        const ruleMap = new Map<string, any>();
+        for (const r of Array.isArray(localZoom?.rules) ? localZoom.rules : []) {
+          if (r?.scope && r?.pattern) ruleMap.set(`${r.scope}::${String(r.pattern).toLowerCase()}`, r);
+        }
+        for (const r of Array.isArray(remote.zoomProfiles?.rules) ? remote.zoomProfiles.rules : []) {
+          if (!r?.scope || !r?.pattern) continue;
+          const rk = `${r.scope}::${String(r.pattern).toLowerCase()}`;
+          const prev = ruleMap.get(rk);
+          if (!prev || (r.updatedAt || 0) >= (prev.updatedAt || 0)) {
+            ruleMap.set(rk, r);
+          }
+        }
+        await storage.set('autobrow_zoom_profiles_v1', {
+          profiles: Array.from(profMap.values()),
+          rules: Array.from(ruleMap.values()),
+        });
+      }
     }
 
     const visibleScriptsCount = finalScripts.filter(

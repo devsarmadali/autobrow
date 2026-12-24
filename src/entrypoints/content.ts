@@ -13,6 +13,10 @@ import {
   isBlockableUrl,
   removeElementBlockerStyle,
 } from '../utils/element-blocker';
+import {
+  resolveZoomForUrl,
+  ZOOM_PROFILES_STORAGE_KEY,
+} from '../utils/automation-modules/page-utilities';
 
 let excelHudInjectionInFlight = false;
 let hiptHudInjectionInFlight = false;
@@ -51,6 +55,25 @@ function applyElementBlockerForUrl(targetUrl?: string) {
   } catch {}
 }
 
+function syncZoomWidgetForUrl(targetUrl?: string) {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const url = targetUrl || window.location.href;
+  if (!url.startsWith('http')) return;
+  try {
+    chrome.storage.local.get([ZOOM_PROFILES_STORAGE_KEY], (res) => {
+      if (chrome.runtime?.lastError) return;
+      const cfg = res?.[ZOOM_PROFILES_STORAGE_KEY];
+      const matched = cfg ? resolveZoomForUrl(url, cfg) : null;
+      const w = window as any;
+      if (matched) {
+        waitForBody(() => triggerUtilityWidgets({ hardRefresh: false, zoomProfiles: true }));
+      } else if (w.__autobrowUtilityBridge) {
+        w.__autobrowUtilityBridge.configure({ hardRefresh: false, zoomProfiles: false });
+      }
+    });
+  } catch {}
+}
+
 function attachElementBlockerStorageListener() {
   if (elementBlockerStorageHooked) return;
   if (typeof chrome === 'undefined' || !chrome.storage?.onChanged?.addListener) return;
@@ -59,6 +82,9 @@ function attachElementBlockerStorageListener() {
     if (areaName !== 'local') return;
     if (changes.autobrow_settings || changes[ELEMENT_BLOCKER_STORAGE_KEY]) {
       applyElementBlockerForUrl(window.location.href);
+    }
+    if (changes[ZOOM_PROFILES_STORAGE_KEY]) {
+      syncZoomWidgetForUrl(window.location.href);
     }
   });
 }
@@ -439,6 +465,7 @@ function listenForExtensionEvents() {
         excelAutoMount?: boolean;
         hiptAutoMount?: boolean;
         excelUrlPatterns?: string[];
+        hasMatchedZoomRule?: boolean;
       }>({ type: 'GET_SCRIPTS_FOR_URL', url: nextUrl }).then((res) => {
         if (!res) {
           if (w.__autobrowExcelBridge) {
@@ -463,7 +490,9 @@ function listenForExtensionEvents() {
           w.__autobrowExcelBridge.handleRouteChange(nextUrl, isMatched);
         }
         if (w.__autobrowUtilityBridge) {
-          w.__autobrowUtilityBridge.applyMatchedZoom?.();
+          w.__autobrowUtilityBridge.configure({ hardRefresh: false, zoomProfiles: Boolean(res.hasMatchedZoomRule) });
+        } else if (res.hasMatchedZoomRule) {
+          waitForBody(() => triggerUtilityWidgets({ hardRefresh: false, zoomProfiles: true }));
         }
         for (const s of matched) {
           if (isBuiltinPortalScriptUnmodified(s) && !injectedBuiltinPortalIds.has(s.id)) {
@@ -530,6 +559,7 @@ async function initContentScript() {
       excelAutoMount?: boolean;
       hiptAutoMount?: boolean;
       excelUrlPatterns?: string[];
+      hasMatchedZoomRule?: boolean;
       enableHardRefreshWidget?: boolean;
       enableZoomProfileWidget?: boolean;
     }>({
@@ -542,11 +572,11 @@ async function initContentScript() {
       waitForBody(() => triggerHiptHudAction('mount'));
     }
 
-    if (response?.enableHardRefreshWidget || response?.enableZoomProfileWidget) {
+    if (response?.hasMatchedZoomRule) {
       waitForBody(() => {
         triggerUtilityWidgets({
-          hardRefresh: Boolean(response?.enableHardRefreshWidget),
-          zoomProfiles: Boolean(response?.enableZoomProfileWidget),
+          hardRefresh: false,
+          zoomProfiles: true,
         });
       });
     }
@@ -721,14 +751,17 @@ function executeScript(script: UserScript, manualRun: boolean = false) {
   }
 
   if (isHardRefreshUserScript(script)) {
-    waitForBody(() => triggerUtilityWidgets({ hardRefresh: true }));
     return;
   }
 
   if (isZoomProfileUserScript(script)) {
-    waitForBody(() =>
-      triggerUtilityWidgets({ zoomProfiles: true, openZoomPopover: manualRun })
-    );
+    if (manualRun) {
+      waitForBody(() =>
+        triggerUtilityWidgets({ hardRefresh: false, zoomProfiles: true, openZoomPopover: true })
+      );
+    } else {
+      syncZoomWidgetForUrl(window.location.href);
+    }
     return;
   }
 

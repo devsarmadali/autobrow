@@ -40,10 +40,13 @@ export interface UserScript extends ScriptMetadata {
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
+  stateUpdatedAt?: number;
   lastExecutedAt?: number;
   executionCount?: number;
   sha256?: string;
   builtinUserModified?: boolean;
+  macroWorkflowId?: string;
+  recordedSteps?: any[];
 }
 
 export interface ScrapedDataset {

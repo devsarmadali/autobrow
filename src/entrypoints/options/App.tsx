@@ -13,6 +13,10 @@ import {
   UserScriptsSyncStatus,
 } from '../../utils/userscript-registration';
 import {
+  extractMacroStepsFromRecordedCode,
+  isRecordedFlowScript,
+} from '../../utils/recorded-script-runner';
+import {
   buildScriptsJsonExport,
   buildScriptsZipBlob,
   mergeImportedScripts,
@@ -202,8 +206,19 @@ export default function OptionsApp() {
     checkPrefilledMatch();
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
       const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
-        if (areaName === 'local' && changes[ELEMENT_BLOCKER_STORAGE_KEY]) {
+        if (areaName !== 'local') return;
+        if (changes[ELEMENT_BLOCKER_STORAGE_KEY]) {
           storage.getElementBlockRules().then((r) => setBlockedRulesCount(r.length));
+        }
+        if (changes.autobrow_scripts) {
+          storage.getScripts().then((fresh) => setScripts(fresh));
+        }
+        if (
+          changes.autobrow_open_script_id?.newValue ||
+          changes.autobrow_open_tab?.newValue ||
+          changes.autobrow_new_script_match?.newValue
+        ) {
+          checkPrefilledMatch();
         }
       };
       chrome.storage.onChanged.addListener(listener);
@@ -415,6 +430,12 @@ export default function OptionsApp() {
       code: editorCode,
       updatedAt: Date.now(),
     };
+    if (isRecordedFlowScript(updatedScript)) {
+      const parsedSteps = extractMacroStepsFromRecordedCode(editorCode);
+      if (parsedSteps.length > 0) {
+        updatedScript.recordedSteps = parsedSteps;
+      }
+    }
 
     const savedScript = await storage.saveScript(updatedScript);
     setCurrentScript(savedScript);
@@ -461,7 +482,18 @@ export default function OptionsApp() {
           );
           const res = await runSafeScriptInTab(
             tab.id,
-            { id: currentScript.id, name: currentScript.name, code: editorCode },
+            {
+              ...currentScript,
+              code: editorCode,
+              ...(isRecordedFlowScript(currentScript)
+                ? {
+                    recordedSteps:
+                      currentScript.recordedSteps?.length
+                        ? currentScript.recordedSteps
+                        : extractMacroStepsFromRecordedCode(editorCode),
+                  }
+                : {}),
+            },
             { wrappedCode: fullTestCode, world: targetWorld }
           );
 
