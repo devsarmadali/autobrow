@@ -604,6 +604,16 @@ function listenForExtensionEvents() {
           configuredExcelUrlPatterns = res.excelUrlPatterns;
         }
         const matched: UserScript[] = res?.scripts || [];
+        const matchedBuiltinIds = matched
+          .filter((s) => BUILTIN_PORTAL_SCRIPT_IDS.has(s.id))
+          .map((s) => s.id);
+        try {
+          window.dispatchEvent(
+            new CustomEvent('autobrow:builtin-route-sync', {
+              detail: { url: nextUrl, matchedIds: matchedBuiltinIds },
+            })
+          );
+        } catch {}
         const isMatchedScript = matched.some((s) => isExcelUserScript(s));
         const isMatchedUrl = isExcelBatchTargetUrl(nextUrl, false, configuredExcelUrlPatterns);
         const isMatched = isMatchedScript || isMatchedUrl;

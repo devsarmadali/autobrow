@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Issue PT5 Challan Bulk + PIN-wise
 // @namespace    autobrow
-// @version      2.1.1
+// @version      2.1.2
 // @author       Autobrow
 // @description  One panel, two modes: generate bulk bills page by page, or run PT5 Challan PIN by PIN. Live countdown, resume support, activity log.
 // @match        http://116.0.52.52:82/Property/SearchPropertyETI*
@@ -747,9 +747,74 @@
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && phase === 'running') paint();
     });
+
+    // SPA soft-navigation auto-unmount / auto-remount (prevents stacked panels across routes)
+    const AB_ROUTE_RE = /^\/Property\/SearchPropertyETI/i;
+    let abClosedForUrl = '';
+
+    function abUnmountForRoute() {
+        try {
+            if (typeof activeRun !== 'undefined' && activeRun) {
+                activeRun = 0;
+                if (typeof cancelSleep === 'function') cancelSleep();
+            }
+            if (typeof tick !== 'undefined' && tick) {
+                clearInterval(tick);
+                tick = null;
+            }
+        } catch (e) { /* ignore */ }
+        if (host && host.isConnected) host.remove();
+    }
+
+    function abRemountForRoute() {
+        if (!document.body || !host || host.isConnected) return;
+        if (location.href === abClosedForUrl) return;
+        document.body.appendChild(host);
+        if (typeof abDrag !== 'undefined' && abDrag && abDrag.clamp) abDrag.clamp();
+    }
+
+    function abHandleRouteCheck() {
+        if (AB_ROUTE_RE.test(location.pathname)) {
+            abRemountForRoute();
+        } else {
+            abClosedForUrl = '';
+            abUnmountForRoute();
+        }
+    }
+
+    if (!window.__abSpaNavHooked) {
+        window.__abSpaNavHooked = true;
+        ['pushState', 'replaceState'].forEach(function (fn) {
+            const orig = history[fn];
+            if (typeof orig !== 'function') return;
+            history[fn] = function () {
+                const ret = orig.apply(this, arguments);
+                try { window.dispatchEvent(new CustomEvent('autobrow:spa-nav')); } catch (e) { /* ignore */ }
+                return ret;
+            };
+        });
+        window.addEventListener('popstate', function () {
+            try { window.dispatchEvent(new CustomEvent('autobrow:spa-nav')); } catch (e) { /* ignore */ }
+        });
+    }
+    window.addEventListener('autobrow:spa-nav', abHandleRouteCheck);
+    window.addEventListener('autobrow:builtin-route-sync', function (ev) {
+        const ids = ev && ev.detail && Array.isArray(ev.detail.matchedIds) ? ev.detail.matchedIds : null;
+        if (ids && ids.indexOf(AB_SCRIPT_ID) === -1) {
+            abClosedForUrl = '';
+            abUnmountForRoute();
+        } else if (AB_ROUTE_RE.test(location.pathname)) {
+            abRemountForRoute();
+        }
+    });
+    if (!AB_ROUTE_RE.test(location.pathname)) {
+        abUnmountForRoute();
+    }
+
     window.addEventListener('autobrow:builtin-command', function (ev) {
         if (!ev || !ev.detail || ev.detail.scriptId !== AB_SCRIPT_ID) return;
         if (ev.detail.action === 'reopen') {
+            abClosedForUrl = '';
             if (!host.isConnected && document.body) document.body.appendChild(host);
             if (typeof setOpen === 'function') setOpen(true);
             abDrag.clamp();
@@ -1606,6 +1671,7 @@
             activeRun = 0;
             cancelSleep();
         }
+        abClosedForUrl = location.href;
         clearInterval(tick);
         host.remove();
     });

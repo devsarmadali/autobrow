@@ -158,6 +158,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       expect(entry.code).toContain('abAttachDrag(');
       expect(entry.code).toContain('data-theme="dark"');
       expect(entry.code).toContain('autobrow:builtin-log');
+      expect(entry.code).toContain('autobrow:builtin-route-sync');
       expect(entry.code).not.toContain('window.confirm(');
     }
 

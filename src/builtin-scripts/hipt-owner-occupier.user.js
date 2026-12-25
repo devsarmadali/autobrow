@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Punjab Highway: Owner & Occupier Quick Fill
 // @namespace    autobrow
-// @version      1.1.1
+// @version      1.1.2
 // @author       Autobrow
 // @description  On the Punjab Highway Add Property form: opens the Owner and Occupier panels and fills their fields from the panel settings. Manual by default (names and CNICs change per property), Auto optional. You press Save.
 // @match        http://116.0.52.43:90/PunjabHighway/*
@@ -1771,6 +1771,15 @@
         };
     });
     window.addEventListener('popstate', () => setTimeout(syncRouteState, 80));
+    window.addEventListener('autobrow:builtin-route-sync', function (ev) {
+        const ids = ev && ev.detail && Array.isArray(ev.detail.matchedIds) ? ev.detail.matchedIds : null;
+        if (ids && ids.indexOf(AB_SCRIPT_ID) === -1) {
+            closedFor = '';
+            if (host.isConnected) unmount();
+        } else {
+            syncRouteState();
+        }
+    });
     syncRouteState();
 
 })();

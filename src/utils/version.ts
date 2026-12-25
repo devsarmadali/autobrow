@@ -3,7 +3,7 @@
  * Always retains only the 3 latest changelog entries.
  */
 
-export const EXTENSION_VERSION = '1.8.4';
+export const EXTENSION_VERSION = '1.8.5';
 export const MAX_VERSION_HISTORY_ENTRIES = 3;
 
 export interface VersionReleaseEntry {
@@ -16,10 +16,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.8.5',
+    date: '2026-12-25',
+    title: 'Fix Duplicate Stacked Panels on SPA Soft Navigation (Sanitation Fee & Portal Routes)',
+    tag: 'Latest',
+    highlights: [
+      'Broadcasts autobrow:builtin-route-sync on SPA route changes so built-in portal scripts whose route no longer matches unmount immediately (eliminating stacked "Challan print" + "SF Challan" panels in Sanitation Fee).',
+      'Added instant history.pushState / replaceState / popstate route guards to all 6 non-HIPT built-in panel scripts (and wired route-sync into both HIPT scripts) with clean auto-unmount on leave and auto-remount on return.',
+      'Preserved manual close suppression per URL so closing a panel on a route will not unexpectedly pop it back up until navigating away and returning.',
+    ],
+  },
+  {
     version: '1.8.4',
     date: '2026-12-25',
     title: 'Fix Expand/Collapse Position Jump on All Draggable Modals & Panels',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Upgraded drag-and-drop positioning across all extension floating UIs (HIPT HUD, Excel HUD, Zoom Dock, Element Blocker, Recorder Bar, Automation HUD) and all 8 built-in panel userscripts to use smart top/bottom edge anchoring.',
       'Bottom-half panels now anchor by CSS bottom so expanding grows upward and collapsing returns cleanly to the exact dragged bottom spot instead of jumping to the top.',
@@ -38,18 +49,6 @@ export const VERSION_HISTORY: VersionReleaseEntry[] = [
       'Overhauled Per-URL Zoom and Element Blocker modals to dynamically follow Light/Dark mode (no longer dark-only); removed preset zoom badges (Compact/Cozy/etc.) from Zoom modal and boosted typography/readability across both modals.',
       'Replaced raw time inputs in Automated Schedules with an interactive AM/PM Clock Time Picker with quick time chips and crisp Light/Dark contrast.',
       'Upgraded all 11 built-in portal scripts with adaptive dark mode, non-blocking 2-click close confirmation, visibility-aware repaints, SPA route hooks (replacing perpetual 700ms HIPT polling), Occupier Construction Type + blank Square No handling, fast polling in SF scripts, PIN deduplication, abort-close status pills for PT5/PT10, and centralized Logs/Theme/Drive prefs bridging.',
-    ],
-  },
-  {
-    version: '1.8.2',
-    date: '2026-12-24',
-    title: 'Google Re-Auth Fix, High-Contrast Dark Mode, Stacked Popup, Compact Schedule Modal & PIN Reset',
-    tag: 'Release',
-    highlights: [
-      'Fixed Google Sync "interaction_required" errors on manual Sync Now / Pull from Cloud by automatically falling back to interactive OAuth re-auth when the 1-hour access token expires, and added an inline Reconnect Google button.',
-      'Boosted dark-mode typography and border contrast across the dashboard and popup; moved extension version below Autobrow title, upgraded New Script to a prominent soft pill button, stacked Site Zoom + Blocker in one compact row with bold zoom %, added Schedules shortcut in header & More Tools, and auto-closed the popup when launching HUDs.',
-      'Redesigned the Create/Edit Schedule modal to be compact, low-height, and responsive with side-by-side layout.',
-      'HIPT Single mode now keeps blank PIN filling static defaults, rejects non-matching PINs with an error (never falling back to defaults), and automatically clears the Manual PIN field after a successful fill.',
     ],
   },
 ];

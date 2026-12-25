@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Punjab Highway: Add Property Quick Fill
 // @namespace    autobrow
-// @version      1.1.1
+// @version      1.1.2
 // @author       Autobrow
 // @description  On the Punjab Highway Add Property form: fills Division to Circle, Highway/Landmark, then Tehsil, Town, Revenue Circle, Mauza and Square No. Auto when the form opens, or manual. You press Save.
 // @match        http://116.0.52.43:90/PunjabHighway/*
@@ -1665,6 +1665,15 @@
         };
     });
     window.addEventListener('popstate', () => setTimeout(syncRouteState, 80));
+    window.addEventListener('autobrow:builtin-route-sync', function (ev) {
+        const ids = ev && ev.detail && Array.isArray(ev.detail.matchedIds) ? ev.detail.matchedIds : null;
+        if (ids && ids.indexOf(AB_SCRIPT_ID) === -1) {
+            closedFor = '';
+            if (host.isConnected) unmount();
+        } else {
+            syncRouteState();
+        }
+    });
     syncRouteState();
 
 })();

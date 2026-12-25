@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: DC Value Section#1 Auto-Fill
 // @namespace    autobrow
-// @version      2.0.1
+// @version      2.0.2
 // @author       Autobrow
 // @description  Fills Property Revenue Information, Section#1 (Tehsil, Revenue Circle, Property Area, Square, Qila) on the DC Value page, clicks Submit after a short countdown, confirms the YES dialog, clicks OK on the success dialog, then (after the page refreshes) goes back 5 seconds later. Auto mode fills on every page load; Manual mode fills only on click (Residential / Commercial). Qila is required in both modes. Property Area gets an extra wait before it is picked, and after filling, both the dropdowns AND the rates table (road type) are re-verified; if the page changes them, the script goes back, re-inserts and checks again. Stop needs a second click to confirm. Live countdown, activity log.
 // @match        http://116.0.52.52:82/DCValue/ViewDCPropertyValueNew*
@@ -827,9 +827,74 @@
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && phase === 'running') paint();
     });
+
+    // SPA soft-navigation auto-unmount / auto-remount (prevents stacked panels across routes)
+    const AB_ROUTE_RE = /^\/DCValue\/ViewDCPropertyValueNew/i;
+    let abClosedForUrl = '';
+
+    function abUnmountForRoute() {
+        try {
+            if (typeof activeRun !== 'undefined' && activeRun) {
+                activeRun = 0;
+                if (typeof cancelSleep === 'function') cancelSleep();
+            }
+            if (typeof tick !== 'undefined' && tick) {
+                clearInterval(tick);
+                tick = null;
+            }
+        } catch (e) { /* ignore */ }
+        if (host && host.isConnected) host.remove();
+    }
+
+    function abRemountForRoute() {
+        if (!document.body || !host || host.isConnected) return;
+        if (location.href === abClosedForUrl) return;
+        document.body.appendChild(host);
+        if (typeof abDrag !== 'undefined' && abDrag && abDrag.clamp) abDrag.clamp();
+    }
+
+    function abHandleRouteCheck() {
+        if (AB_ROUTE_RE.test(location.pathname)) {
+            abRemountForRoute();
+        } else {
+            abClosedForUrl = '';
+            abUnmountForRoute();
+        }
+    }
+
+    if (!window.__abSpaNavHooked) {
+        window.__abSpaNavHooked = true;
+        ['pushState', 'replaceState'].forEach(function (fn) {
+            const orig = history[fn];
+            if (typeof orig !== 'function') return;
+            history[fn] = function () {
+                const ret = orig.apply(this, arguments);
+                try { window.dispatchEvent(new CustomEvent('autobrow:spa-nav')); } catch (e) { /* ignore */ }
+                return ret;
+            };
+        });
+        window.addEventListener('popstate', function () {
+            try { window.dispatchEvent(new CustomEvent('autobrow:spa-nav')); } catch (e) { /* ignore */ }
+        });
+    }
+    window.addEventListener('autobrow:spa-nav', abHandleRouteCheck);
+    window.addEventListener('autobrow:builtin-route-sync', function (ev) {
+        const ids = ev && ev.detail && Array.isArray(ev.detail.matchedIds) ? ev.detail.matchedIds : null;
+        if (ids && ids.indexOf(AB_SCRIPT_ID) === -1) {
+            abClosedForUrl = '';
+            abUnmountForRoute();
+        } else if (AB_ROUTE_RE.test(location.pathname)) {
+            abRemountForRoute();
+        }
+    });
+    if (!AB_ROUTE_RE.test(location.pathname)) {
+        abUnmountForRoute();
+    }
+
     window.addEventListener('autobrow:builtin-command', function (ev) {
         if (!ev || !ev.detail || ev.detail.scriptId !== AB_SCRIPT_ID) return;
         if (ev.detail.action === 'reopen') {
+            abClosedForUrl = '';
             if (!host.isConnected && document.body) document.body.appendChild(host);
             if (typeof setOpen === 'function') setOpen(true);
             abDrag.clamp();
@@ -1874,6 +1939,7 @@
             activeRun = 0;
             cancelSleep();
         }
+        abClosedForUrl = location.href;
         clearInterval(tick);
         clearTimeout(stopTimer);
         host.remove();
