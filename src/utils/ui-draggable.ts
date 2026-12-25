@@ -14,12 +14,19 @@ export interface DraggableOptions {
   thresholdPx?: number;
   onDragStateChange?: (dragging: boolean) => void;
   resetStyles?: () => void;
+  /**
+   * Prefer anchoring by CSS `bottom` whenever the expanded body can still grow upward.
+   * Pair with a `.collapse` grid wrapper and `max-height: var(--ab-body-max)` on the body.
+   */
+  preferBottomAnchor?: boolean;
+  bodyMaxHeightVar?: string;
 }
 
 export interface DraggableController {
   clampToViewport: () => void;
   resetPosition: () => void;
   wasRecentlyDragged: () => boolean;
+  syncBodyBudget: () => void;
   destroy: () => void;
 }
 
@@ -108,6 +115,7 @@ function isInteractiveTarget(target: EventTarget | null, handle: HTMLElement): b
 
 export function makeElementDraggable(opts: DraggableOptions): DraggableController {
   const { target, handle, storageKey, onDragStateChange, resetStyles } = opts;
+  // eslint-disable-next-line prefer-const
   const margin = typeof opts.margin === 'number' && Number.isFinite(opts.margin) ? opts.margin : 8;
   const thresholdPx =
     typeof opts.thresholdPx === 'number' && Number.isFinite(opts.thresholdPx) ? opts.thresholdPx : 5;
@@ -123,10 +131,18 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
   let prevUserSelect = '';
   let anchorState: SavedPosition | null = null;
 
-  const getViewportSize = () => ({
-    vw: typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 1280,
-    vh: typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 720,
-  });
+  const preferBottom = Boolean(opts.preferBottomAnchor);
+  const budgetVar = opts.bodyMaxHeightVar || (preferBottom ? '--ab-body-max' : '');
+
+  const getViewportSize = () => {
+    const de = typeof document !== 'undefined' ? document.documentElement : undefined;
+    const cw = de && de.clientWidth > 0 ? de.clientWidth : 0;
+    const ch = de && de.clientHeight > 0 ? de.clientHeight : 0;
+    return {
+      vw: cw || (typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 1280),
+      vh: ch || (typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 720),
+    };
+  };
 
   const getTargetRect = () => {
     if (typeof target.getBoundingClientRect === 'function') {
@@ -148,6 +164,38 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
       top = vh - height - (parseFloat(bottomStyle) || 0);
     }
     return { left, top, width, height, right: left + width, bottom: top + height };
+  };
+
+  const measureChromeHeight = (): number => {
+    const r = getTargetRect();
+    const collapse =
+      typeof (target as any).querySelector === 'function'
+        ? ((target as any).querySelector('.collapse') as HTMLElement | null)
+        : null;
+    const ch = collapse && typeof collapse.getBoundingClientRect === 'function' ? collapse.getBoundingClientRect().height : 0;
+    const diff = Math.round((r.height || 88) - ch);
+    return Math.max(72, diff > 0 ? diff : 88);
+  };
+
+  const syncBodyBudget = (): void => {
+    if (!budgetVar || !target.style || typeof target.style.setProperty !== 'function') return;
+    const { vh } = getViewportSize();
+    const chromeH = measureChromeHeight();
+    let avail: number;
+    if (anchorState && anchorState.anchorY === 'top') {
+      avail = Math.floor(vh - (anchorState.top ?? margin) - chromeH - margin - 4);
+    } else {
+      let b = anchorState?.bottom;
+      if (b == null) {
+        b = parseFloat(target.style.bottom || '');
+        if (!Number.isFinite(b) && (target as any).isConnected && typeof getComputedStyle === 'function') {
+          b = parseFloat(getComputedStyle(target).bottom);
+        }
+        if (!Number.isFinite(b)) b = 20;
+      }
+      avail = Math.floor(vh - (b as number) - chromeH - margin - 4);
+    }
+    target.style.setProperty(budgetVar, `${Math.max(160, avail)}px`);
   };
 
   const applyTopPosition = (left: number, top: number) => {
@@ -195,6 +243,7 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
       target.style.top = `${Math.round(clampedTop)}px`;
       target.style.bottom = 'auto';
     }
+    syncBodyBudget();
   };
 
   const commitAnchorFromRect = (left: number, top: number): SavedPosition => {
@@ -211,7 +260,10 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
 
     // Anchor to whichever vertical edge the panel sits closest to so expanding/collapsing
     // grows away from that edge and always returns to the exact dragged spot.
-    const isBottomHalf = clampedTop + height / 2 >= vh / 2;
+    const bottomGap = Math.round(Math.max(margin, vh - (clampedTop + height)));
+    const isBottomHalf = preferBottom
+      ? vh - bottomGap - measureChromeHeight() - margin - 4 >= 180
+      : clampedTop + height / 2 >= vh / 2;
     const nextAnchor: SavedPosition = isBottomHalf
       ? {
           left: clampedLeft,
@@ -267,10 +319,21 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
   };
 
   // Restore saved coordinates immediately using intended anchor edge
-  const saved = readSavedPosition(storageKey);
+  let saved = readSavedPosition(storageKey);
+  if (saved && preferBottom && saved.anchorY === 'top' && typeof saved.top === 'number') {
+    // Legacy top-anchored save: migrate to bottom anchor when the body can still grow upward
+    const { vh } = getViewportSize();
+    const estBottom = Math.round(Math.max(margin, vh - (saved.top + (getTargetRect().height || 88))));
+    if (vh - estBottom - 88 - margin - 4 >= 180) {
+      saved = { left: saved.left, bottom: estBottom, anchorY: 'bottom' };
+      savePosition(storageKey, saved);
+    }
+  }
   if (saved) {
     anchorState = saved;
     applyAnchor(saved);
+  } else {
+    syncBodyBudget();
   }
 
   if (handle.style) {
@@ -386,7 +449,10 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
     }
   };
 
-  const onResize = () => clampToViewport();
+  const onResize = () => {
+    clampToViewport();
+    syncBodyBudget();
+  };
 
   handle.addEventListener?.('pointerdown', onPointerDown as any);
   handle.addEventListener?.('mousedown', onMouseDown as any);
@@ -400,6 +466,7 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
     clampToViewport,
     resetPosition,
     wasRecentlyDragged: () => Date.now() - lastDragEndedAt < 220,
+    syncBodyBudget,
     destroy: () => {
       finishDrag();
       handle.removeEventListener?.('pointerdown', onPointerDown as any);

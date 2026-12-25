@@ -217,6 +217,49 @@ describe('makeElementDraggable', () => {
     ctrl.destroy();
   });
 
+  it('preferBottomAnchor migrates legacy top saves to a bottom anchor so expanding grows upward', () => {
+    lsStore.set('pos_legacy', JSON.stringify({ left: 100, top: 690 }));
+    const target = createMockElement('div', { left: 100, top: 690, width: 320, height: 90 });
+    const props: Record<string, string> = {};
+    target.style.setProperty = (k: string, v: string) => {
+      props[k] = v;
+    };
+    const handle = createMockElement('div');
+    const ctrl = makeElementDraggable({ target, handle, storageKey: 'pos_legacy', preferBottomAnchor: true });
+
+    expect(target.style.top).toBe('auto');
+    expect(target.style.bottom).toBe('20px');
+    expect(JSON.parse(lsStore.get('pos_legacy') || '{}')).toEqual({ left: 100, bottom: 20, anchorY: 'bottom' });
+    expect(props['--ab-body-max']).toBe(`${800 - 20 - 90 - 8 - 4}px`);
+    ctrl.destroy();
+  });
+
+  it('preferBottomAnchor keeps a bottom anchor when dragged while expanded and never shifts on collapse', () => {
+    const target = createMockElement('div', { left: 800, top: 500, width: 320, height: 560 });
+    const props: Record<string, string> = {};
+    target.style.setProperty = (k: string, v: string) => {
+      props[k] = v;
+    };
+    target.querySelector = () => ({ getBoundingClientRect: () => ({ height: 470 }) });
+    const handle = createMockElement('div');
+    const ctrl = makeElementDraggable({ target, handle, storageKey: 'pos_expanded', preferBottomAnchor: true });
+
+    handle.dispatch('pointerdown', { button: 0, clientX: 820, clientY: 510, pointerId: 1 });
+    (globalThis as any).window.dispatch('pointermove', { clientX: 820, clientY: 210, pointerId: 1 });
+    (globalThis as any).window.dispatch('pointerup');
+
+    expect(target.style.top).toBe('auto');
+    expect(target.style.bottom).toBe('40px');
+    expect(props['--ab-body-max']).toBe(`${800 - 40 - 90 - 8 - 4}px`);
+
+    target.setHeight(90);
+    target.querySelector = () => ({ getBoundingClientRect: () => ({ height: 0 }) });
+    ctrl.clampToViewport();
+    expect(target.style.top).toBe('auto');
+    expect(target.style.bottom).toBe('40px');
+    ctrl.destroy();
+  });
+
   it('restores saved coordinates clamped inside the current viewport on mount', () => {
     lsStore.set('pos_test_3', JSON.stringify({ left: 2500, top: 1800 }));
     const target = createMockElement('div', { left: 800, top: 500, width: 280, height: 120 });

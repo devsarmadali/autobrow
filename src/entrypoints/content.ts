@@ -417,6 +417,97 @@ function scheduleIdleExcelAutoMount(targetUrl?: string) {
   }
 }
 
+let lastHandledSpaUrl = '';
+let spaDetectorAttached = false;
+
+function handleSpaRouteChange(nextUrl: string, force = false) {
+  if (!nextUrl || !nextUrl.startsWith('http')) return;
+  if (!force && nextUrl === lastHandledSpaUrl) return;
+  lastHandledSpaUrl = nextUrl;
+    applyElementBlockerForUrl(nextUrl);
+    const w = window as any;
+    if (w.__autobrowHiptBridge) {
+      w.__autobrowHiptBridge.handleRouteChange(nextUrl);
+    } else if (
+      isHiptTargetUrl(nextUrl) &&
+      (hasActiveHiptAutonomousSession() || allowHiptAutoMountOnPage)
+    ) {
+      waitForBody(() => triggerHiptHudAction('mount'));
+    }
+    sendRuntimeMessage<{
+      scripts?: UserScript[];
+      excelAutoMount?: boolean;
+      hiptAutoMount?: boolean;
+      excelUrlPatterns?: string[];
+      hasMatchedZoomRule?: boolean;
+    }>({ type: 'GET_SCRIPTS_FOR_URL', url: nextUrl }).then((res) => {
+      if (!res) {
+        if (w.__autobrowExcelBridge) {
+          w.__autobrowExcelBridge.handleRouteChange(nextUrl);
+        }
+        return;
+      }
+      allowExcelAutoMountOnPage = Boolean(res.excelAutoMount);
+      allowHiptAutoMountOnPage = Boolean(res.hiptAutoMount);
+      if (!w.__autobrowHiptBridge && allowHiptAutoMountOnPage && isHiptTargetUrl(nextUrl)) {
+        waitForBody(() => triggerHiptHudAction('mount'));
+      }
+      if (Array.isArray(res.excelUrlPatterns)) {
+        configuredExcelUrlPatterns = res.excelUrlPatterns;
+      }
+      const matched: UserScript[] = res?.scripts || [];
+      const matchedBuiltinIds = matched
+        .filter((s) => BUILTIN_PORTAL_SCRIPT_IDS.has(s.id))
+        .map((s) => s.id);
+      try {
+        window.dispatchEvent(
+          new CustomEvent('autobrow:builtin-route-sync', {
+            detail: { url: nextUrl, matchedIds: matchedBuiltinIds },
+          })
+        );
+      } catch {}
+      const isMatchedScript = matched.some((s) => isExcelUserScript(s));
+      const isMatchedUrl = isExcelBatchTargetUrl(nextUrl, false, configuredExcelUrlPatterns);
+      const isMatched = isMatchedScript || isMatchedUrl;
+      hasMatchedExcelScriptOnPage = isMatchedScript;
+      if (w.__autobrowExcelBridge) {
+        w.__autobrowExcelBridge.handleRouteChange(nextUrl, isMatched);
+      }
+      if (w.__autobrowUtilityBridge) {
+        w.__autobrowUtilityBridge.configure({ hardRefresh: false, zoomProfiles: Boolean(res.hasMatchedZoomRule) });
+      } else if (res.hasMatchedZoomRule) {
+        waitForBody(() => triggerUtilityWidgets({ hardRefresh: false, zoomProfiles: true }));
+      }
+      for (const s of matched) {
+        if (isBuiltinPortalScriptUnmodified(s) && !injectedBuiltinPortalIds.has(s.id)) {
+          executeScript(s, false);
+        }
+      }
+      if (isMatched) {
+        attachExcelShortcutOnce();
+        if (allowExcelAutoMountOnPage) {
+          scheduleIdleExcelAutoMount(nextUrl);
+        }
+      }
+    });
+}
+
+function attachLocalSpaRouteDetector() {
+  if (spaDetectorAttached || typeof window === 'undefined') return;
+  spaDetectorAttached = true;
+  const check = () => {
+    if (window.location.href !== lastHandledSpaUrl) handleSpaRouteChange(window.location.href);
+  };
+  const scheduleChecks = () => {
+    window.setTimeout(check, 40);
+    window.setTimeout(check, 220);
+  };
+  window.addEventListener('popstate', check);
+  window.addEventListener('hashchange', check);
+  window.addEventListener('click', scheduleChecks, { capture: true, passive: true });
+  window.addEventListener('keyup', scheduleChecks, { capture: true, passive: true });
+}
+
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_start',
@@ -571,73 +662,7 @@ function listenForExtensionEvents() {
     }
 
     if (message.type === 'CHATGPT_ROUTE_CHANGED') {
-      const nextUrl: string = message.url || window.location.href;
-      applyElementBlockerForUrl(nextUrl);
-      const w = window as any;
-      if (w.__autobrowHiptBridge) {
-        w.__autobrowHiptBridge.handleRouteChange(nextUrl);
-      } else if (
-        isHiptTargetUrl(nextUrl) &&
-        (hasActiveHiptAutonomousSession() || allowHiptAutoMountOnPage)
-      ) {
-        waitForBody(() => triggerHiptHudAction('mount'));
-      }
-      sendRuntimeMessage<{
-        scripts?: UserScript[];
-        excelAutoMount?: boolean;
-        hiptAutoMount?: boolean;
-        excelUrlPatterns?: string[];
-        hasMatchedZoomRule?: boolean;
-      }>({ type: 'GET_SCRIPTS_FOR_URL', url: nextUrl }).then((res) => {
-        if (!res) {
-          if (w.__autobrowExcelBridge) {
-            w.__autobrowExcelBridge.handleRouteChange(nextUrl);
-          }
-          return;
-        }
-        allowExcelAutoMountOnPage = Boolean(res.excelAutoMount);
-        allowHiptAutoMountOnPage = Boolean(res.hiptAutoMount);
-        if (!w.__autobrowHiptBridge && allowHiptAutoMountOnPage && isHiptTargetUrl(nextUrl)) {
-          waitForBody(() => triggerHiptHudAction('mount'));
-        }
-        if (Array.isArray(res.excelUrlPatterns)) {
-          configuredExcelUrlPatterns = res.excelUrlPatterns;
-        }
-        const matched: UserScript[] = res?.scripts || [];
-        const matchedBuiltinIds = matched
-          .filter((s) => BUILTIN_PORTAL_SCRIPT_IDS.has(s.id))
-          .map((s) => s.id);
-        try {
-          window.dispatchEvent(
-            new CustomEvent('autobrow:builtin-route-sync', {
-              detail: { url: nextUrl, matchedIds: matchedBuiltinIds },
-            })
-          );
-        } catch {}
-        const isMatchedScript = matched.some((s) => isExcelUserScript(s));
-        const isMatchedUrl = isExcelBatchTargetUrl(nextUrl, false, configuredExcelUrlPatterns);
-        const isMatched = isMatchedScript || isMatchedUrl;
-        hasMatchedExcelScriptOnPage = isMatchedScript;
-        if (w.__autobrowExcelBridge) {
-          w.__autobrowExcelBridge.handleRouteChange(nextUrl, isMatched);
-        }
-        if (w.__autobrowUtilityBridge) {
-          w.__autobrowUtilityBridge.configure({ hardRefresh: false, zoomProfiles: Boolean(res.hasMatchedZoomRule) });
-        } else if (res.hasMatchedZoomRule) {
-          waitForBody(() => triggerUtilityWidgets({ hardRefresh: false, zoomProfiles: true }));
-        }
-        for (const s of matched) {
-          if (isBuiltinPortalScriptUnmodified(s) && !injectedBuiltinPortalIds.has(s.id)) {
-            executeScript(s, false);
-          }
-        }
-        if (isMatched) {
-          attachExcelShortcutOnce();
-          if (allowExcelAutoMountOnPage) {
-            scheduleIdleExcelAutoMount(nextUrl);
-          }
-        }
-      });
+      handleSpaRouteChange(message.url || window.location.href);
       sendResponse({ success: true });
       return false;
     }
@@ -675,6 +700,8 @@ async function initContentScript() {
   }
 
   const currentUrl = window.location.href;
+  lastHandledSpaUrl = currentUrl;
+  attachLocalSpaRouteDetector();
   attachBuiltinPortalBridge();
   attachElementBlockerStorageListener();
   applyElementBlockerForUrl(currentUrl);

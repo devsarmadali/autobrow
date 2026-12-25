@@ -185,11 +185,11 @@
         .modes { padding: 0 10px 10px; }
         .rowline { display: flex; gap: 6px; align-items: stretch; }
 
-        .collapse { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s cubic-bezier(.3,.7,.2,1); }
+        .collapse { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .26s cubic-bezier(.22,1,.36,1); }
         .panel.open .collapse { grid-template-rows: 1fr; }
-        .collapse-in { min-height: 0; overflow: hidden; visibility: hidden; transition: visibility 0s linear .3s; }
+        .collapse-in { min-height: 0; overflow: hidden; visibility: hidden; transition: visibility 0s linear .26s; }
         .panel.open .collapse-in { visibility: visible; transition-delay: 0s; }
-        .body { padding: 14px; border-top: 1px solid var(--line); max-height: calc(100vh - 160px); overflow-y: auto; }
+        .body { padding: 14px; border-top: 1px solid var(--line); max-height: var(--ab-body-max, calc(100vh - 160px)); overflow-y: auto; }
 
         .mini { display: none; height: 3px; background: var(--wash); }
         .mini i { display: block; height: 100%; width: 0; background: var(--teal); transition: width .25s; }
@@ -497,13 +497,39 @@
     function abAttachDrag(target, handle, storageKey) {
         const margin = 8;
         let active = false, dragging = false, sx = 0, sy = 0, il = 0, it = 0, pid = null, anchor = null;
+        const vw = function () { return (document.documentElement && document.documentElement.clientWidth) || window.innerWidth; };
+        const vh = function () { return (document.documentElement && document.documentElement.clientHeight) || window.innerHeight; };
+
+        function chromeH() {
+            const r = target.getBoundingClientRect();
+            const c = target.querySelector('.collapse');
+            const ch = c ? c.getBoundingClientRect().height : 0;
+            const d = Math.round((r.height || 88) - ch);
+            return Math.max(72, d > 0 ? d : 88);
+        }
+
+        // Caps the expanded body so the panel always grows away from its anchored edge without needing a re-position.
+        function syncBudget() {
+            const H = vh();
+            const ch = chromeH();
+            let avail;
+            if (anchor && anchor.anchorY === 'top') {
+                avail = Math.floor(H - (anchor.top != null ? anchor.top : margin) - ch - margin - 4);
+            } else {
+                let b = anchor && anchor.bottom != null ? anchor.bottom : parseFloat(target.style.bottom);
+                if (!Number.isFinite(b)) b = target.isConnected ? parseFloat(getComputedStyle(target).bottom) : 20;
+                if (!Number.isFinite(b)) b = 20;
+                avail = Math.floor(H - b - ch - margin - 4);
+            }
+            target.style.setProperty('--ab-body-max', Math.max(160, avail) + 'px');
+        }
 
         function applyTop(l, t) {
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.min(maxL, Math.max(margin, l));
             const ct = Math.min(maxT, Math.max(margin, t));
             target.style.left = Math.round(cl) + 'px';
@@ -518,8 +544,8 @@
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxE = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxE = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.min(maxL, Math.max(margin, a.left));
             target.style.left = Math.round(cl) + 'px';
             target.style.right = 'auto';
@@ -533,19 +559,21 @@
                 target.style.top = Math.round(ct) + 'px';
                 target.style.bottom = 'auto';
             }
+            syncBudget();
         }
 
         function commitAnchor(l, t) {
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
             const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
-            const isBottomHalf = ct + h / 2 >= window.innerHeight / 2;
-            anchor = isBottomHalf
-                ? { left: cl, bottom: Math.round(Math.max(margin, window.innerHeight - (ct + h))), anchorY: 'bottom' }
+            const bottom = Math.round(Math.max(margin, vh() - (ct + h)));
+            const upwardRoom = vh() - bottom - chromeH() - margin - 4;
+            anchor = upwardRoom >= 180
+                ? { left: cl, bottom: bottom, anchorY: 'bottom' }
                 : { left: cl, top: ct, anchorY: 'top' };
             applyAnchor(anchor);
             return anchor;
@@ -558,6 +586,15 @@
                 anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
             } else if (typeof saved.top === 'number') {
                 anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+                if (!saved.anchorY || saved.top >= vh() * 0.35) {
+                    // Legacy top-anchored save: migrate to a bottom anchor so expand grows upward.
+                    const estH = (target.isConnected && target.getBoundingClientRect().height) || 88;
+                    const estBottom = Math.round(Math.max(margin, vh() - (saved.top + estH)));
+                    if (vh() - estBottom - 88 - margin - 4 >= 180) {
+                        anchor = { left: Math.round(saved.left), bottom: estBottom, anchorY: 'bottom' };
+                        store.set(storageKey, anchor);
+                    }
+                }
             } else if (typeof saved.bottom === 'number') {
                 anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
             }
@@ -624,12 +661,14 @@
             target.style.right = '';
             target.style.bottom = '';
             target.style.transform = '';
+            target.style.removeProperty('--ab-body-max');
             try { localStorage.removeItem(storageKey); } catch (err) { /* ignore */ }
+            syncBudget();
         });
 
         function clampCurrent() {
             if (anchor) { applyAnchor(anchor); return; }
-            if (!target.style.left && !target.style.top && !target.style.bottom) return;
+            if (!target.style.left && !target.style.top && !target.style.bottom) { syncBudget(); return; }
             const l = parseFloat(target.style.left);
             if (target.style.bottom && target.style.bottom !== 'auto' && target.style.top === 'auto') {
                 const b = parseFloat(target.style.bottom);
@@ -643,7 +682,8 @@
         window.addEventListener('resize', clampCurrent, { passive: true });
 
         restore();
-        return { clamp: clampCurrent };
+        if (!anchor) syncBudget();
+        return { clamp: clampCurrent, syncBudget: syncBudget };
     }
 
     function abArmClose(btn, warnText) {
@@ -1601,9 +1641,8 @@
     // =====================================================
 
     function setOpen(open) {
+        abDrag.syncBudget();
         panel.classList.toggle('open', open);
-        abDrag.clamp();
-        setTimeout(() => abDrag.clamp(), 320);
         const btn = $('toggleOpen');
         btn.setAttribute('aria-expanded', String(open));
         btn.setAttribute('aria-label', open ? 'Collapse panel' : 'Expand panel');

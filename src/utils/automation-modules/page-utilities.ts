@@ -827,6 +827,7 @@ export class PageUtilityWidgets {
         target: this.hostEl,
         handle,
         storageKey: this.POS_STORAGE_KEY,
+        preferBottomAnchor: true,
       });
       this.dragController.clampToViewport();
     }

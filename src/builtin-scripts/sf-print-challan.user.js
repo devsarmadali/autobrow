@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         SF: Print Challan (PIN + Page modes)
 // @namespace    autobrow
-// @version      2.1.2
+// @version      3.0.0
 // @author       Autobrow
-// @description  One panel, two modes: print challans PIN by PIN, or page by page. Live step countdown, resume support, skip-on-error.
-// @match        http://116.0.52.43:7925/sfPt5Search*
+// @description  Print challans PIN by PIN or page by page. Adaptive waits, live last-page detection, resume support.
+// @match        http://116.0.52.43:7925/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -28,8 +28,11 @@
 
     // input id -> default value
     const FIELDS = {
-        dOpen: 1500, dInput: 1000, dSearch: 5000, dPrint: 20000, // PIN mode delays
-        pPrint: 20000, pLoad: 10000, pMax: 55, pCount: 10         // Page mode settings
+        pCount: 10,          // Page mode: pages to print (not ms)
+        pMax: 0,             // Page mode: last page, 0 = detect from the portal
+        tBaseWait: 6000,     // normal wait for any portal step; moves on the instant it completes
+        tMaxWait: 45000,     // hard ceiling while the portal stays busy (waits extend in small steps)
+        tPrintCooldown: 2500 // pause after Bulk Print so the print job can start
     };
 
     const STEPS = {
@@ -166,17 +169,17 @@
         /* ---------- collapsible body (grows upward from the bottom edge) ---------- */
         .collapse {
             display: grid; grid-template-rows: 0fr;
-            transition: grid-template-rows .3s cubic-bezier(.3,.7,.2,1);
+            transition: grid-template-rows .26s cubic-bezier(.22,1,.36,1);
         }
         .panel.open .collapse { grid-template-rows: 1fr; }
         .collapse-in {
             min-height: 0; overflow: hidden; visibility: hidden;
-            transition: visibility 0s linear .3s;
+            transition: visibility 0s linear .26s;
         }
         .panel.open .collapse-in { visibility: visible; transition-delay: 0s; }
         .body {
             padding: 14px; border-top: 1px solid var(--line);
-            max-height: calc(100vh - 160px); overflow-y: auto;
+            max-height: var(--ab-body-max, calc(100vh - 160px)); overflow-y: auto;
         }
 
         .mini { display: none; height: 3px; background: var(--wash); }
@@ -405,17 +408,8 @@
                     <textarea id="pins" spellcheck="false" placeholder="Paste PINs here"></textarea>
                     <div class="row-between">
                         <span class="hint">Handled PINs leave the list.</span>
-                        <button class="link" id="clearPins" type="button">Clear list</button>
+                        <span><button class="link" id="dedupePins" type="button" hidden>Dedupe</button> <button class="link" id="clearPins" type="button">Clear list</button></span>
                     </div>
-                    <details class="timing">
-                        <summary>Timing <span class="unit">(milliseconds)</span></summary>
-                        <div class="grid2">
-                            <div class="field"><label for="dOpen">Open search</label><input id="dOpen" type="number" min="0" step="100"></div>
-                            <div class="field"><label for="dInput">After typing</label><input id="dInput" type="number" min="0" step="100"></div>
-                            <div class="field"><label for="dSearch">After search</label><input id="dSearch" type="number" min="0" step="100"></div>
-                            <div class="field"><label for="dPrint">After print</label><input id="dPrint" type="number" min="0" step="100"></div>
-                        </div>
-                    </details>
                 </div>
 
                 <div class="view" data-view="page" hidden>
@@ -428,15 +422,19 @@
                         <span class="hint" id="lastNote"></span>
                         <button class="link" id="resetPage" type="button">Reset progress</button>
                     </div>
-                    <details class="timing">
-                        <summary>Timing and limits</summary>
-                        <div class="grid2">
-                            <div class="field"><label for="pPrint">Print wait <span class="unit">ms</span></label><input id="pPrint" type="number" min="0" step="100"></div>
-                            <div class="field"><label for="pLoad">Load wait <span class="unit">ms</span></label><input id="pLoad" type="number" min="0" step="100"></div>
-                            <div class="field"><label for="pMax">Last page</label><input id="pMax" type="number" min="1"></div>
-                        </div>
-                    </details>
+                    <div class="field-head" style="margin-top:10px"><label for="pMax">Last page <span class="muted">0 = auto</span></label><button class="link" id="detectPages" type="button">Detect now</button></div>
+                    <input id="pMax" type="number" min="0">
+                    <p class="hint" id="pagesNote" style="margin:6px 0 0"></p>
                 </div>
+
+                <details class="timing">
+                    <summary>Waits <span class="unit">(milliseconds · adaptive)</span></summary>
+                    <div class="grid2">
+                        <div class="field"><label for="tBaseWait">Normal wait</label><input id="tBaseWait" type="number" min="0" step="500"></div>
+                        <div class="field"><label for="tMaxWait">Max wait if busy</label><input id="tMaxWait" type="number" min="0" step="1000"></div>
+                        <div class="field"><label for="tPrintCooldown">After print</label><input id="tPrintCooldown" type="number" min="0" step="250"></div>
+                    </div>
+                </details>
 
             </fieldset>
 
@@ -533,13 +531,39 @@
     function abAttachDrag(target, handle, storageKey) {
         const margin = 8;
         let active = false, dragging = false, sx = 0, sy = 0, il = 0, it = 0, pid = null, anchor = null;
+        const vw = function () { return (document.documentElement && document.documentElement.clientWidth) || window.innerWidth; };
+        const vh = function () { return (document.documentElement && document.documentElement.clientHeight) || window.innerHeight; };
+
+        function chromeH() {
+            const r = target.getBoundingClientRect();
+            const c = target.querySelector('.collapse');
+            const ch = c ? c.getBoundingClientRect().height : 0;
+            const d = Math.round((r.height || 88) - ch);
+            return Math.max(72, d > 0 ? d : 88);
+        }
+
+        // Caps the expanded body so the panel always grows away from its anchored edge without needing a re-position.
+        function syncBudget() {
+            const H = vh();
+            const ch = chromeH();
+            let avail;
+            if (anchor && anchor.anchorY === 'top') {
+                avail = Math.floor(H - (anchor.top != null ? anchor.top : margin) - ch - margin - 4);
+            } else {
+                let b = anchor && anchor.bottom != null ? anchor.bottom : parseFloat(target.style.bottom);
+                if (!Number.isFinite(b)) b = target.isConnected ? parseFloat(getComputedStyle(target).bottom) : 20;
+                if (!Number.isFinite(b)) b = 20;
+                avail = Math.floor(H - b - ch - margin - 4);
+            }
+            target.style.setProperty('--ab-body-max', Math.max(160, avail) + 'px');
+        }
 
         function applyTop(l, t) {
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.min(maxL, Math.max(margin, l));
             const ct = Math.min(maxT, Math.max(margin, t));
             target.style.left = Math.round(cl) + 'px';
@@ -554,8 +578,8 @@
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxE = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxE = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.min(maxL, Math.max(margin, a.left));
             target.style.left = Math.round(cl) + 'px';
             target.style.right = 'auto';
@@ -569,19 +593,21 @@
                 target.style.top = Math.round(ct) + 'px';
                 target.style.bottom = 'auto';
             }
+            syncBudget();
         }
 
         function commitAnchor(l, t) {
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
             const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
-            const isBottomHalf = ct + h / 2 >= window.innerHeight / 2;
-            anchor = isBottomHalf
-                ? { left: cl, bottom: Math.round(Math.max(margin, window.innerHeight - (ct + h))), anchorY: 'bottom' }
+            const bottom = Math.round(Math.max(margin, vh() - (ct + h)));
+            const upwardRoom = vh() - bottom - chromeH() - margin - 4;
+            anchor = upwardRoom >= 180
+                ? { left: cl, bottom: bottom, anchorY: 'bottom' }
                 : { left: cl, top: ct, anchorY: 'top' };
             applyAnchor(anchor);
             return anchor;
@@ -594,6 +620,15 @@
                 anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
             } else if (typeof saved.top === 'number') {
                 anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+                if (!saved.anchorY || saved.top >= vh() * 0.35) {
+                    // Legacy top-anchored save: migrate to a bottom anchor so expand grows upward.
+                    const estH = (target.isConnected && target.getBoundingClientRect().height) || 88;
+                    const estBottom = Math.round(Math.max(margin, vh() - (saved.top + estH)));
+                    if (vh() - estBottom - 88 - margin - 4 >= 180) {
+                        anchor = { left: Math.round(saved.left), bottom: estBottom, anchorY: 'bottom' };
+                        store.set(storageKey, anchor);
+                    }
+                }
             } else if (typeof saved.bottom === 'number') {
                 anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
             }
@@ -660,12 +695,14 @@
             target.style.right = '';
             target.style.bottom = '';
             target.style.transform = '';
+            target.style.removeProperty('--ab-body-max');
             try { localStorage.removeItem(storageKey); } catch (err) { /* ignore */ }
+            syncBudget();
         });
 
         function clampCurrent() {
             if (anchor) { applyAnchor(anchor); return; }
-            if (!target.style.left && !target.style.top && !target.style.bottom) return;
+            if (!target.style.left && !target.style.top && !target.style.bottom) { syncBudget(); return; }
             const l = parseFloat(target.style.left);
             if (target.style.bottom && target.style.bottom !== 'auto' && target.style.top === 'auto') {
                 const b = parseFloat(target.style.bottom);
@@ -679,7 +716,8 @@
         window.addEventListener('resize', clampCurrent, { passive: true });
 
         restore();
-        return { clamp: clampCurrent };
+        if (!anchor) syncBudget();
+        return { clamp: clampCurrent, syncBudget: syncBudget };
     }
 
     function abArmClose(btn, warnText) {
@@ -728,7 +766,7 @@
     });
 
     // SPA soft-navigation auto-unmount / auto-remount (prevents stacked panels across routes)
-    const AB_ROUTE_RE = /^\/sfPt5Search/i;
+    const AB_ROUTE_RE = /^\/sfPt5Search(?:\/|\?|$)/i;
     let abClosedForUrl = '';
 
     function abUnmountForRoute() {
@@ -749,7 +787,7 @@
         if (!document.body || !host || host.isConnected) return;
         if (location.href === abClosedForUrl) return;
         document.body.appendChild(host);
-        if (typeof abDrag !== 'undefined' && abDrag && abDrag.clamp) abDrag.clamp();
+        if (typeof abDrag !== 'undefined' && abDrag && abDrag.clamp) { abDrag.clamp(); abDrag.syncBudget(); }
     }
 
     function abHandleRouteCheck() {
@@ -1043,6 +1081,118 @@
     }
 
     // =====================================================
+    // ADAPTIVE PORTAL HELPERS (Angular + AG Grid, zero network calls of our own)
+    // =====================================================
+
+    const API_PART = ':7654/api/Sf/';
+    const POLL = 120;
+    const SETTLE = 250;
+
+    class Aborted extends Error {}
+
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    function chk(id) {
+        if (activeRun !== id) throw new Aborted('stopped');
+    }
+
+    async function pause(id, ms, label, idx) {
+        await sleep(Math.max(0, ms), label, idx);
+        chk(id);
+    }
+
+    function isVisible(el) {
+        if (!el) return false;
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    }
+
+    // Resource-timing entries only appear once a request has completed, so a rising count means "results arrived".
+    function sfApiCount(part) {
+        try {
+            return performance.getEntriesByType('resource').filter(e =>
+                e.name.indexOf(API_PART) !== -1 && (!part || e.name.indexOf(part) !== -1)).length;
+        } catch (e) { return 0; }
+    }
+
+    // Snapshot before an action. Trims the browser's 250-entry buffer first so new entries are never dropped.
+    function apiMark(part) {
+        try {
+            if (performance.getEntriesByType('resource').length > 200) performance.clearResourceTimings();
+        } catch (e) { /* ignore */ }
+        return sfApiCount(part);
+    }
+
+    const isGridLoading = () => {
+        const el = document.querySelector('.ag-overlay-loading-center');
+        return !!el && isVisible(el);
+    };
+    const isNoRows = () => {
+        const el = document.querySelector('.ag-overlay-no-rows-center');
+        return !!el && isVisible(el);
+    };
+    const gridPinCells = () => [...document.querySelectorAll('.ag-row [col-id="pin"]')];
+    const hasGridRows = () => gridPinCells().length > 0;
+    const gridHasPin = pin => gridPinCells().some(c => (c.textContent || '').trim() === pin);
+
+    function readTotalRecords() {
+        const a = [...document.querySelectorAll('a')].find(x => /Total Records:/i.test(x.textContent || ''));
+        const m = a && /Total Records:\s*([\d,]+)/i.exec(a.textContent || '');
+        return m ? parseInt(m[1].replace(/,/g, ''), 10) : 0;
+    }
+
+    // Reads the live page count from the pagination box ("Go to page" carries max="N").
+    function detectPortalPagination() {
+        const input = findPageInput();
+        const total = readTotalRecords();
+        let max = input ? parseInt(input.getAttribute('max'), 10) : NaN;
+        if (!(max > 0)) {
+            const nums = [...document.querySelectorAll('app-custom-pagination .page-link')]
+                .map(a => parseInt((a.textContent || '').trim(), 10)).filter(n => n > 0);
+            if (nums.length) max = Math.max.apply(null, nums);
+        }
+        if (!(max > 0) && total) max = Math.ceil(total / 20);
+        let active = NaN;
+        const act = document.querySelector('app-custom-pagination .page-item.active');
+        if (act) active = parseInt((act.textContent || '').trim(), 10);
+        if (!(active > 0) && input) active = parseInt(input.value, 10);
+        return { max: max > 0 ? max : 0, active: active > 0 ? active : 0, total: total };
+    }
+
+    // Polls fast and returns as soon as pollFn() is truthy. If the base time runs out while the portal is still
+    // busy, the deadline is extended in small steps up to maxMs. Returns null on a real timeout.
+    async function waitAdaptive(id, idx, label, baseMs, maxMs, pollFn, isBusyFn) {
+        const start = Date.now();
+        step = { idx: idx, start: start, deadline: start + baseMs };
+        V.sub = label;
+        paint();
+        for (;;) {
+            chk(id);
+            let result = null;
+            try { result = pollFn(); } catch (e) { result = null; }
+            if (result) return result;
+            const now = Date.now();
+            if (now >= step.deadline) {
+                const busy = isBusyFn ? isBusyFn() : isGridLoading();
+                if (busy && now - start < maxMs) {
+                    step.deadline = Math.min(start + maxMs, now + 5000);
+                    V.sub = label + ' (portal busy…)';
+                } else {
+                    return null;
+                }
+            }
+            await wait(POLL);
+        }
+    }
+
+    function timing() {
+        const base = num('tBaseWait');
+        return { base: base, max: Math.max(num('tMaxWait'), base), cool: num('tPrintCooldown') };
+    }
+
+    // =====================================================
     // PAGE ELEMENT FINDERS
     // =====================================================
 
@@ -1056,6 +1206,14 @@
         return [...document.querySelectorAll('a')].find(a =>
             a.textContent.includes('Search Sf Challan') && a.offsetParent !== null
         ) || null;
+    }
+
+    function findSearchButton() {
+        return [...document.querySelectorAll('button')].find(b => {
+            const span = b.querySelector('span');
+            const t = ((span && span.innerText) || b.innerText || '').trim();
+            return t === 'Search' && b.offsetParent !== null && !b.disabled;
+        }) || null;
     }
 
     function findPinInput() {
@@ -1087,6 +1245,67 @@
         return true;
     }
 
+    const openOffcanvas = () => {
+        const oc = document.querySelector('.offcanvas.offcanvas-bottom.show');
+        return oc && isVisible(oc) ? oc : null;
+    };
+
+    // The Bootstrap backdrop blocks clicks on the toggle while the panel is open, so never click it twice.
+    async function ensureSearchPanel(id, T) {
+        if (openOffcanvas()) return;
+        const link = await waitAdaptive(id, 0, 'Opening Search Sf Challan', 4000, T.max, findSearchLink, () => false);
+        if (!link) throw new Error('Couldn’t find the “Search Sf Challan” link. Open the SF challan page and start again.');
+        chk(id);
+        link.click();
+        const oc = await waitAdaptive(id, 0, 'Opening Search Sf Challan', 4000, T.max, openOffcanvas, () => false);
+        if (!oc) throw new Error('Search panel did not open.');
+        await pause(id, SETTLE, 'Search panel open', 0);
+    }
+
+    // The portal's Clear Filter does not reset PIN, so clear it directly.
+    function clearPinField() {
+        const input = findPinInput();
+        if (input && input.value) setNativeValue(input, '');
+    }
+
+    // Searches and resolves as soon as results (or the empty state) are on screen.
+    // Returns 'rows' | 'empty'. With a PIN, rows that do not include it count as empty.
+    async function searchAndAwait(id, T, pin, idx) {
+        const prev = apiMark('getSfPt5Search');
+        const t0 = Date.now();
+        const btn = await waitAdaptive(id, idx, 'Finding Search', 4000, T.max, findSearchButton, () => false);
+        if (!btn) throw new Error('Search button not found');
+        chk(id);
+        btn.click();
+        const settled = () => {
+            if (isGridLoading()) return null;
+            const answered = sfApiCount('getSfPt5Search') > prev;
+            if (!answered && Date.now() - t0 < 2500) return null;
+            if (isNoRows()) return 'empty';
+            if (!hasGridRows()) return null;
+            if (!pin) return 'rows';
+            if (gridHasPin(pin)) return 'rows';
+            return Date.now() - t0 > 600 ? 'empty' : null;
+        };
+        const result = await waitAdaptive(id, idx, 'Loading results', T.base, T.max, settled);
+        if (!result) throw new Error('Results did not load in time');
+        return result;
+    }
+
+    // Clicks Bulk Print, then moves on once the portal has answered and a short cooldown has passed.
+    async function triggerBulkPrint(id, T, btn, idx) {
+        const prev = apiMark('');
+        const t0 = Date.now();
+        chk(id);
+        btn.click();
+        await waitAdaptive(id, idx, 'Printing', T.base, T.max, () => {
+            if (isGridLoading()) return null;
+            if (sfApiCount('') > prev) return true;
+            return Date.now() - t0 > 2000 ? true : null;
+        });
+        await pause(id, T.cool, 'Print cooldown', idx);
+    }
+
     // =====================================================
     // MODE: PIN
     // =====================================================
@@ -1102,7 +1321,10 @@
     }
 
     function updatePinCount() {
-        $('pinCount').textContent = plural(parsePins().length, 'PIN');
+        const all = parsePins();
+        const dups = all.length - new Set(all).size;
+        $('pinCount').textContent = plural(all.length, 'PIN') + (dups ? ` (${dups} duplicate${dups === 1 ? '' : 's'})` : '');
+        $('dedupePins').hidden = dups === 0;
     }
 
     function pinStats() {
@@ -1124,81 +1346,59 @@
         syncPinList();
         say('');
 
-        const timing = {
-            open: num('dOpen'), input: num('dInput'), search: num('dSearch'), print: num('dPrint')
-        };
-
-        const id = beginRun();
-        runPins(id, timing);
+        log(`STARTED by PIN: ${plural(queue.length, 'PIN')}.`, 'success');
+        runPins(beginRun(), timing());
     }
 
     async function runPins(id, T) {
-        const alive = () => activeRun === id;
+        try {
+            while (queue.length) {
+                chk(id);
+                const pin = queue[0];
+                try {
+                    setItem(`PIN ${pin}`, 'Opening search', 0);
+                    await ensureSearchPanel(id, T);
+                    const input = await waitAdaptive(id, 0, 'Finding PIN field', 4000, T.max, findPinInput, () => false);
+                    if (!input) throw new Error('PIN field not found');
+                    input.focus();
+                    setNativeValue(input, pin);
 
-        setItem('Getting ready', 'Opening Search Sf Challan', -1);
+                    setItem(`PIN ${pin}`, 'Searching', 1);
+                    const found = await searchAndAwait(id, T, pin, 1);
+                    if (found === 'empty') throw new Error('no results for this PIN');
 
-        const link = findSearchLink();
-        if (!link) {
-            endRun('error', 'Couldn’t find the “Search Sf Challan” link. Open the SF challan page and start again.', 'error');
-            return;
-        }
-        link.click();
-        if (!await sleep(T.open, 'Opening Search Sf Challan', -1) || !alive()) return;
+                    setItem(`PIN ${pin}`, 'Printing', 2);
+                    const printBtn = await waitAdaptive(id, 2, 'Waiting for Bulk Print', T.base, T.max,
+                        () => findButton('Bulk Print'), () => isGridLoading());
+                    if (!printBtn) throw new Error('Bulk Print isn’t available');
+                    await pause(id, SETTLE, 'Ready to print', 2);
+                    await triggerBulkPrint(id, T, printBtn, 2);
 
-        while (alive() && queue.length) {
-            const pin = queue[0];
-            setItem(`PIN ${pin}`, 'Entering PIN', 0);
-
-            try {
-                const input = findPinInput();
-                if (!input) throw new Error('PIN field not found');
-
-                input.focus();
-                setNativeValue(input, pin);
-                if (!await sleep(T.input, 'Entering PIN', 0) || !alive()) return;
-
-                const searchBtn = findButton('Search');
-                if (!searchBtn) throw new Error('Search button not found');
-                searchBtn.click();
-                log(`Searching PIN ${pin}…`);
-
-                // Poll quickly for Bulk Print button readiness instead of waiting blindly for full T.search
-                const searchDeadline = Date.now() + Math.max(800, T.search);
-                let printBtn = null;
-                while (alive() && Date.now() < searchDeadline) {
-                    if (!await sleep(250, 'Searching', 1) || !alive()) return;
-                    const candidate = findButton('Bulk Print');
-                    if (candidate) { printBtn = candidate; break; }
+                    queue.shift();
+                    V.done++;
+                    pinStats();
+                    syncPinList();
+                    log(`PIN ${pin} printed.`, 'success');
+                    say(`Printed ${pin}. ${plural(queue.length, 'PIN')} left.`, 'ok');
+                } catch (error) {
+                    if (error instanceof Aborted || activeRun !== id) return;
+                    queue.shift();
+                    skipped.push(pin);
+                    pinStats();
+                    syncPinList();
+                    log(`PIN ${pin} skipped: ${error.message}.`, 'warning');
+                    say(`Skipped ${pin}: ${error.message}.`, 'warn');
                 }
-                if (!alive()) return;
-                if (!printBtn) throw new Error('Bulk Print isn’t available (no results?)');
-                if (!await sleep(450, 'Settling results', 1) || !alive()) return;
-                printBtn.click();
-                log(`Bulk Print clicked for PIN ${pin}.`, 'success');
-                if (!await sleep(T.print, 'Printing', 2) || !alive()) return;
-
-                queue.shift();
-                V.done++;
-                pinStats();
-                syncPinList();
-                say(`Printed ${pin}. ${plural(queue.length, 'PIN')} left.`, 'ok');
-            } catch (error) {
-                if (!alive()) return;
-                queue.shift();
-                skipped.push(pin);
-                pinStats();
-                syncPinList();
-                console.warn('[SF Challan] Skipped PIN', pin, '|', error.message);
-                say(`Skipped ${pin}: ${error.message}.`, 'warn');
             }
-        }
 
-        if (alive()) {
             endRun(
                 'done',
                 `${V.done} printed, ${skipped.length} skipped, ${V.total} total.`,
                 skipped.length ? 'warn' : 'ok'
             );
+        } catch (error) {
+            if (error instanceof Aborted || activeRun !== id) return;
+            endRun('error', error.message, 'error');
         }
     }
 
@@ -1228,24 +1428,34 @@
     function readPageSettings() {
         const start = parseInt($('startPage').value, 10);
         const count = parseInt($('pCount').value, 10);
-        const max = parseInt($('pMax').value, 10);
+        const typedMax = parseInt($('pMax').value, 10);
+        const auto = !Number.isInteger(typedMax) || typedMax < 1;
+        const max = auto ? detectPortalPagination().max : typedMax;
 
-        if (!Number.isInteger(max) || max < 1) return { err: 'Set the last page to 1 or higher.' };
-        if (!Number.isInteger(start) || start < 1 || start > max) return { err: `Start page must be between 1 and ${max}.` };
+        if (!Number.isInteger(start) || start < 1) return { err: 'Start page must be 1 or higher.' };
         if (!Number.isInteger(count) || count < 1) return { err: 'Pages to print must be 1 or more.' };
-        if (start + count - 1 > max) {
-            return { err: `Pages ${start}–${start + count - 1} run past page ${max}. Use ${max - start + 1} or fewer.` };
+        if (max) {
+            if (start > max) return { err: `Start page must be between 1 and ${max}.` };
+            if (start + count - 1 > max) {
+                return { err: `Pages ${start}–${start + count - 1} run past page ${max}. Use ${max - start + 1} or fewer.` };
+            }
         }
-        return { start, count, max, end: start + count - 1 };
+        return { start, count, max, auto, end: start + count - 1 };
     }
 
     function refreshPageNotes(suggestStart) {
         const last = store.getPage();
         $('lastNote').textContent = `Last printed page: ${last || 'none'}`;
 
+        const info = detectPortalPagination();
+        $('pagesNote').textContent = info.max
+            ? `Detected ${plural(info.max, 'page')}${info.total ? ` · ${info.total.toLocaleString()} records` : ''}.`
+            : 'Last page is detected automatically when you start.';
+
         if (suggestStart && phase !== 'running') {
-            const max = parseInt($('pMax').value, 10) || FIELDS.pMax;
-            $('startPage').value = String(Math.min(last + 1, max));
+            const typedMax = parseInt($('pMax').value, 10);
+            const max = typedMax > 0 ? typedMax : info.max;
+            $('startPage').value = String(max ? Math.min(last + 1, max) : last + 1);
         }
 
         const note = $('rangeNote');
@@ -1265,67 +1475,90 @@
             say(settings.err, 'error');
             return;
         }
-        if (!findPageInput()) {
-            say('Couldn’t find the “Go to page” box. Run a search so results show, then start again.', 'error');
-            return;
-        }
 
         V.done = 0;
         V.total = settings.count;
         V.stats = ['0', String(settings.start), String(settings.count)];
         say('');
 
-        const timing = { print: num('pPrint'), load: num('pLoad') };
         const id = beginRun();
-        runPages(id, settings, timing);
+        runPages(id, settings, timing());
+    }
+
+    // Jumps to a page and resolves the moment its rows are on screen.
+    async function gotoPageVerified(id, T, n) {
+        if (detectPortalPagination().active === n && hasGridRows() && !isGridLoading()) return;
+        const prev = apiMark('getSfPt5Search');
+        const t0 = Date.now();
+        if (!goToPage(n)) throw new Error('Couldn’t find the “Go to page” box.');
+        const ok = await waitAdaptive(id, 0, `Opening page ${n}`, T.base, T.max, () => {
+            if (isGridLoading() || !hasGridRows()) return null;
+            if (sfApiCount('getSfPt5Search') > prev || detectPortalPagination().active === n) return true;
+            return Date.now() - t0 > 2500 ? true : null;
+        });
+        if (!ok) throw new Error(`Page ${n} did not load in time.`);
+        await pause(id, SETTLE, `Page ${n} ready`, 0);
     }
 
     async function runPages(id, S, T) {
-        const alive = () => activeRun === id;
         let current = S.start;
+        const stats = () => { V.stats = [String(V.done), String(current), String(V.total - V.done)]; };
 
-        const stats = () => { V.stats = [String(V.done), String(current), String(S.count - V.done)]; };
+        try {
+            setItem('Getting ready', 'Checking results', 0);
+            if (!findPageInput() || !hasGridRows()) {
+                await ensureSearchPanel(id, T);
+                clearPinField();
+                const found = await searchAndAwait(id, T, '', 0);
+                if (found === 'empty') {
+                    endRun('error', 'The search returned no challans to print.', 'error');
+                    return;
+                }
+            }
 
-        if (current !== 1) {
-            setItem(`Page ${current} of ${S.max}`, 'Opening page', 0);
-            if (!goToPage(current)) {
-                endRun('error', 'Couldn’t find the “Go to page” box.', 'error');
+            const max = S.auto ? detectPortalPagination().max : S.max;
+            if (!max) {
+                endRun('error', 'Couldn’t detect the last page. Set “Last page” and start again.', 'error');
                 return;
             }
-            if (!await sleep(T.load, 'Opening page', 0) || !alive()) return;
-        }
-
-        while (alive() && V.done < S.count) {
-            stats();
-            setItem(`Page ${current} of ${S.max}`, 'Printing', 1);
-
-            const printBtn = findButton('Bulk Print');
-            if (!printBtn) {
-                endRun('error', `Bulk Print isn’t available on page ${current}. Progress is saved up to page ${store.getPage() || 'none'}.`, 'error');
+            if (S.start > max) {
+                endRun('error', `Start page ${S.start} is past the last page (${max}).`, 'error');
                 return;
             }
-            printBtn.click();
-            if (!await sleep(T.print, 'Printing', 1) || !alive()) return;
-
-            store.setPage(current);
-            V.done++;
-            stats();
-            say(`Page ${current} printed and saved.`, 'ok');
+            if (S.start + S.count - 1 > max) {
+                V.total = max - S.start + 1;
+                log(`Only ${plural(max, 'page')} exist; printing ${plural(V.total, 'page')}.`, 'warning');
+            }
             refreshPageNotes(false);
 
-            if (V.done >= S.count) break;
+            while (V.done < V.total) {
+                chk(id);
+                stats();
+                setItem(`Page ${current} of ${max}`, 'Opening page', 0);
+                await gotoPageVerified(id, T, current);
 
-            current++;
-            setItem(`Page ${current} of ${S.max}`, 'Opening page', 0);
-            if (!goToPage(current)) {
-                endRun('error', 'Couldn’t find the “Go to page” box.', 'error');
-                return;
+                setItem(`Page ${current} of ${max}`, 'Printing', 1);
+                const printBtn = await waitAdaptive(id, 1, 'Waiting for Bulk Print', T.base, T.max,
+                    () => findButton('Bulk Print'), () => isGridLoading());
+                if (!printBtn) {
+                    endRun('error', `Bulk Print isn’t available on page ${current}. Progress is saved up to page ${store.getPage() || 'none'}.`, 'error');
+                    return;
+                }
+                await triggerBulkPrint(id, T, printBtn, 1);
+
+                store.setPage(current);
+                V.done++;
+                current++;
+                stats();
+                log(`Page ${current - 1} printed.`, 'success');
+                say(`Page ${current - 1} printed and saved.`, 'ok');
+                refreshPageNotes(false);
             }
-            if (!await sleep(T.load, 'Opening page', 0) || !alive()) return;
-        }
 
-        if (alive()) {
             endRun('done', `${plural(V.done, 'page')} printed (${S.start}–${S.start + V.done - 1}). Progress is saved.`, 'ok');
+        } catch (error) {
+            if (error instanceof Aborted || activeRun !== id) return;
+            endRun('error', error.message, 'error');
         }
     }
 
@@ -1408,9 +1641,8 @@
     });
 
     function setOpen(open) {
+        abDrag.syncBudget();
         panel.classList.toggle('open', open);
-        abDrag.clamp();
-        setTimeout(() => abDrag.clamp(), 320);
         const btn = $('toggleOpen');
         btn.setAttribute('aria-expanded', String(open));
         btn.setAttribute('aria-label', open ? 'Collapse panel' : 'Expand panel');
@@ -1452,6 +1684,20 @@
         say('Progress reset. Next run starts at page 1.', 'ok');
     });
 
+    $('dedupePins').addEventListener('click', () => {
+        if (activeRun) return;
+        $('pins').value = [...new Set(parsePins())].join('\n');
+        store.set(KEYS.pins, $('pins').value);
+        updatePinCount();
+        say('Duplicate PINs removed.', 'ok');
+    });
+
+    $('detectPages').addEventListener('click', () => {
+        refreshPageNotes(false);
+        const info = detectPortalPagination();
+        say(info.max ? `Detected ${plural(info.max, 'page')}.` : 'Run a search first so the pages show up.', info.max ? 'ok' : 'warn');
+    });
+
     $('copySkipped').addEventListener('click', copySkipped);
 
     $('clearLog').addEventListener('click', () => { $('log').replaceChildren(); });
@@ -1488,6 +1734,7 @@
         $(id).value = saved !== undefined && saved !== '' ? saved : FIELDS[id];
     });
 
+    if (String($('pMax').value) === '55') $('pMax').value = '0';
     $('pins').value = store.get(KEYS.pins, '');
 
     setPhase('idle');

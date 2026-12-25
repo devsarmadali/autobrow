@@ -171,6 +171,23 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(hiptOcc.code).toContain('MutationObserver');
   });
 
+  it('preloads Sanitation Fee scripts on every portal route, rejects other ports, and uses adaptive waits', () => {
+    const byId = (id: string) => BUILTIN_PORTAL_SCRIPTS.find((s) => s.id === id)!;
+    for (const id of ['builtin-sf-print-challan', 'builtin-sf-search-unissued']) {
+      for (const route of ['sfPt5Search', 'sfSearch', 'sfDashboard']) {
+        expect(doesScriptMatchUrl(byId(id), `http://116.0.52.43:7925/${route}`)).toBe(true);
+      }
+      expect(doesScriptMatchUrl(byId(id), 'http://116.0.52.43:90/PunjabHighway/login')).toBe(false);
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain('waitAdaptive');
+      expect(code).toContain('ag-overlay-no-rows-center');
+      expect(code).toContain('--ab-body-max');
+      expect(code).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
+    }
+    expect(getBuiltinPortalEntry('builtin-sf-print-challan')!.code).toContain('Go to page');
+    expect(getBuiltinPortalEntry('builtin-sf-print-challan')!.code).toContain('detectPortalPagination');
+  });
+
   it('seeds all 11 scripts on fresh install and upgrades legacy Violentmonkey copies in-place without duplicates', async () => {
     const fresh = await storage.getScripts();
     for (const builtin of BUILTIN_PORTAL_SCRIPTS) {

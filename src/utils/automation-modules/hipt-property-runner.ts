@@ -234,13 +234,30 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 .btn.danger.armed { background: #7d1a11; box-shadow: 0 0 0 3px var(--red-wash); }
 .btn.sm { height: 26px; padding: 0 9px; font-size: 11px; }
 
+.icon-btn.chev { transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1); }
+.panel.open .icon-btn.chev { transform: rotate(180deg); }
+
+.collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.panel.open .collapse { grid-template-rows: 1fr; }
+.collapse-in {
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  transition: visibility 0s linear 0.26s;
+}
+.panel.open .collapse-in { visibility: visible; transition-delay: 0s; }
 .body {
-  display: none;
   padding: 12px;
-  max-height: calc(100vh - 170px);
+  max-height: var(--ab-body-max, calc(100vh - 170px));
   overflow-y: auto;
 }
-.panel.open .body { display: block; }
+@media (prefers-reduced-motion: reduce) {
+  .collapse, .collapse-in, .icon-btn.chev { transition: none !important; }
+}
 
 .desc { margin: 0 0 10px; font-size: 11.5px; color: var(--ink-2); }
 
@@ -4846,7 +4863,7 @@ export class HiptPropertyRunner {
     const ttl = this.el('div', { className: 'ttl' }, grip, title, pill);
 
     const toggleBtn = this.el('button', {
-      className: 'icon-btn',
+      className: 'icon-btn chev',
       text: '▲',
       title: 'Expand / Collapse',
       type: 'button',
@@ -4865,6 +4882,7 @@ export class HiptPropertyRunner {
       target: panel,
       handle: head,
       storageKey: 'autobrow_pos_hipt_hud',
+      preferBottomAnchor: true,
     });
 
     head.addEventListener('click', (e) => {
@@ -4928,7 +4946,7 @@ export class HiptPropertyRunner {
     this.progressBarFillEl = barFill;
     const bar = this.el('div', { className: 'bar' }, barFill);
 
-    panel.append(head, topBar, body, bar);
+    panel.append(head, topBar, this.el('div', { className: 'collapse' }, this.el('div', { className: 'collapse-in' }, body)), bar);
     shadow.appendChild(panel);
 
     this.host = host;
@@ -5461,8 +5479,8 @@ export class HiptPropertyRunner {
 
   private setOpen(open: boolean): void {
     this.isOpen = open;
+    this.dragController?.syncBodyBudget();
     this.panelEl?.classList.toggle('open', open);
-    this.dragController?.clampToViewport();
   }
 
   private setPhase(next: HiptRunPhase): void {

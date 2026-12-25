@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         SF Search: Un Issued Challan (By page + By PIN)
 // @namespace    autobrow
-// @version      11.1.2
+// @version      12.0.0
 // @author       Autobrow
-// @description  One panel, two modes: issue bulk SF challans round by round, or PIN by PIN, on Un Issued. Live countdown, resume, activity log.
-// @match        http://116.0.52.43:7925/sfSearch*
+// @description  Issue bulk SF challans round by round, or PIN by PIN, on Un Issued. Adaptive waits that move on the moment the portal answers.
+// @match        http://116.0.52.43:7925/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -27,24 +27,17 @@
 
     // input id -> default value (milliseconds unless noted)
     const FIELDS = {
-        bCount: 1,                                                   // By page: rounds (not ms)
-        bStatus: 5000, bSearch: 5000, bIssue: 2000, bGap: 5000,      // By page timing
-        pStatus: 1500, pSearch: 20000, pIssue: 2000, pGap: 1500      // By PIN timing
+        bCount: 5,          // By page: rounds (not ms)
+        tBaseWait: 8000,    // normal wait for any portal step; moves on the instant it completes
+        tMaxWait: 45000,    // hard ceiling while the portal stays busy (waits extend in small steps)
+        tSettle: 250,       // short settle after a step completes
+        tGap: 600           // pause between rounds / PINs
     };
 
-    const MAX_ROUNDS = 100;
+    const MAX_ROUNDS = 200;
 
-    // fixed pacing that rarely needs tuning
-    const FIXED = {
-        initial: 1000,        // once per run
-        afterPanel: 2000,     // after opening Search Property
-        afterClear: 2000,     // after Clear Filter
-        element: 30000,       // max wait for any element
-        statusValue: 10000,   // max wait to verify the status selection
-        modalClose: 30000,    // max wait for the confirmation to close
-        resultSettle: 400     // short settle once PIN rows are visible
-    };
-    const POLL = 250;
+    const FIXED = { element: 30000 };   // max wait to locate a plain element
+    const POLL = 120;
     const LOG_LIMIT = 200;
 
     const STEPS = {
@@ -172,17 +165,17 @@
         /* ---------- collapsible body (grows upward from the bottom edge) ---------- */
         .collapse {
             display: grid; grid-template-rows: 0fr;
-            transition: grid-template-rows .3s cubic-bezier(.3,.7,.2,1);
+            transition: grid-template-rows .26s cubic-bezier(.22,1,.36,1);
         }
         .panel.open .collapse { grid-template-rows: 1fr; }
         .collapse-in {
             min-height: 0; overflow: hidden; visibility: hidden;
-            transition: visibility 0s linear .3s;
+            transition: visibility 0s linear .26s;
         }
         .panel.open .collapse-in { visibility: visible; transition-delay: 0s; }
         .body {
             padding: 14px; border-top: 1px solid var(--line);
-            max-height: calc(100vh - 160px); overflow-y: auto;
+            max-height: var(--ab-body-max, calc(100vh - 160px)); overflow-y: auto;
         }
 
         .mini { display: none; height: 3px; background: var(--wash); }
@@ -417,19 +410,10 @@
 
                 <div class="view" data-view="bulk">
                     <div class="field-head">
-                        <label for="bCount">Rounds <span class="muted">1–100</span></label>
+                        <label for="bCount">Rounds <span class="muted">1–200</span></label>
                     </div>
-                    <input id="bCount" type="number" min="1" max="100" step="1" inputmode="numeric">
-                    <p class="hint" style="margin:8px 0 0">Each round issues the next batch of unissued challans. Clear Filter runs once per run.</p>
-                    <details class="timing">
-                        <summary>Timing <span class="unit">(milliseconds)</span></summary>
-                        <div class="grid2">
-                            <div class="field"><label for="bStatus">After status</label><input id="bStatus" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="bSearch">After search</label><input id="bSearch" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="bIssue">After issue</label><input id="bIssue" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="bGap">Between rounds</label><input id="bGap" type="number" min="0" step="500"></div>
-                        </div>
-                    </details>
+                    <input id="bCount" type="number" min="1" max="200" step="1" inputmode="numeric">
+                    <p class="hint" style="margin:8px 0 0">Each round issues the next batch of unissued challans. Stops early when none are left.</p>
                 </div>
 
                 <div class="view" data-view="pin" hidden>
@@ -440,18 +424,19 @@
                     <textarea id="pins" spellcheck="false" placeholder="Paste PINs here"></textarea>
                     <div class="row-between">
                         <span class="hint">Handled PINs leave the list.</span>
-                        <button class="link" id="clearPins" type="button">Clear list</button>
+                        <span><button class="link" id="dedupePins" type="button" hidden>Dedupe</button> <button class="link" id="clearPins" type="button">Clear list</button></span>
                     </div>
-                    <details class="timing">
-                        <summary>Timing <span class="unit">(milliseconds)</span></summary>
-                        <div class="grid2">
-                            <div class="field"><label for="pStatus">After status</label><input id="pStatus" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="pSearch">Results timeout</label><input id="pSearch" type="number" min="0" step="1000"></div>
-                            <div class="field"><label for="pIssue">After issue</label><input id="pIssue" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="pGap">Between PINs</label><input id="pGap" type="number" min="0" step="500"></div>
-                        </div>
-                    </details>
                 </div>
+
+                <details class="timing">
+                    <summary>Waits <span class="unit">(milliseconds · adaptive)</span></summary>
+                    <div class="grid2">
+                        <div class="field"><label for="tBaseWait">Normal wait</label><input id="tBaseWait" type="number" min="0" step="500"></div>
+                        <div class="field"><label for="tMaxWait">Max wait if busy</label><input id="tMaxWait" type="number" min="0" step="1000"></div>
+                        <div class="field"><label for="tSettle">Settle</label><input id="tSettle" type="number" min="0" step="50"></div>
+                        <div class="field"><label for="tGap">Between items</label><input id="tGap" type="number" min="0" step="100"></div>
+                    </div>
+                </details>
 
             </fieldset>
 
@@ -549,13 +534,39 @@
     function abAttachDrag(target, handle, storageKey) {
         const margin = 8;
         let active = false, dragging = false, sx = 0, sy = 0, il = 0, it = 0, pid = null, anchor = null;
+        const vw = function () { return (document.documentElement && document.documentElement.clientWidth) || window.innerWidth; };
+        const vh = function () { return (document.documentElement && document.documentElement.clientHeight) || window.innerHeight; };
+
+        function chromeH() {
+            const r = target.getBoundingClientRect();
+            const c = target.querySelector('.collapse');
+            const ch = c ? c.getBoundingClientRect().height : 0;
+            const d = Math.round((r.height || 88) - ch);
+            return Math.max(72, d > 0 ? d : 88);
+        }
+
+        // Caps the expanded body so the panel always grows away from its anchored edge without needing a re-position.
+        function syncBudget() {
+            const H = vh();
+            const ch = chromeH();
+            let avail;
+            if (anchor && anchor.anchorY === 'top') {
+                avail = Math.floor(H - (anchor.top != null ? anchor.top : margin) - ch - margin - 4);
+            } else {
+                let b = anchor && anchor.bottom != null ? anchor.bottom : parseFloat(target.style.bottom);
+                if (!Number.isFinite(b)) b = target.isConnected ? parseFloat(getComputedStyle(target).bottom) : 20;
+                if (!Number.isFinite(b)) b = 20;
+                avail = Math.floor(H - b - ch - margin - 4);
+            }
+            target.style.setProperty('--ab-body-max', Math.max(160, avail) + 'px');
+        }
 
         function applyTop(l, t) {
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.min(maxL, Math.max(margin, l));
             const ct = Math.min(maxT, Math.max(margin, t));
             target.style.left = Math.round(cl) + 'px';
@@ -570,8 +581,8 @@
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxE = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxE = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.min(maxL, Math.max(margin, a.left));
             target.style.left = Math.round(cl) + 'px';
             target.style.right = 'auto';
@@ -585,19 +596,21 @@
                 target.style.top = Math.round(ct) + 'px';
                 target.style.bottom = 'auto';
             }
+            syncBudget();
         }
 
         function commitAnchor(l, t) {
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
-            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
             const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
-            const isBottomHalf = ct + h / 2 >= window.innerHeight / 2;
-            anchor = isBottomHalf
-                ? { left: cl, bottom: Math.round(Math.max(margin, window.innerHeight - (ct + h))), anchorY: 'bottom' }
+            const bottom = Math.round(Math.max(margin, vh() - (ct + h)));
+            const upwardRoom = vh() - bottom - chromeH() - margin - 4;
+            anchor = upwardRoom >= 180
+                ? { left: cl, bottom: bottom, anchorY: 'bottom' }
                 : { left: cl, top: ct, anchorY: 'top' };
             applyAnchor(anchor);
             return anchor;
@@ -610,6 +623,15 @@
                 anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
             } else if (typeof saved.top === 'number') {
                 anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+                if (!saved.anchorY || saved.top >= vh() * 0.35) {
+                    // Legacy top-anchored save: migrate to a bottom anchor so expand grows upward.
+                    const estH = (target.isConnected && target.getBoundingClientRect().height) || 88;
+                    const estBottom = Math.round(Math.max(margin, vh() - (saved.top + estH)));
+                    if (vh() - estBottom - 88 - margin - 4 >= 180) {
+                        anchor = { left: Math.round(saved.left), bottom: estBottom, anchorY: 'bottom' };
+                        store.set(storageKey, anchor);
+                    }
+                }
             } else if (typeof saved.bottom === 'number') {
                 anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
             }
@@ -676,12 +698,14 @@
             target.style.right = '';
             target.style.bottom = '';
             target.style.transform = '';
+            target.style.removeProperty('--ab-body-max');
             try { localStorage.removeItem(storageKey); } catch (err) { /* ignore */ }
+            syncBudget();
         });
 
         function clampCurrent() {
             if (anchor) { applyAnchor(anchor); return; }
-            if (!target.style.left && !target.style.top && !target.style.bottom) return;
+            if (!target.style.left && !target.style.top && !target.style.bottom) { syncBudget(); return; }
             const l = parseFloat(target.style.left);
             if (target.style.bottom && target.style.bottom !== 'auto' && target.style.top === 'auto') {
                 const b = parseFloat(target.style.bottom);
@@ -695,7 +719,8 @@
         window.addEventListener('resize', clampCurrent, { passive: true });
 
         restore();
-        return { clamp: clampCurrent };
+        if (!anchor) syncBudget();
+        return { clamp: clampCurrent, syncBudget: syncBudget };
     }
 
     function abArmClose(btn, warnText) {
@@ -744,7 +769,7 @@
     });
 
     // SPA soft-navigation auto-unmount / auto-remount (prevents stacked panels across routes)
-    const AB_ROUTE_RE = /^\/sfSearch/i;
+    const AB_ROUTE_RE = /^\/sfSearch(?:\/|\?|$)/i;
     let abClosedForUrl = '';
 
     function abUnmountForRoute() {
@@ -765,7 +790,7 @@
         if (!document.body || !host || host.isConnected) return;
         if (location.href === abClosedForUrl) return;
         document.body.appendChild(host);
-        if (typeof abDrag !== 'undefined' && abDrag && abDrag.clamp) abDrag.clamp();
+        if (typeof abDrag !== 'undefined' && abDrag && abDrag.clamp) { abDrag.clamp(); abDrag.syncBudget(); }
     }
 
     function abHandleRouteCheck() {
@@ -853,7 +878,6 @@
 
     let queue = [];        // By PIN: PINs still to do
     let skipped = [];      // By PIN: PINs with no results
-    let clearDone = false; // Clear Filter runs once per run
 
     const V = { title: 'Ready', sub: '', done: 0, total: 0, stats: ['0', '0', '0'] };
 
@@ -1135,26 +1159,100 @@
         }) || null;
 
     // =====================================================
+    // ADAPTIVE PORTAL HELPERS (Angular + AG Grid, zero network calls of our own)
+    // =====================================================
+
+    const API_PART = ':7654/api/Sf/';
+
+    // Resource-timing entries only appear once a request has completed, so a rising count means "results arrived".
+    function sfApiCount(part) {
+        try {
+            return performance.getEntriesByType('resource').filter(e =>
+                e.name.indexOf(API_PART) !== -1 && (!part || e.name.indexOf(part) !== -1)).length;
+        } catch (e) { return 0; }
+    }
+
+    // Snapshot before an action. Trims the browser's 250-entry buffer first so new entries are never dropped.
+    function apiMark(part) {
+        try {
+            if (performance.getEntriesByType('resource').length > 200) performance.clearResourceTimings();
+        } catch (e) { /* ignore */ }
+        return sfApiCount(part);
+    }
+
+    const isGridLoading = () => {
+        const el = document.querySelector('.ag-overlay-loading-center');
+        return !!el && isVisible(el);
+    };
+    const isNoRows = () => {
+        const el = document.querySelector('.ag-overlay-no-rows-center');
+        return !!el && isVisible(el);
+    };
+    const gridPinCells = () => [...document.querySelectorAll('.ag-row [col-id="pin"]')];
+    const hasGridRows = () => gridPinCells().length > 0;
+    const gridHasPin = pin => gridPinCells().some(c => (c.textContent || '').trim() === pin);
+
+    // Polls fast and returns as soon as pollFn() is truthy. If the base time runs out while the portal is still
+    // busy, the deadline is extended in small steps up to maxMs. Returns null on a real timeout.
+    async function waitAdaptive(id, idx, label, baseMs, maxMs, pollFn, isBusyFn) {
+        const start = Date.now();
+        step = { idx: idx, start: start, deadline: start + baseMs };
+        V.sub = label;
+        paint();
+        for (;;) {
+            chk(id);
+            let result = null;
+            try { result = pollFn(); } catch (e) { result = null; }
+            if (result) return result;
+            const now = Date.now();
+            if (now >= step.deadline) {
+                const busy = isBusyFn ? isBusyFn() : isGridLoading();
+                if (busy && now - start < maxMs) {
+                    step.deadline = Math.min(start + maxMs, now + 5000);
+                    V.sub = label + ' (portal busy…)';
+                } else {
+                    return null;
+                }
+            }
+            await wait(POLL);
+        }
+    }
+
+    const quick = (ms) => Math.max(0, ms);
+
+    function timing() {
+        const base = num('tBaseWait');
+        return { base: base, max: Math.max(num('tMaxWait'), base), settle: num('tSettle'), gap: num('tGap') };
+    }
+
+    // =====================================================
     // PAGE STEPS (shared by both modes)
     // =====================================================
 
-    async function openSearchPanel(id) {
+    const openOffcanvas = () => {
+        const oc = document.querySelector('.offcanvas.offcanvas-bottom.show');
+        return oc && isVisible(oc) ? oc : null;
+    };
+
+    // The Bootstrap backdrop blocks clicks on the toggle while the panel is open, so never click it twice.
+    async function ensureSearchPanel(id, T) {
+        if (openOffcanvas()) return;
         const target = await until(id, 0, 'Opening search panel', () => {
             const icon = document.querySelector('i.ri-filter-2-line.me-1');
             return icon && usable(icon.closest('a') || icon.closest('button') || icon.parentElement);
-        });
+        }, T.max);
         if (!target) throw new Error('Search Property button not found.');
         chk(id);
         target.click();
-        log('Search Property opened.');
+        const oc = await waitAdaptive(id, 0, 'Opening search panel', 4000, T.max, openOffcanvas, () => false);
+        if (!oc) throw new Error('Search panel did not open.');
+        await pause(id, quick(T.settle), 'Search panel open', 0);
     }
 
-    async function clearFilter(id) {
-        const button = await until(id, 0, 'Finding Clear Filter', () => buttonByText('Clear Filter', true));
-        if (!button) throw new Error('Clear Filter button not found.');
-        chk(id);
-        button.click();
-        log('Clear Filter clicked.');
+    // The portal's Clear Filter does not reset PIN or status, so clear PIN directly instead.
+    function clearPinField() {
+        const input = findPinInput();
+        if (input && input.value) setNativeValue(input, '');
     }
 
     const STATUS_SELECT = 'ng-select[formcontrolname="sfChallanStatus"]';
@@ -1165,27 +1263,19 @@
         return ((v && v.innerText) || '').trim().toLowerCase();
     };
 
-    // returns true when it had to change the selection
-    async function selectUnissued(id) {
-        const select = await until(id, 0, 'Finding status dropdown', () => document.querySelector(STATUS_SELECT));
+    async function selectUnissued(id, T) {
+        const select = await until(id, 0, 'Finding status dropdown', () => document.querySelector(STATUS_SELECT), T.max);
         if (!select) throw new Error('Challan Status dropdown not found.');
+        if (statusValue().includes(UNISSUED)) return false;
 
-        if (statusValue().includes(UNISSUED)) {
-            log('Un Issued Challan already selected.');
-            return false;
-        }
-
-        const container = await until(id, 0, 'Opening status dropdown',
-            () => document.querySelector(STATUS_SELECT + ' .ng-select-container'));
-        if (!container) throw new Error('Challan Status container not found.');
-        fire(container, ['mousedown', 'mouseup', 'click']);
-
-        const options = await until(id, 0, 'Waiting for status options', () => {
-            const current = document.querySelector(STATUS_SELECT);
-            if (!current || !current.classList.contains('ng-select-opened')) return null;
-            const list = [...current.querySelectorAll('ng-dropdown-panel .ng-option')];
+        fire(select.querySelector('.ng-select-container') || select, ['mousedown', 'mouseup', 'click']);
+        const options = await waitAdaptive(id, 0, 'Opening status list', 3000, T.max, () => {
+            const cur = document.querySelector(STATUS_SELECT);
+            if (!cur || !cur.classList.contains('ng-select-opened')) return null;
+            let list = [...cur.querySelectorAll('.ng-option')];
+            if (!list.length) list = [...document.querySelectorAll('.ng-dropdown-panel .ng-option')].filter(isVisible);
             return list.length ? list : null;
-        });
+        }, () => false);
         if (!options) throw new Error('Challan Status dropdown did not open.');
 
         const target = options.find(o => {
@@ -1193,17 +1283,12 @@
             return ((label && label.innerText) || '').trim().toLowerCase() === UNISSUED;
         });
         if (!target) throw new Error('“Un Issued Challan” option not found.');
-
-        const ready = await until(id, 0, 'Selecting Un Issued', () => isVisible(target) ? target : null);
-        if (!ready) throw new Error('“Un Issued Challan” option is not visible.');
-
-        fire(ready, ['mousedown', 'mouseup']);
+        fire(target, ['mousedown', 'mouseup']);
         chk(id);
-        ready.click();
+        target.click();
 
-        const ok = await until(id, 0, 'Verifying status', () => statusValue().includes(UNISSUED) || null, FIXED.statusValue);
+        const ok = await waitAdaptive(id, 0, 'Verifying status', 4000, T.max, () => statusValue().includes(UNISSUED) || null, () => false);
         if (!ok) throw new Error('Couldn’t verify the Challan Status selection.');
-        log('Un Issued Challan selected.', 'success');
         return true;
     }
 
@@ -1217,42 +1302,52 @@
         if (!button) throw new Error('Search button not found.');
         chk(id);
         button.click();
-        log('Search clicked.');
     }
 
-    async function clickIssue(id, timeout) {
-        const button = await until(id, 2, 'Finding Issue Bulk Sf Challan',
-            () => buttonByText('Issue Bulk Sf Challan', false), timeout);
-        if (!button) throw new Error('Issue Bulk Sf Challan button not found.');
-        chk(id);
-        button.click();
-        log('Issue Bulk Sf Challan clicked.');
+    // Searches and resolves as soon as results (or the empty state) are on screen.
+    // Returns 'rows' | 'empty'. In PIN mode, rows that do not include the PIN count as empty.
+    async function searchAndAwait(id, T, pin) {
+        const prev = apiMark('getSfSearch');
+        const t0 = Date.now();
+        await clickSearch(id);
+        const settled = () => {
+            if (isGridLoading()) return null;
+            const answered = sfApiCount('getSfSearch') > prev;
+            if (!answered && Date.now() - t0 < 2500) return null;
+            if (isNoRows()) return 'empty';
+            if (!hasGridRows()) return null;
+            if (!pin) return 'rows';
+            if (gridHasPin(pin) || rowsWithPin(pin)) return 'rows';
+            return Date.now() - t0 > 600 ? 'empty' : null;
+        };
+        const result = await waitAdaptive(id, 1, 'Loading results', T.base, T.max, settled);
+        if (!result) throw new Error('Results did not load in time.');
+        return result;
     }
 
-    async function confirmIssue(id) {
-        const popup = await until(id, 3, 'Waiting for confirmation', () => {
-            const p = document.querySelector('.swal2-popup');
-            return p && isVisible(p) ? p : null;
-        });
-        if (!popup) throw new Error('Confirmation modal not found.');
+    async function awaitIssueButton(id, T) {
+        const button = await waitAdaptive(id, 2, 'Waiting for Issue button', T.base, T.max,
+            () => buttonByText('Issue Bulk Sf Challan', false), () => isGridLoading());
+        if (!button) throw new Error('Issue Bulk Sf Challan button not available.');
+        await pause(id, quick(T.settle), 'Ready to issue', 2);
+        return button;
+    }
 
-        const yes = await until(id, 3, 'Finding Yes', () => {
+    async function confirmIssue(id, T) {
+        const yes = await waitAdaptive(id, 3, 'Waiting for confirmation', T.base, T.max, () => {
             const p = document.querySelector('.swal2-popup');
-            if (!p) return null;
+            if (!p || !isVisible(p)) return null;
             return [...p.querySelectorAll('button.swal2-confirm')].find(b =>
-                (b.innerText || '').trim().toLowerCase() === 'yes' && usable(b)
-            ) || null;
-        });
+                (b.innerText || '').trim().toLowerCase() === 'yes' && usable(b)) || null;
+        }, () => false);
         if (!yes) throw new Error('Confirmation “Yes” button not found.');
-
         chk(id);
         yes.click();
-        log('Confirmation accepted.');
 
-        const closed = await until(id, 3, 'Waiting for confirmation to close', () => {
+        const closed = await waitAdaptive(id, 3, 'Waiting for confirmation to close', T.base, T.max, () => {
             const p = document.querySelector('.swal2-popup');
             return !p || !isVisible(p) ? true : null;
-        }, FIXED.modalClose);
+        }, () => true);
         if (!closed) throw new Error('Confirmation modal did not close.');
     }
 
@@ -1273,56 +1368,44 @@
         refreshStats();
         say('');
 
-        const T = { status: num('bStatus'), search: num('bSearch'), issue: num('bIssue'), gap: num('bGap') };
         log(`STARTED by page: ${plural(rounds, 'round')}.`, 'success');
-        runBulk(beginRun(), T);
+        runBulk(beginRun(), timing());
     }
 
     async function runBulk(id, T) {
-        clearDone = false;
         try {
-            await pause(id, FIXED.initial, 'Getting ready', -1);
-
             for (let round = 1; round <= V.total; round++) {
                 chk(id);
                 refreshStats();
                 setItem(`Round ${round} of ${V.total}`, 'Opening search panel', 0);
-                log(`===== ROUND ${round}/${V.total} =====`);
 
-                await openSearchPanel(id);
-                await pause(id, FIXED.afterPanel, 'Search panel open', 0);
-
-                if (!clearDone) {
-                    await clearFilter(id);
-                    clearDone = true;
-                    await pause(id, FIXED.afterClear, 'Clearing filters', 0);
-                }
-
-                const changed = await selectUnissued(id);
-                if (changed) await pause(id, T.status, 'Settling filters', 0);
+                await ensureSearchPanel(id, T);
+                clearPinField();
+                await selectUnissued(id, T);
 
                 setItem(`Round ${round} of ${V.total}`, 'Searching', 1);
-                await clickSearch(id);
-                const readyToIssue = await until(id, 1, 'Loading results', () => {
-                    const b = buttonByText('Issue Bulk Sf Challan', false);
-                    return b && usable(b) ? b : null;
-                }, T.search);
-                if (!readyToIssue) await pause(id, 600, 'Settling results', 1);
-                else await pause(id, 450, 'Settling results', 1);
+                const found = await searchAndAwait(id, T, '');
+                if (found === 'empty') {
+                    V.total = V.done;
+                    refreshStats();
+                    endRun('done', `${plural(V.done, 'round')} issued. No unissued challans left.`, 'ok');
+                    return;
+                }
 
                 setItem(`Round ${round} of ${V.total}`, 'Issuing', 2);
-                await clickIssue(id);
-                await pause(id, T.issue, 'Waiting for confirmation', 2);
+                const issueBtn = await awaitIssueButton(id, T);
+                chk(id);
+                issueBtn.click();
 
                 setItem(`Round ${round} of ${V.total}`, 'Confirming', 3);
-                await confirmIssue(id);
+                await confirmIssue(id, T);
 
                 V.done++;
                 refreshStats();
-                log(`Round ${round} completed.`, 'success');
+                log(`Round ${round}/${V.total} issued.`, 'success');
                 say(`Round ${round} done.`, 'ok');
 
-                if (round < V.total) await pause(id, T.gap, 'Next round', 3);
+                if (round < V.total) await pause(id, quick(T.gap), 'Next round', 3);
             }
 
             endRun('done', `${plural(V.done, 'round')} completed.`, 'ok');
@@ -1342,7 +1425,10 @@
     }
 
     function updatePinCount() {
-        $('pinCount').textContent = plural(parsePins().length, 'PIN');
+        const all = parsePins();
+        const dups = all.length - new Set(all).size;
+        $('pinCount').textContent = plural(all.length, 'PIN') + (dups ? ` (${dups} duplicate${dups === 1 ? '' : 's'})` : '');
+        $('dedupePins').hidden = dups === 0;
     }
 
     function syncPinList() {
@@ -1393,63 +1479,45 @@
         syncPinList();
         say('');
 
-        const T = { status: num('pStatus'), search: num('pSearch'), issue: num('pIssue'), gap: num('pGap') };
         log(`STARTED by PIN: ${plural(queue.length, 'PIN')}.`, 'success');
-        runPins(beginRun(), T);
+        runPins(beginRun(), timing());
     }
 
     async function runPins(id, T) {
-        clearDone = false;
         try {
-            await pause(id, FIXED.initial, 'Getting ready', -1);
-
             while (queue.length) {
                 chk(id);
                 const pin = queue[0];
-                const position = V.done + skipped.length + 1;
                 refreshStats();
                 setItem(`PIN ${pin}`, 'Opening search panel', 0);
-                log(`===== ${position}/${V.total}: ${pin} =====`);
 
-                await openSearchPanel(id);
-                await pause(id, FIXED.afterPanel, 'Search panel open', 0);
-
-                if (!clearDone) {
-                    await clearFilter(id);
-                    clearDone = true;
-                    await pause(id, FIXED.afterClear, 'Clearing filters', 0);
-                }
-
-                const changed = await selectUnissued(id);
-                if (changed) await pause(id, T.status, 'Settling filters', 0);
+                await ensureSearchPanel(id, T);
+                await selectUnissued(id, T);
 
                 setItem(`PIN ${pin}`, 'Entering PIN', 1);
-                const input = await until(id, 1, 'Finding PIN field', findPinInput);
+                const input = await until(id, 1, 'Finding PIN field', findPinInput, T.max);
                 if (!input) throw new Error('PIN field not found on the search panel.');
                 input.focus();
                 setNativeValue(input, pin);
 
-                await clickSearch(id);
-
-                const rows = await until(id, 1, 'Waiting for results', () => rowsWithPin(pin), T.search);
-                if (!rows) {
+                const found = await searchAndAwait(id, T, pin);
+                if (found === 'empty') {
                     skipped.push(pin);
                     queue.shift();
                     refreshStats();
                     syncPinList();
-                    log(`PIN ${pin}: no matching result rows (nothing to issue?). Skipped.`, 'warning');
+                    log(`PIN ${pin}: nothing to issue. Skipped.`, 'warning');
                     say(`Skipped ${pin}: no results.`, 'warn');
                     continue;
                 }
-                log(`PIN ${pin}: ${plural(rows, 'result row')} found.`, 'success');
-                await pause(id, FIXED.resultSettle, 'Verifying results', 1);
 
                 setItem(`PIN ${pin}`, 'Issuing', 2);
-                await clickIssue(id, T.search);
-                await pause(id, T.issue, 'Waiting for confirmation', 2);
+                const issueBtn = await awaitIssueButton(id, T);
+                chk(id);
+                issueBtn.click();
 
                 setItem(`PIN ${pin}`, 'Confirming', 3);
-                await confirmIssue(id);
+                await confirmIssue(id, T);
 
                 queue.shift();
                 V.done++;
@@ -1458,7 +1526,7 @@
                 log(`PIN ${pin} issued.`, 'success');
                 say(`PIN ${pin} issued. ${plural(queue.length, 'PIN')} left.`, 'ok');
 
-                if (queue.length) await pause(id, T.gap, 'Next PIN', 3);
+                if (queue.length) await pause(id, quick(T.gap), 'Next PIN', 3);
             }
 
             endRun(
@@ -1543,9 +1611,8 @@
     // =====================================================
 
     function setOpen(open) {
+        abDrag.syncBudget();
         panel.classList.toggle('open', open);
-        abDrag.clamp();
-        setTimeout(() => abDrag.clamp(), 320);
         const btn = $('toggleOpen');
         btn.setAttribute('aria-expanded', String(open));
         btn.setAttribute('aria-label', open ? 'Collapse panel' : 'Expand panel');
@@ -1607,6 +1674,15 @@
         say('PIN list cleared.');
     });
 
+    $('dedupePins').addEventListener('click', () => {
+        if (activeRun) return;
+        const unique = [...new Set(parsePins())];
+        $('pins').value = unique.join('\n');
+        store.set(KEYS.pins, $('pins').value);
+        updatePinCount();
+        say('Duplicate PINs removed.', 'ok');
+    });
+
     $('copySkipped').addEventListener('click', copySkipped);
 
     $('clearLog').addEventListener('click', () => { $('log').replaceChildren(); });
@@ -1646,6 +1722,5 @@
     setPhase('idle');
     setMode(prefs.mode === 'pin' ? 'pin' : 'bulk', false);
     setOpen(false);
-    log('SF Challan automation ready.', 'success');
 
 })();
