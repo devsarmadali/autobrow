@@ -1421,7 +1421,7 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
     expect((runner as any).phase).toBe('done');
   }, 20000);
 
-  it('halts autonomous batch and avoids marking Done when server returns duplicate PIN warning toast', async () => {
+  it('marks duplicate PIN unit as error, reloads/continues, and saves next pending unit', async () => {
     const runner = HiptPropertyRunner.getInstance();
     (runner as any).config = {
       ...DEFAULT_HIPT_STATIC_CONFIG,
@@ -1445,10 +1445,17 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       b.textContent.trim() === 'Save'
     )!;
     let saveCalls = 0;
+    const savedSerials: string[] = [];
     saveBtn.addEventListener('click', () => {
       saveCalls++;
+      const ser = (HiptPropertyRunner.findFormControl('serialNo') as any).value;
       setTimeout(() => {
-        toastContainer.appendChild(makeMockNode('div', { class: 'toast toast-warning' }, 'Pin Already Exist'));
+        if (ser === '101') {
+          toastContainer.appendChild(makeMockNode('div', { class: 'toast toast-warning' }, 'Pin Already Exist'));
+        } else {
+          savedSerials.push(ser);
+          toastContainer.appendChild(makeMockNode('div', { class: 'toast toast-success' }, 'Property added successfully'));
+        }
       }, 10);
     });
 
@@ -1465,16 +1472,20 @@ describe('HiptPropertyRunner Angular DOM Automation & Security Audit', () => {
       r.unit.dcRateKhasraNo = '';
     });
 
+    const reloadSpy = vi.spyOn(runner as any, 'reloadFreshForNextUnit').mockImplementation(() => {});
     await runner.startAutonomousBulkRun();
 
-    expect(saveCalls).toBe(1);
+    expect(saveCalls).toBe(2);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(savedSerials).toEqual(['102']);
     expect((runner as any).bulkState.records[0].status).toBe('error');
     expect((runner as any).bulkState.records[0].error).toContain('PIN Already Exists');
-    expect((runner as any).bulkState.records[1].status).toBe('pending');
+    expect((runner as any).bulkState.records[1].status).toBe('saved');
     expect((runner as any).completedLedger['v-8-1']).toBeUndefined();
+    expect((runner as any).completedLedger['v-8-2']).toBeTruthy();
     expect((runner as any).autonomousActive).toBe(false);
-    expect((runner as any).phase).toBe('error');
-  }, 15000);
+    expect((runner as any).phase).toBe('done');
+  }, 20000);
 
   it('fails verification when "No occupier added yet." or "No owner added yet." placeholder remains in table', async () => {
     const runner = HiptPropertyRunner.getInstance();
@@ -1997,11 +2008,11 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
     expect(records[1].unit.arrears?.every((a) => a.demand === '0' && a.recovery === '0')).toBe(true);
 
     // Export CSV updates both status columns independently
-    records[0].arrearStatus = 'saved';
+    records[0].arrearStatus = 'submitted';
     const csv = buildUpdatedHiptCsv([headers, row1, row2], records);
     const lines = csv.split('\r\n');
     expect(lines[0]).toContain('Feed Status,Arrear & Submit Status');
-    expect(lines[1].startsWith('V-9-1,Done,Done,')).toBe(true);
+    expect(lines[1].startsWith('V-9-1,Done,Submitted,')).toBe(true);
     expect(lines[2].startsWith('V-9-2,Pending,Pending,')).toBe(true);
 
     // Export XLSX includes PIN, HIPT System PIN, Feed Status, and Arrear & Submit Status
@@ -2014,7 +2025,7 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
       'Feed Status',
       'Arrear & Submit Status',
     ]);
-    expect(parsed.rows[1].slice(0, 5)).toEqual(['V-9-1', 'PH-060230205010-16', '2', 'Done', 'Done']);
+    expect(parsed.rows[1].slice(0, 5)).toEqual(['V-9-1', 'PH-060230205010-16', '2', 'Done', 'Submitted']);
   });
 
   function setupMockPropertySearchDom(options?: {
@@ -2368,12 +2379,12 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
 
       const rec = makeArrearRecord();
       const res = await runner1.processUnitArrearsAndSubmit(rec);
-      expect(res).toBe('saved');
+      expect(res).toBe('submitted');
       expect(state.arrearSubmitClicks).toBe(1);
       expect(state.submitConfirmClicks).toBe(1);
       expect(state.submitRemarksCaptured).toBe('Auto submitted');
-      expect(rec.arrearStatus).toBe('saved');
-      expect(chromeMap.get('autobrow_hipt_arrear_ledger_v1')?.['v-9-16']).toBeTruthy();
+      expect(rec.arrearStatus).toBe('submitted');
+      expect(chromeMap.get('autobrow_hipt_arrear_ledger_v1')?.['v-9-16']?.submitted).toBe(true);
 
       // Reload & ensure arrear ledger blocks reprocessing
       lsMap.clear();
@@ -2382,7 +2393,7 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
       await runner2.hydrateFromExtensionStorage();
       const freshRec = makeArrearRecord({ status: 'saved', arrearStatus: 'pending' });
       (runner2 as any).reconcileArrearsWithLedger([freshRec]);
-      expect(freshRec.arrearStatus).toBe('saved');
+      expect(freshRec.arrearStatus).toBe('submitted');
     } finally {
       (globalThis as any).localStorage = origLs;
       (globalThis as any).chrome = origChrome;
@@ -2405,11 +2416,11 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
 
     const rec = makeArrearRecord();
     const res = await runner.processUnitArrearsAndSubmit(rec);
-    expect(res).toBe('saved');
+    expect(res).toBe('submitted');
     expect(state.arrearSubmitClicks).toBe(0);
     expect(state.submitConfirmClicks).toBe(1);
     expect(state.submitRemarksCaptured).toBe('Already had arrears');
-    expect(rec.arrearStatus).toBe('saved');
+    expect(rec.arrearStatus).toBe('submitted');
   }, 15000);
 
   it('autonomous arrear batch skips Feed!=Done units and processes only Feed=Done && Arrear=Pending', async () => {
@@ -2445,7 +2456,7 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
 
     await runner.startAutonomousArrearRun();
     expect(feedPendingRec.arrearStatus).toBe('pending');
-    expect(readyRec.arrearStatus).toBe('saved');
+    expect(readyRec.arrearStatus).toBe('submitted');
     expect(state.arrearSubmitClicks).toBe(1);
     expect(state.submitConfirmClicks).toBe(1);
   }, 15000);
@@ -2553,14 +2564,95 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
 
     await runner.startAutonomousArrearRun();
     expect(missingSysPin.arrearStatus).toBe('pending');
-    expect(unit1.arrearStatus).toBe('saved');
-    expect(unit2.arrearStatus).toBe('saved');
+    expect(unit1.arrearStatus).toBe('submitted');
+    expect(unit2.arrearStatus).toBe('submitted');
     expect(searchedPins).toEqual(['V-9-16=>PH-060230205010-16', 'V-9-28=>PH-060230205010-28']);
     expect(state.arrearSubmitClicks).toBe(2);
     expect(state.submitConfirmClicks).toBe(2);
     expect((runner as any).arrearLedger['v-9-16']?.systemPin).toBe('PH-060230205010-16');
     expect((runner as any).arrearLedger['v-9-28']?.systemPin).toBe('PH-060230205010-28');
   }, 15000);
+
+  it('strips commas from Cover Area / Total Land Area and normalizes Under Construction/Demolished Owner Type', () => {
+    expect(parseUnitStatus('Submitted')).toBe('submitted');
+    expect(formatStatusForSheet('submitted')).toBe('Submitted');
+
+    const records = parseRowsToHiptUnits([
+      ['PIN', 'Feed Status', 'Arrear & Submit Status', 'Serial No', 'Property No', 'Total Land Area', 'Owner Name', 'Owner Type', 'Occupier Name', 'Cover Area'],
+      ['V-10-35', 'Pending', 'Pending', '180', '35', '240,000', 'M. Altaf', 'Under Construction/Demolished', 'Altaf Hussain', '1,080'],
+      ['V-8-5', 'Done', 'Submitted', '5', '5', '2,100', 'Shahid Rafiq', 'Regular', 'Shahid Rafiq | Shahid Rafiq', '4,800 | 16,000'],
+    ]);
+    expect(records[0].unit.totalLandArea).toBe('240000');
+    expect(records[0].unit.owners[0].ownerType).toBe('Regular');
+    expect(records[0].unit.occupiers[0].coverArea).toBe('1080');
+    expect(records[1].arrearStatus).toBe('submitted');
+    expect(records[1].unit.occupiers[0].coverArea).toBe('4800');
+    expect(records[1].unit.occupiers[1].coverArea).toBe('16000');
+
+    // sanitizeCachedBulkValues cleans stale cached commas and invalid ownerType
+    const runner = HiptPropertyRunner.getInstance() as any;
+    records[0].unit.totalLandArea = '1,200';
+    records[0].unit.occupiers[0].coverArea = '1,144';
+    records[0].unit.owners[0].ownerType = 'Under Construction/Demolished';
+    runner.bulkState = { fileName: 'stale.csv', sheetNames: ['Sheet1'], activeSheet: 'Sheet1', rawTable: [], records, activeIndex: 0 };
+    expect(runner.sanitizeCachedBulkValues()).toBe(true);
+    expect(records[0].unit.totalLandArea).toBe('1200');
+    expect(records[0].unit.occupiers[0].coverArea).toBe('1144');
+    expect(records[0].unit.owners[0].ownerType).toBe('Regular');
+  });
+
+  it('startAutonomousSubmitRun submits Feed=Done & Arrear=Filled/Done units 1-by-1 and continues past errors', async () => {
+    const { state } = setupMockPropertySearchDom({
+      rowsData: [
+        { pin: 'PH-060230205010-16', serialNo: '16' },
+        { pin: 'PH-060230205010-28', serialNo: '28' },
+      ],
+    });
+    const runner = HiptPropertyRunner.getInstance();
+    (runner as any).config = {
+      ...DEFAULT_HIPT_STATIC_CONFIG,
+      settleMs: 5,
+      dropdownReadyDelayMs: 5,
+      gapMs: 5,
+      interUnitDelayMs: 10,
+      waitTimeoutMs: 1500,
+      autoSubmitAfterArrear: true,
+      submitRemarks: 'Batch final submit',
+    };
+
+    const arrearPending = makeArrearRecord({ unitKey: 'V-9-1', systemPin: 'PH-060230205010-1', status: 'saved', arrearStatus: 'pending' });
+    const badMissing = makeArrearRecord({ unitKey: 'V-9-2', systemPin: 'PH-060230205010-999', status: 'saved', arrearStatus: 'filled' as any });
+    badMissing.arrearStatus = 'filled';
+    const filledUnit = makeArrearRecord({ unitKey: 'V-9-16', systemPin: 'PH-060230205010-16', status: 'saved', arrearStatus: 'pending' });
+    filledUnit.arrearStatus = 'filled';
+    const doneUnit = makeArrearRecord({ unitKey: 'V-9-28', systemPin: 'PH-060230205010-28', status: 'saved', arrearStatus: 'saved' });
+    const alreadySubmitted = makeArrearRecord({ unitKey: 'V-9-30', systemPin: 'PH-060230205010-30', status: 'saved', arrearStatus: 'pending' });
+    alreadySubmitted.arrearStatus = 'submitted';
+
+    (runner as any).bulkState = {
+      fileName: 'submit_batch.csv',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rawTable: [],
+      records: [arrearPending, badMissing, filledUnit, doneUnit, alreadySubmitted],
+      activeIndex: 0,
+    };
+
+    const reloadSpy = vi.spyOn(runner as any, 'reloadFreshForNextUnit').mockImplementation(() => {});
+    await runner.startAutonomousSubmitRun();
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(arrearPending.arrearStatus).toBe('pending');
+    expect(badMissing.arrearStatus).toBe('error');
+    expect(filledUnit.arrearStatus).toBe('submitted');
+    expect(doneUnit.arrearStatus).toBe('submitted');
+    expect(alreadySubmitted.arrearStatus).toBe('submitted');
+    expect(state.arrearSubmitClicks).toBe(0); // Skipped Add Arrear drawer
+    expect(state.submitConfirmClicks).toBe(2);
+    expect(state.submitRemarksCaptured).toBe('Batch final submit');
+    expect((runner as any).arrearLedger['v-9-16']?.submitted).toBe(true);
+    expect((runner as any).arrearLedger['v-9-28']?.submitted).toBe(true);
+  }, 20000);
 
   it('strictly errors on missing/unmatched Manual PIN without filling presets and clears PIN after successful fill', async () => {
     const origWindow = (globalThis as any).window;

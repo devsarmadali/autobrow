@@ -3,7 +3,7 @@
  * Always retains only the 3 latest changelog entries.
  */
 
-export const EXTENSION_VERSION = '1.8.6';
+export const EXTENSION_VERSION = '1.8.7';
 export const MAX_VERSION_HISTORY_ENTRIES = 3;
 
 export interface VersionReleaseEntry {
@@ -16,10 +16,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.8.7',
+    date: '2026-12-25',
+    title: 'Fix HIPT Comma-Formatted Cover Area, Resilient Reload-on-Error & Submit Workflow',
+    tag: 'Latest',
+    highlights: [
+      'Stripped commas from Google Sheets area fields (e.g. "1,080", "54,000", "240,000") so HTML number inputs never clear Cover Area or Total Land Area during fill, and normalized invalid "Under Construction/Demolished" Owner Type values to "Regular".',
+      'Added stronger Occupier/Owner self-healing on retry and made autonomous bulk, arrear, and submit batches mark failed units as Error, reload the page fresh, and continue automatically with the next pending unit.',
+      'Added full "Submitted" status tracking and a one-click "Submit Filled/Done" batch workflow for Feed=Done & Arrear=Filled/Done units with valid HIPT System PINs.',
+    ],
+  },
+  {
     version: '1.8.6',
     date: '2026-12-25',
     title: 'Seamless Panel Expand/Collapse, Instant SPA Route Sync & Adaptive Sanitation Fee Automation',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Panels anchored near the bottom now expand smoothly upward and collapse straight back down with no position jump (the expanded body is capped to the room above the panel, and old saved positions migrate automatically).',
       'Built-in portal panels appear instantly on soft-navigated routes (Angular/React style pages) without a reload, using a lightweight local route detector.',
@@ -34,17 +45,6 @@ export const VERSION_HISTORY: VersionReleaseEntry[] = [
       'Broadcasts autobrow:builtin-route-sync on SPA route changes so built-in portal scripts whose route no longer matches unmount immediately (eliminating stacked "Challan print" + "SF Challan" panels in Sanitation Fee).',
       'Added instant history.pushState / replaceState / popstate route guards to all 6 non-HIPT built-in panel scripts (and wired route-sync into both HIPT scripts) with clean auto-unmount on leave and auto-remount on return.',
       'Preserved manual close suppression per URL so closing a panel on a route will not unexpectedly pop it back up until navigating away and returning.',
-    ],
-  },
-  {
-    version: '1.8.4',
-    date: '2026-12-25',
-    title: 'Fix Expand/Collapse Position Jump on All Draggable Modals & Panels',
-    tag: 'Release',
-    highlights: [
-      'Upgraded drag-and-drop positioning across all extension floating UIs (HIPT HUD, Excel HUD, Zoom Dock, Element Blocker, Recorder Bar, Automation HUD) and all 8 built-in panel userscripts to use smart top/bottom edge anchoring.',
-      'Bottom-half panels now anchor by CSS bottom so expanding grows upward and collapsing returns cleanly to the exact dragged bottom spot instead of jumping to the top.',
-      'Top-half mid-screen panels remember their originally dragged top coordinate and automatically restore it after collapsing from a viewport-clamped expanded height.',
     ],
   },
 ];

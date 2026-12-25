@@ -20,7 +20,7 @@ export interface HiptArrearYearEntry {
   recovery: string;
 }
 
-export type HiptUnitStatus = 'pending' | 'filled' | 'saved' | 'error' | 'skipped';
+export type HiptUnitStatus = 'pending' | 'filled' | 'saved' | 'submitted' | 'error' | 'skipped';
 
 export interface HiptStaticDefaults {
   // Location & Highway
@@ -694,12 +694,14 @@ export function parseUnitStatus(raw: string): HiptUnitStatus {
   const s = normalizeCompareText(raw);
   if (!s || s === 'pending' || s === 'todo' || s === 'new') return 'pending';
   if (s === 'done' || s === 'saved' || s === 'completed' || s === 'fed') return 'saved';
+  if (s === 'submitted') return 'submitted';
   if (s === 'filled') return 'filled';
   if (s === 'error' || s === 'failed') return 'error';
   return 'skipped';
 }
 
 export function formatStatusForSheet(status: HiptUnitStatus): string {
+  if (status === 'submitted') return 'Submitted';
   if (status === 'saved') return 'Done';
   if (status === 'filled') return 'Filled';
   if (status === 'error') return 'Error';
@@ -749,11 +751,21 @@ export function normalizeCnicDigits(raw: string): string {
 export function normalizePositiveAreaValue(raw: string): { value: string; coercedFromZero: boolean } {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return { value: '', coercedFromZero: false };
-  const numeric = Number(trimmed.replace(/,/g, ''));
-  if (Number.isFinite(numeric) && numeric <= 0) {
-    return { value: '1', coercedFromZero: true };
+  const cleaned = trimmed.replace(/,/g, '').replace(/\s+/g, '');
+  const numeric = Number(cleaned);
+  if (Number.isFinite(numeric)) {
+    return numeric <= 0
+      ? { value: '1', coercedFromZero: true }
+      : { value: String(numeric), coercedFromZero: false };
   }
-  return { value: trimmed, coercedFromZero: false };
+  return { value: cleaned, coercedFromZero: false };
+}
+
+export function normalizeOwnerType(raw: string, fallback = 'Regular'): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return fallback;
+  if (/under\s*construction|demolished/i.test(trimmed)) return 'Regular';
+  return trimmed;
 }
 
 export function formatCnicDashed(raw: string): string {
@@ -873,7 +885,7 @@ function buildOwnersFromRow(
       name,
       fatherHusbandName: pickPart(fathers, i, ''),
       cnic,
-      ownerType: pickPart(types, i, defaults.ownerType),
+      ownerType: normalizeOwnerType(pickPart(types, i, defaults.ownerType), defaults.ownerType || 'Regular'),
       email: pickPart(emails, i, ''),
       phone: pickPart(phones, i, ''),
       gender: pickPart(genders, i, defaults.ownerGender),
@@ -1041,7 +1053,9 @@ export function parseRowsToHiptUnits(
       if (parsedStatus === 'saved') {
         prev.status = 'saved';
       }
-      if (parsedArrearStatus === 'saved') {
+      if (parsedArrearStatus === 'submitted') {
+        prev.arrearStatus = 'submitted';
+      } else if (parsedArrearStatus === 'saved' && prev.arrearStatus !== 'submitted') {
         prev.arrearStatus = 'saved';
       }
       if (systemPin && !prev.unit.systemPin) {
