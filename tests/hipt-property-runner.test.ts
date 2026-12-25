@@ -3013,7 +3013,10 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
 
     const origDoc = (globalThis as any).document;
     const origWindow = (globalThis as any).window;
+    const origSessionStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
     try {
+      // Simulate Node 22 CI where sessionStorage is unavailable
+      Object.defineProperty(globalThis, 'sessionStorage', { value: undefined, configurable: true, writable: true });
       // Case 1: Values differ -> scrolls grid, skips Clear Filter, edits all 12 inputs, saves
       const env1 = buildArrearSearchDom({ systemPin: 'PH-060230205010-1' });
       (globalThis as any).document = env1.docMock;
@@ -3116,6 +3119,11 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
     } finally {
       (globalThis as any).document = origDoc;
       (globalThis as any).window = origWindow;
+      if (origSessionStorageDesc) {
+        Object.defineProperty(globalThis, 'sessionStorage', origSessionStorageDesc);
+      } else {
+        delete (globalThis as any).sessionStorage;
+      }
     }
   }, 20000);
 });

@@ -459,6 +459,7 @@ export class HiptPropertyRunner {
   private skippedControls: Set<string> = new Set();
   private autonomousActive = false;
   private autonomousResumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private editArrearAttemptedKeys: Set<string> = new Set();
 
   private logLines: Array<{ text: string; level: 'info' | 'success' | 'warn' | 'error' }> = [];
   private statusText = 'Ready.';
@@ -671,6 +672,9 @@ export class HiptPropertyRunner {
       clearTimeout(this.autonomousResumeTimer);
       this.autonomousResumeTimer = null;
     }
+    if (!active) {
+      this.editArrearAttemptedKeys.clear();
+    }
     try {
       if (typeof sessionStorage !== 'undefined') {
         if (active) {
@@ -746,23 +750,28 @@ export class HiptPropertyRunner {
   }
 
   private getEditArrearDoneSet(): Set<string> {
+    const out = new Set<string>(this.editArrearAttemptedKeys);
     try {
       if (typeof sessionStorage !== 'undefined') {
         const raw = sessionStorage.getItem(STORAGE_KEYS.EDIT_ARREAR_DONE_KEYS);
         if (raw) {
           const arr = JSON.parse(raw);
           if (Array.isArray(arr)) {
-            return new Set(arr.map((x) => normalizeUnitKey(String(x || ''))).filter(Boolean));
+            for (const x of arr) {
+              const k = normalizeUnitKey(String(x || ''));
+              if (k) out.add(k);
+            }
           }
         }
       }
     } catch {}
-    return new Set();
+    return out;
   }
 
   private markEditArrearAttempted(unitKey: string): void {
     const key = normalizeUnitKey(unitKey);
     if (!key) return;
+    this.editArrearAttemptedKeys.add(key);
     const done = this.getEditArrearDoneSet();
     done.add(key);
     try {
@@ -773,6 +782,7 @@ export class HiptPropertyRunner {
   }
 
   private clearEditArrearDoneSet(): void {
+    this.editArrearAttemptedKeys.clear();
     try {
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.removeItem(STORAGE_KEYS.EDIT_ARREAR_DONE_KEYS);
