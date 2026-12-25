@@ -159,7 +159,7 @@ console.log('v1.1');`,
         scripts: [
           {
             ...builtin,
-            version: '1.0.2',
+            version: builtin.version,
             enabled: false,
             updatedAt: localToggleAt + 5000,
             stateUpdatedAt: remoteOlderToggleAt,
@@ -181,7 +181,7 @@ console.log('v1.1');`,
 
     const after = await storage.getScripts();
     const target = after.find((s) => s.id === builtin.id)!;
-    expect(target.version).toBe('1.0.2');
+    expect(target.version).toBe(builtin.version);
     expect(target.enabled).toBe(true);
     expect(target.stateUpdatedAt).toBe(localToggleAt);
 

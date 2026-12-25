@@ -10,6 +10,8 @@ import {
   removeElementBlockerStyle,
   sanitizeBlockSelector,
 } from '../utils/element-blocker';
+import { DraggableController, makeElementDraggable } from '../utils/ui-draggable';
+import { ResolvedUiTheme, resolveExtensionTheme, subscribeExtensionTheme } from '../utils/ui-theme';
 
 /**
  * Lightweight runtime message helper kept local to avoid pulling heavy utility modules
@@ -41,104 +43,159 @@ const PICKER_OVERLAY_ID = 'autobrow-eb-overlay';
 const PICKER_TOOLTIP_ID = 'autobrow-eb-tooltip';
 const PICKER_BAR_HOST_ID = 'autobrow-eb-bar-host';
 const PICKER_CURSOR_STYLE_ID = 'autobrow-eb-cursor-style';
+const PICKER_POS_STORAGE_KEY = 'autobrow_pos_blocker_picker';
 
 const PICKER_BAR_CSS = `
 :host { all: initial; }
-* { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+* { box-sizing: border-box; font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif; }
 .card {
+  --bg: #ffffff;
+  --surface: #f8fafc;
+  --surface-hover: #eef2f7;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text: #0f172a;
+  --text-2: #334155;
+  --muted: #64748b;
+  --rose: #e11d48;
+  --rose-hover: #be123c;
+  --rose-soft: #fff1f2;
+  --rose-border: rgba(225, 29, 72, 0.35);
+  --rose-text: #be123c;
+  --amber-bg: #fffbeb;
+  --amber-text: #92400e;
+  --amber-border: rgba(217, 119, 6, 0.35);
+  --shadow: 0 22px 46px -12px rgba(15, 23, 42, 0.25), 0 2px 8px rgba(15, 23, 42, 0.08);
+
   position: fixed;
   right: 20px;
   bottom: 20px;
-  width: 340px;
-  max-width: calc(100vw - 28px);
-  background: #0f172a;
-  color: #f8fafc;
-  border: 1px solid rgba(244, 63, 94, 0.55);
-  border-radius: 12px;
-  box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.65);
-  padding: 12px 14px;
+  width: 356px;
+  max-width: calc(100vw - 24px);
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--rose-border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 14px 15px;
   z-index: 2147483647;
   pointer-events: auto;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.card[data-theme="dark"] {
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-hover: #334155;
+  --border: #334155;
+  --border-strong: #475569;
+  --text: #f8fafc;
+  --text-2: #cbd5e1;
+  --muted: #94a3b8;
+  --rose: #e11d48;
+  --rose-hover: #f43f5e;
+  --rose-soft: rgba(244, 63, 94, 0.18);
+  --rose-border: rgba(244, 63, 94, 0.45);
+  --rose-text: #fda4af;
+  --amber-bg: rgba(245, 158, 11, 0.2);
+  --amber-text: #fcd34d;
+  --amber-border: rgba(245, 158, 11, 0.4);
+  --shadow: 0 22px 46px -12px rgba(0, 0, 0, 0.72);
 }
 .head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  cursor: grab;
+  user-select: none;
 }
 .title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   font-weight: 700;
-  font-size: 12.5px;
-  color: #ffffff;
+  font-size: 13px;
+  color: var(--text);
+}
+.grip {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -1px;
 }
 .dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #f43f5e;
+  background: var(--rose);
+  flex-shrink: 0;
 }
 .badge {
   font-family: ui-monospace, Consolas, monospace;
-  font-size: 10.5px;
-  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(244, 63, 94, 0.18);
-  color: #fda4af;
-  border: 1px solid rgba(244, 63, 94, 0.35);
+  background: var(--rose-soft);
+  color: var(--rose-text);
+  border: 1px solid var(--rose-border);
+  white-space: nowrap;
 }
 .badge.invalid {
-  background: rgba(245, 158, 11, 0.2);
-  color: #fcd34d;
-  border-color: rgba(245, 158, 11, 0.4);
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  border-color: var(--amber-border);
 }
 .label {
   display: block;
-  font-size: 11px;
-  color: #94a3b8;
-  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 5px;
 }
 input, select {
   width: 100%;
-  height: 30px;
-  border-radius: 7px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #f8fafc;
-  padding: 0 9px;
-  font-size: 11.5px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  padding: 0 10px;
+  font-size: 12px;
 }
 input.mono {
   font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
 }
 input:focus, select:focus {
-  outline: 2px solid #f43f5e;
+  outline: 2px solid var(--rose);
   outline-offset: 1px;
 }
 .row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 7px;
+  margin-top: 9px;
 }
 .btn {
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #e2e8f0;
-  border-radius: 7px;
-  height: 29px;
-  padding: 0 10px;
-  font-size: 11.5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 8px;
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
 .btn:hover:not(:disabled) {
-  background: #334155;
+  background: var(--surface-hover);
 }
 .btn:disabled {
   opacity: 0.45;
@@ -146,36 +203,55 @@ input:focus, select:focus {
 }
 .btn.primary {
   flex: 1;
-  border-color: #e11d48;
-  background: #e11d48;
+  border-color: var(--rose);
+  background: var(--rose);
   color: #ffffff;
+  font-weight: 700;
 }
 .btn.primary:hover:not(:disabled) {
-  background: #be123c;
+  background: var(--rose-hover);
+  border-color: var(--rose-hover);
 }
 .check-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 8px;
-  font-size: 11.5px;
-  color: #cbd5e1;
+  margin-top: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
 }
 .check-label {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   cursor: pointer;
+  font-weight: 500;
 }
 .check-label input {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   margin: 0;
+  accent-color: var(--rose);
 }
 .hint {
-  font-size: 10.5px;
-  color: #94a3b8;
-  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 4px;
+  line-height: 1.45;
+}
+.kbd-foot {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
 }
 `;
 
@@ -187,8 +263,29 @@ class VisualElementBlockerPicker {
   private overlayEl: HTMLDivElement | null = null;
   private tooltipEl: HTMLDivElement | null = null;
   private barHost: HTMLDivElement | null = null;
+  private activeCard: HTMLElement | null = null;
+  private dragController: DraggableController | null = null;
+  private unsubscribeTheme: (() => void) | null = null;
+  private currentTheme: ResolvedUiTheme = resolveExtensionTheme('system');
   private previewEnabled = false;
   private currentSelector = '';
+
+  private applyThemeToSurface(): void {
+    const isDark = this.currentTheme === 'dark';
+    if (this.activeCard) {
+      this.activeCard.setAttribute('data-theme', this.currentTheme);
+    }
+    if (this.tooltipEl) {
+      this.tooltipEl.style.background = isDark ? 'rgba(15,23,42,0.96)' : 'rgba(255,255,255,0.98)';
+      this.tooltipEl.style.color = isDark ? '#f8fafc' : '#0f172a';
+      this.tooltipEl.style.border = isDark
+        ? '1px solid rgba(244,63,94,0.55)'
+        : '1px solid rgba(225,29,72,0.4)';
+      this.tooltipEl.style.boxShadow = isDark
+        ? '0 10px 24px -6px rgba(0,0,0,0.55)'
+        : '0 10px 24px -6px rgba(15,23,42,0.18)';
+    }
+  }
 
   private getMountRoot(): HTMLElement | null {
     if (typeof document === 'undefined') return null;
@@ -213,6 +310,13 @@ class VisualElementBlockerPicker {
     this.previewEnabled = false;
     this.elementStack = [];
     this.createOverlayAndTooltip(root);
+    if (!this.unsubscribeTheme) {
+      this.unsubscribeTheme = subscribeExtensionTheme((theme) => {
+        this.currentTheme = theme;
+        this.applyThemeToSurface();
+      });
+    }
+    this.applyThemeToSurface();
     applyElementBlockerStyle(document, '* { cursor: crosshair !important; }', PICKER_CURSOR_STYLE_ID);
     this.showWaitingPrompt();
     this.bindEvents();
@@ -225,6 +329,13 @@ class VisualElementBlockerPicker {
     this.currentEl = null;
     this.elementStack = [];
     this.previewEnabled = false;
+    this.dragController?.destroy();
+    this.dragController = null;
+    this.activeCard = null;
+    if (this.unsubscribeTheme) {
+      this.unsubscribeTheme();
+      this.unsubscribeTheme = null;
+    }
     removeElementBlockerStyle(document, ELEMENT_BLOCKER_PREVIEW_STYLE_ID);
     removeElementBlockerStyle(document, PICKER_CURSOR_STYLE_ID);
     document.removeEventListener('mousemove', this.handleMouseMove, true);
@@ -294,31 +405,49 @@ class VisualElementBlockerPicker {
   }
 
   private showWaitingPrompt(): void {
+    this.dragController?.destroy();
+    this.dragController = null;
     const shadow = this.mountBarShell();
     const card = document.createElement('div');
     card.className = 'card';
+    card.setAttribute('data-theme', this.currentTheme);
+    this.activeCard = card;
 
     const head = document.createElement('div');
     head.className = 'head';
+    head.title = 'Drag to move · Double-click to reset position';
     const title = document.createElement('div');
     title.className = 'title';
+    const grip = document.createElement('span');
+    grip.className = 'grip';
+    grip.textContent = '⋮⋮';
     const dot = document.createElement('span');
     dot.className = 'dot';
-    title.append(dot, document.createTextNode('Element Blocker Picker'));
+    title.append(grip, dot, document.createTextNode('Element Blocker Picker'));
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'btn';
-    cancelBtn.textContent = 'ESC Cancel';
+    cancelBtn.textContent = 'Esc';
+    cancelBtn.title = 'Cancel picker (Esc)';
     cancelBtn.addEventListener('click', () => this.stop());
     head.append(title, cancelBtn);
 
     const hint = document.createElement('div');
     hint.className = 'hint';
     hint.textContent =
-      'Hover any banner, sidebar, popup, or element and click to lock it. Scroll mouse wheel or press ArrowUp/ArrowDown to adjust container depth.';
+      'Hover any banner, sidebar, popup, or element and click to lock it.';
 
-    card.append(head, hint);
+    const kbd = document.createElement('div');
+    kbd.className = 'kbd-foot';
+    kbd.textContent = 'Scroll / ↑↓ depth  ·  Enter lock  ·  Esc cancel';
+
+    card.append(head, hint, kbd);
     shadow.appendChild(card);
+    this.dragController = makeElementDraggable({
+      target: card,
+      handle: head,
+      storageKey: PICKER_POS_STORAGE_KEY,
+    });
   }
 
   private bindEvents(): void {
@@ -478,20 +607,28 @@ class VisualElementBlockerPicker {
 
   private lockTarget(el: Element): void {
     this.locked = true;
+    this.dragController?.destroy();
+    this.dragController = null;
     removeElementBlockerStyle(document, PICKER_CURSOR_STYLE_ID);
     this.highlightElement(el);
 
     const shadow = this.mountBarShell();
     const card = document.createElement('div');
     card.className = 'card';
+    card.setAttribute('data-theme', this.currentTheme);
+    this.activeCard = card;
 
     const head = document.createElement('div');
     head.className = 'head';
+    head.title = 'Drag to move · Double-click to reset position';
     const title = document.createElement('div');
     title.className = 'title';
+    const grip = document.createElement('span');
+    grip.className = 'grip';
+    grip.textContent = '⋮⋮';
     const dot = document.createElement('span');
     dot.className = 'dot';
-    title.append(dot, document.createTextNode('Block Visual Element'));
+    title.append(grip, dot, document.createTextNode('Block Visual Element'));
 
     const matchBadge = document.createElement('span');
     matchBadge.className = 'badge';
@@ -631,6 +768,11 @@ class VisualElementBlockerPicker {
 
     card.append(head, selLabel, selInput, navRow, checkRow, actionRow);
     shadow.appendChild(card);
+    this.dragController = makeElementDraggable({
+      target: card,
+      handle: head,
+      storageKey: PICKER_POS_STORAGE_KEY,
+    });
     refreshMatchUi(blockBtn);
   }
 }

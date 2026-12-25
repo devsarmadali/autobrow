@@ -381,17 +381,17 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     expect(staleMatches[0].version).toBe(builtin.version);
     expect((await storage.getDeletedScriptIds())['script_remote_legacy_stale']).toBeTypeOf('number');
 
-    // Scenario B: remote has refined v2.0.3 -> upgrades canonical builtin in-place
+    // Scenario B: remote has refined v2.9.0 -> upgrades canonical builtin in-place
     const remoteRefinedPayload: any = {
       ...remoteStalePayload,
       scripts: [
         {
           ...builtin,
-          id: 'script_remote_refined_203',
+          id: 'script_remote_refined_290',
           namespace: 'Violentmonkey Scripts',
-          version: '2.0.3',
+          version: '2.9.0',
           updatedAt: Date.now() + 60000,
-          code: builtin.code.replace('2.0.2', '2.0.3'),
+          code: builtin.code.replace(builtin.version, '2.9.0'),
         },
       ],
     };
@@ -401,7 +401,7 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     const refinedMatches = afterRefined.filter((s) => s.name === builtin.name);
     expect(refinedMatches.length).toBe(1);
     expect(refinedMatches[0].id).toBe('builtin-uipt-pt5-challan');
-    expect(refinedMatches[0].version).toBe('2.0.3');
+    expect(refinedMatches[0].version).toBe('2.9.0');
   });
 
   it('builds and compacts passive processing payloads while preserving ledgers, records, and resume state', async () => {

@@ -55,6 +55,18 @@ describe('URL Pattern Matcher', () => {
       expect(doesScriptMatchUrl(script, 'https://www.example.com/admin/settings')).toBe(false);
     });
 
+    it('matches apex and subdomains for @exclude wildcard-subdomain rules (SystemDiagnostics check)', () => {
+      const script = {
+        matches: ['*://*.github.com/*', 'https://google.com/search*'],
+        includes: [],
+        excludes: ['*://*.github.com/login*'],
+      };
+      expect(doesScriptMatchUrl(script, 'https://github.com/torvalds/linux')).toBe(true);
+      expect(doesScriptMatchUrl(script, 'https://github.com/login')).toBe(false);
+      expect(doesScriptMatchUrl(script, 'https://gist.github.com/login')).toBe(false);
+      expect(doesScriptMatchUrl(script, 'https://github.com/login?return_to=%2Fsettings')).toBe(false);
+    });
+
     it('blocks internal chrome:// or about: URLs from executing', () => {
       const script = { matches: ['<all_urls>'] };
       expect(doesScriptMatchUrl(script, 'chrome://extensions/')).toBe(false);

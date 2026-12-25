@@ -22,6 +22,7 @@ import {
   X,
   Calendar,
 } from 'lucide-react';
+import { ClockTimePicker } from './ClockTimePicker';
 
 interface TaskSchedulerProps {
   scripts: UserScript[];
@@ -550,57 +551,50 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
               {/* Row 3: Compact Mode-Specific Controls */}
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
                 {formScheduleType === 'daily' && (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <label className="text-xs font-medium text-slate-700 dark:text-slate-200">Run at</label>
-                      <input
-                        type="time"
-                        required
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <ClockTimePicker
                         value={formTimeOfDay}
-                        onChange={(e) => setFormTimeOfDay(e.target.value)}
-                        className="ui-input font-mono !w-32"
+                        onChange={setFormTimeOfDay}
+                        showQuickChips
                       />
+                      {previewNextRun && (
+                        <span className="text-xs text-indigo-700 dark:text-indigo-200 font-medium inline-flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
+                          <span>Next: {new Date(previewNextRun).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                        </span>
+                      )}
                     </div>
-                    {previewNextRun && (
-                      <span className="text-xs text-indigo-700 dark:text-indigo-200 font-medium inline-flex items-center gap-1.5">
-                        <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
-                        <span>Next: {new Date(previewNextRun).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-                      </span>
-                    )}
                   </div>
                 )}
 
                 {formScheduleType === 'weekly' && (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <label className="text-xs font-medium text-slate-700 dark:text-slate-200">Time</label>
-                      <input
-                        type="time"
-                        required
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <ClockTimePicker
                         value={formTimeOfDay}
-                        onChange={(e) => setFormTimeOfDay(e.target.value)}
-                        className="ui-input font-mono !w-28"
+                        onChange={setFormTimeOfDay}
                       />
-                    </div>
-                    <div className="grid grid-cols-7 gap-1 flex-1">
-                      {DAY_BUTTONS.map((day) => {
-                        const selected = formDaysOfWeek.includes(day.id);
-                        return (
-                          <button
-                            key={day.id}
-                            type="button"
-                            onClick={() => toggleDayOfWeek(day.id)}
-                            title={day.label}
-                            className={`py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-indigo-600 text-white border-indigo-600'
-                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
-                            }`}
-                          >
-                            {day.label.slice(0, 2)}
-                          </button>
-                        );
-                      })}
+                      <div className="grid grid-cols-7 gap-1 flex-1 min-w-[210px]">
+                        {DAY_BUTTONS.map((day) => {
+                          const selected = formDaysOfWeek.includes(day.id);
+                          return (
+                            <button
+                              key={day.id}
+                              type="button"
+                              onClick={() => toggleDayOfWeek(day.id)}
+                              title={day.label}
+                              className={`py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                              }`}
+                            >
+                              {day.label.slice(0, 2)}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -639,13 +633,27 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
 
                 {formScheduleType === 'once' && (
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <input
-                      type="datetime-local"
-                      required
-                      value={formRunAtLocal}
-                      onChange={(e) => setFormRunAtLocal(e.target.value)}
-                      className="ui-input font-mono flex-1 min-w-[200px]"
-                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="date"
+                        required
+                        value={formRunAtLocal.split('T')[0] || ''}
+                        onChange={(e) => {
+                          const timePart = formRunAtLocal.split('T')[1] || '09:00';
+                          setFormRunAtLocal(`${e.target.value}T${timePart}`);
+                        }}
+                        className="ui-input font-mono !w-40"
+                      />
+                      <ClockTimePicker
+                        value={formRunAtLocal.split('T')[1]?.slice(0, 5) || '09:00'}
+                        onChange={(hhmm) => {
+                          const datePart =
+                            formRunAtLocal.split('T')[0] ||
+                            toDatetimeLocalValue(Date.now()).split('T')[0];
+                          setFormRunAtLocal(`${datePart}T${hhmm}`);
+                        }}
+                      />
+                    </div>
                     {previewNextRun && (
                       <span className="text-xs text-indigo-700 dark:text-indigo-200 font-medium inline-flex items-center gap-1.5">
                         <Calendar className="w-3.5 h-3.5 flex-shrink-0" />

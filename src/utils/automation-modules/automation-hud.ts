@@ -4,6 +4,8 @@
  * and pause/stop controls completely isolated from the host page's CSS and JavaScript.
  */
 
+import { DraggableController, makeElementDraggable } from '../ui-draggable';
+
 export interface HUDInitOptions {
   title?: string;
   totalSteps?: number;
@@ -20,6 +22,7 @@ export class AutomationHUDEngine {
   private static totalSteps = 100;
   private static currentStep = 0;
   private static options: HUDInitOptions = {};
+  private static dragController: DraggableController | null = null;
 
   /**
    * Initializes and renders the floating HUD on the page.
@@ -89,6 +92,8 @@ export class AutomationHUDEngine {
    * Closes and removes the HUD from the DOM.
    */
   static destroy(): void {
+    this.dragController?.destroy();
+    this.dragController = null;
     if (this.hostElement) {
       try {
         this.hostElement.remove();
@@ -122,6 +127,7 @@ export class AutomationHUDEngine {
         align-items: center;
         justify-content: space-between;
         margin-bottom: 8px;
+        cursor: grab;
       }
       .hud-title-group {
         display: flex;
@@ -210,7 +216,9 @@ export class AutomationHUDEngine {
 
       const container = mkEl('div', 'hud-container', 'hud-container');
       const header = mkEl('div', 'hud-header');
+      header.title = 'Drag to move · Double-click to reset position';
       const titleGroup = mkEl('div', 'hud-title-group');
+      titleGroup.appendChild(mkEl('span', undefined, undefined, '⋮⋮'));
       titleGroup.appendChild(mkEl('span', 'hud-pulse', 'hud-pulse'));
       titleGroup.appendChild(mkEl('span', 'hud-title', 'hud-title', title));
 
@@ -234,6 +242,13 @@ export class AutomationHUDEngine {
 
       this.shadowRoot.appendChild(styleEl);
       this.shadowRoot.appendChild(container);
+      if (this.hostElement) {
+        this.dragController = makeElementDraggable({
+          target: this.hostElement,
+          handle: header,
+          storageKey: 'autobrow_pos_automation_hud',
+        });
+      }
     } else {
       // Static template fallback for test mocks lacking ShadowRoot.appendChild (zero dynamic variables in innerHTML)
       this.shadowRoot.innerHTML = `

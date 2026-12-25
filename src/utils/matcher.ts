@@ -92,6 +92,11 @@ export function parseIncludeExcludeRule(rule: string): RegExp {
     } catch {
       result = globToRegExp(rule);
     }
+  } else if (
+    rule === '<all_urls>' ||
+    /^(\*|https?|file|ftp):\/\/(\*|(?:\*\.)?[^/*]+)\/(.*)$/i.test(rule)
+  ) {
+    result = matchPatternToRegExp(rule) || globToRegExp(rule);
   } else {
     result = globToRegExp(rule);
   }

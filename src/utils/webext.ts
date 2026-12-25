@@ -48,12 +48,23 @@ export async function sendTabMessage<T = any>(tabId: number, message: any): Prom
   }
 }
 
-export async function setActionBadgeBackgroundColor(color: string): Promise<void> {
+export async function setActionBadgeBackgroundColor(color: string, tabId?: number): Promise<void> {
   const api = getExtApi();
   const actionApi = api?.action || api?.browserAction;
   if (!actionApi?.setBadgeBackgroundColor) return;
   try {
-    await Promise.resolve(actionApi.setBadgeBackgroundColor({ color }));
+    const details = tabId !== undefined ? { color, tabId } : { color };
+    await Promise.resolve(actionApi.setBadgeBackgroundColor(details));
+  } catch {}
+}
+
+export async function setActionBadgeTextColor(color: string, tabId?: number): Promise<void> {
+  const api = getExtApi();
+  const actionApi = api?.action || api?.browserAction;
+  if (!actionApi?.setBadgeTextColor) return;
+  try {
+    const details = tabId !== undefined ? { color, tabId } : { color };
+    await Promise.resolve(actionApi.setBadgeTextColor(details));
   } catch {}
 }
 

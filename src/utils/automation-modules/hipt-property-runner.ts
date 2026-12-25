@@ -4,6 +4,7 @@
  * 100% DOM-safe (zero innerHTML / outerHTML / insertAdjacentHTML) for strict AMO/CWS compliance.
  */
 import { clearElement } from '../dom-safe';
+import { DraggableController, makeElementDraggable } from '../ui-draggable';
 import {
   isHiptAddEditPropertyUrl,
   isHiptNewPropertyUrl,
@@ -461,6 +462,7 @@ export class HiptPropertyRunner {
   private fieldInputs: Map<string, HTMLInputElement> = new Map();
   private fieldCheckboxes: Map<string, HTMLInputElement> = new Map();
   private datalistEls: Map<string, HTMLDataListElement> = new Map();
+  private dragController: DraggableController | null = null;
 
   private constructor() {
     this.loadPersistedState();
@@ -4834,12 +4836,14 @@ export class HiptPropertyRunner {
     panel.dataset.phase = this.phase;
 
     // Header
+    const grip = this.el('span', { text: '⋮⋮', title: 'Drag to move · Double-click to reset position' });
+    grip.style.cssText = 'color: var(--mute); font-size: 12px; line-height: 1; letter-spacing: -1px; margin-right: -2px;';
     const dot = this.el('i');
     const pillText = this.el('span', { text: 'Idle' });
     this.pillTextEl = pillText;
     const pill = this.el('span', { className: 'pill' }, dot, pillText);
     const title = this.el('strong', { text: 'HIPT Property Fill' });
-    const ttl = this.el('div', { className: 'ttl' }, title, pill);
+    const ttl = this.el('div', { className: 'ttl' }, grip, title, pill);
 
     const toggleBtn = this.el('button', {
       className: 'icon-btn',
@@ -4854,10 +4858,18 @@ export class HiptPropertyRunner {
       type: 'button',
     });
     const icons = this.el('div', { className: 'icons' }, toggleBtn, closeBtn);
-    const head = this.el('div', { className: 'head' }, ttl, icons);
+    const head = this.el('div', { className: 'head', title: 'Drag to move · Click to expand · Double-click to reset position' }, ttl, icons);
+
+    this.dragController?.destroy();
+    this.dragController = makeElementDraggable({
+      target: panel,
+      handle: head,
+      storageKey: 'autobrow_pos_hipt_hud',
+    });
 
     head.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('button')) return;
+      if (this.dragController?.wasRecentlyDragged()) return;
       this.setOpen(!this.isOpen);
     });
     toggleBtn.addEventListener('click', () => this.setOpen(!this.isOpen));
@@ -5450,6 +5462,7 @@ export class HiptPropertyRunner {
   private setOpen(open: boolean): void {
     this.isOpen = open;
     this.panelEl?.classList.toggle('open', open);
+    this.dragController?.clampToViewport();
   }
 
   private setPhase(next: HiptRunPhase): void {

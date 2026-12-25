@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Punjab Highway: Owner & Occupier Quick Fill
 // @namespace    autobrow
-// @version      1.0.2
+// @version      1.1.0
 // @author       Autobrow
 // @description  On the Punjab Highway Add Property form: opens the Owner and Occupier panels and fills their fields from the panel settings. Manual by default (names and CNICs change per property), Auto optional. You press Save.
 // @match        http://116.0.52.43:90/PunjabHighway/*
@@ -34,6 +34,7 @@
         oShare: '',              // like 1/8
         pPortion1: 'B',
         pPortion2: '1',
+        oConstrType: 'RCC',
         pName: '',
         pFather: '',
         pCnic: '',
@@ -53,14 +54,14 @@
     const LABELS = {
         oName: 'Name of Owner', oFather: 'Father / Husband name', oCnic: 'CNIC', oShare: 'Share (like 1/8)',
         oType: 'Owner type', oGender: 'Gender', oEmail: 'Email', oPhone: 'Phone no',
-        pPortion1: 'Portion', pPortion2: 'Portion no.', pName: 'Name', pFather: 'Father / Husband name',
+        pPortion1: 'Portion', pPortion2: 'Portion no.', oConstrType: 'Construction type', pName: 'Name', pFather: 'Father / Husband name',
         pCnic: 'CNIC', pArea: 'Cover area (sq.ft)', pClass: 'Classification', pBuilding: 'Type of building',
         pKnown: 'Known for', pStatus: 'Occupancy status', pPhone: 'Phone no'
     };
 
     const SECTIONS = [
         { title: 'Owner', open: true, rows: [['oName'], ['oFather'], ['oCnic', 'oShare'], ['oType', 'oGender'], ['oEmail', 'oPhone']] },
-        { title: 'Occupier', open: false, rows: [['pPortion1', 'pPortion2'], ['pName'], ['pFather'], ['pCnic', 'pArea'], ['pClass', 'pBuilding'], ['pKnown', 'pStatus'], ['pPhone']] }
+        { title: 'Occupier', open: false, rows: [['pPortion1', 'pPortion2'], ['oConstrType', 'pArea'], ['pName'], ['pFather'], ['pCnic'], ['pClass', 'pBuilding'], ['pKnown', 'pStatus'], ['pPhone']] }
     ];
 
     const LOG_LIMIT = 200;
@@ -86,6 +87,7 @@
 
         { sec: 'occupier', label: 'Portion', find: 'Portion', val: c => c.pPortion1 },
         { sec: 'occupier', label: 'Portion no.', find: 'Portion', idx: 1, val: c => c.pPortion2 },
+        { sec: 'occupier', label: 'Construction type', find: 'Construction Type', val: c => c.oConstrType },
         { sec: 'occupier', label: 'Occupier name', find: 'Name', val: c => c.pName },
         { sec: 'occupier', label: 'Occupier father/husband', find: 'Father\'s / Husband\'s Name', val: c => c.pFather },
         { sec: 'occupier', label: 'Occupier CNIC', find: 'CNIC Number', val: c => c.pCnic, cnic: true },
@@ -287,6 +289,56 @@
         .log .warning { color: var(--amber); }
         .log .error { color: var(--red); }
         .logtools { display: flex; justify-content: space-between; margin-top: 6px; }
+        .panel[data-theme="dark"] {
+            --ink: #f1f5f9;
+            --ink-2: #cbd5e1;
+            --mute: #94a3b8;
+            --line: #334155;
+            --wash: #1e293b;
+            --surface: #0f172a;
+            --teal: #14b8a6;
+            --teal-wash: rgba(20, 184, 166, 0.16);
+            --amber: #fbbf24;
+            --amber-wash: rgba(245, 158, 11, 0.18);
+            --red: #f87171;
+            --red-wash: rgba(239, 68, 68, 0.18);
+            --focus: #6366f1;
+            box-shadow: 0 2px 6px rgba(0,0,0,.35), 0 18px 38px -10px rgba(0,0,0,.68);
+        }
+        .panel[data-theme="dark"] input[type="text"],
+        .panel[data-theme="dark"] input[type="number"],
+        .panel[data-theme="dark"] textarea,
+        .panel[data-theme="dark"] select {
+            background: #1e293b;
+            color: #f8fafc;
+            border-color: #475569;
+        }
+        .panel[data-theme="dark"] .tab[aria-selected="true"] {
+            background: #4f46e5;
+            color: #ffffff;
+        }
+        .panel[data-theme="dark"] .thumb {
+            background: #4f46e5;
+        }
+        .icon.close.armed {
+            background: var(--red) !important;
+            color: #ffffff !important;
+            width: auto !important;
+            padding: 0 7px !important;
+            font-size: 10.5px;
+            font-weight: 700;
+        }
+        .grip {
+            color: var(--mute);
+            font-size: 12px;
+            line-height: 1;
+            letter-spacing: -1px;
+            cursor: grab;
+            user-select: none;
+        }
+        header { cursor: grab; touch-action: none; }
+        header.dragging { cursor: grabbing; }
+
     `;
 
     const mountPanelTemplate = (targetRoot) => {
@@ -295,8 +347,9 @@
         const tpl = document.createElement('template');
         tpl.innerHTML = `
 <div class="panel" id="panel" data-phase="idle" data-mode="manual">
-        <header id="head">
+        <header id="head" title="Drag to move · Click to expand · Double-click to reset position">
             <div class="ttl">
+                <span class="grip" aria-hidden="true">⋮⋮</span>
                 <strong>Owner Fill</strong>
                 <span class="pill"><i></i><span id="pillText">Idle</span></span>
             </div>
@@ -404,6 +457,220 @@
     const $ = id => root.getElementById(id);
     const panel = $('panel');
 
+    // =====================================================
+    // AUTOBROW BRIDGE, THEME & DRAG HELPERS (v1.8.3)
+    // =====================================================
+    const AB_SCRIPT_ID = 'builtin-hipt-owner-occupier';
+    const AB_POS_KEY = 'AB_POS_HIPT_OCC';
+    let abLastDragAt = 0;
+    let abCloseArmed = false;
+    let abCloseTimer = null;
+
+    function abEmitLog(level, message) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-log', {
+                detail: { scriptId: AB_SCRIPT_ID, level: level || 'info', message: String(message || '') }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    function abSaveRemotePrefs(prefsObj) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-save', {
+                detail: { scriptId: AB_SCRIPT_ID, prefs: prefsObj }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    function abResolveTheme() {
+        const attr = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.autobrowTheme;
+        if (attr === 'dark' || attr === 'light') return attr;
+        try {
+            return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        } catch (e) { return 'light'; }
+    }
+
+    function abApplyTheme(nextTheme) {
+        if (panel) panel.dataset.theme = (nextTheme === 'dark' || nextTheme === 'light') ? nextTheme : abResolveTheme();
+    }
+
+    function abAttachDrag(target, handle, storageKey) {
+        const margin = 8;
+        let active = false, dragging = false, sx = 0, sy = 0, il = 0, it = 0, pid = null;
+
+        function clamp(l, t) {
+            const r = target.getBoundingClientRect();
+            const w = r.width || 272;
+            const h = r.height || 64;
+            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
+            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const cl = Math.min(maxL, Math.max(margin, l));
+            const ct = Math.min(maxT, Math.max(margin, t));
+            target.style.left = Math.round(cl) + 'px';
+            target.style.top = Math.round(ct) + 'px';
+            target.style.right = 'auto';
+            target.style.bottom = 'auto';
+            target.style.transform = 'none';
+            return { left: Math.round(cl), top: Math.round(ct) };
+        }
+
+        function restore() {
+            const saved = store.get(storageKey, null);
+            if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
+                clamp(saved.left, saved.top);
+            }
+        }
+
+        function onMove(e) {
+            if (!active) return;
+            if (pid !== null && e.pointerId !== undefined && e.pointerId !== pid) return;
+            const dx = e.clientX - sx, dy = e.clientY - sy;
+            if (!dragging) {
+                if (Math.hypot(dx, dy) < 5) return;
+                dragging = true;
+                handle.classList.add('dragging');
+            }
+            clamp(il + dx, it + dy);
+        }
+
+        function onUp() {
+            if (!active) return;
+            active = false;
+            if (dragging) {
+                dragging = false;
+                abLastDragAt = Date.now();
+                handle.classList.remove('dragging');
+                const l = parseFloat(target.style.left), t = parseFloat(target.style.top);
+                if (Number.isFinite(l) && Number.isFinite(t)) {
+                    store.set(storageKey, clamp(l, t));
+                }
+            }
+            if (pid !== null && handle.releasePointerCapture) {
+                try { handle.releasePointerCapture(pid); } catch (e) { /* ignore */ }
+            }
+            pid = null;
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+        }
+
+        handle.addEventListener('pointerdown', function (e) {
+            if (e.button !== undefined && e.button !== 0) return;
+            if (e.target.closest('button, input, select, textarea, a, [role="tab"]')) return;
+            active = true;
+            dragging = false;
+            sx = e.clientX;
+            sy = e.clientY;
+            const r = target.getBoundingClientRect();
+            il = r.left;
+            it = r.top;
+            pid = typeof e.pointerId === 'number' ? e.pointerId : null;
+            if (pid !== null && handle.setPointerCapture) {
+                try { handle.setPointerCapture(pid); } catch (err) { /* ignore */ }
+            }
+            window.addEventListener('pointermove', onMove, { passive: true });
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+        });
+
+        handle.addEventListener('dblclick', function (e) {
+            if (e.target.closest('button, input, select, textarea, a, [role="tab"]')) return;
+            target.style.left = '';
+            target.style.top = '';
+            target.style.right = '';
+            target.style.bottom = '';
+            target.style.transform = '';
+            try { localStorage.removeItem(storageKey); } catch (err) { /* ignore */ }
+        });
+
+        window.addEventListener('resize', function () {
+            if (!target.style.left && !target.style.top) return;
+            const l = parseFloat(target.style.left), t = parseFloat(target.style.top);
+            if (Number.isFinite(l) && Number.isFinite(t)) clamp(l, t);
+        }, { passive: true });
+
+        restore();
+        return {
+            clamp: function () {
+                if (!target.style.left && !target.style.top) return;
+                const l = parseFloat(target.style.left), t = parseFloat(target.style.top);
+                if (Number.isFinite(l) && Number.isFinite(t)) clamp(l, t);
+            }
+        };
+    }
+
+    function abArmClose(btn, warnText) {
+        if (abCloseArmed) {
+            clearTimeout(abCloseTimer);
+            abCloseTimer = null;
+            abCloseArmed = false;
+            btn.classList.remove('armed');
+            btn.textContent = '';
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('aria-hidden', 'true');
+            const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            p.setAttribute('d', 'M6 6l12 12M18 6L6 18');
+            svg.appendChild(p);
+            btn.appendChild(svg);
+            return true;
+        }
+        abCloseArmed = true;
+        btn.classList.add('armed');
+        btn.textContent = 'Stop?';
+        if (typeof say === 'function') say(warnText || 'Click Stop? again to stop and close.', 'warn');
+        clearTimeout(abCloseTimer);
+        abCloseTimer = setTimeout(function () {
+            abCloseArmed = false;
+            btn.classList.remove('armed');
+            btn.textContent = '';
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('aria-hidden', 'true');
+            const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            p.setAttribute('d', 'M6 6l12 12M18 6L6 18');
+            svg.appendChild(p);
+            btn.appendChild(svg);
+        }, 3000);
+        return false;
+    }
+
+    abApplyTheme();
+    const abDrag = abAttachDrag(panel, $('head'), AB_POS_KEY);
+    window.addEventListener('autobrow:theme-change', function (ev) {
+        abApplyTheme(ev && ev.detail ? ev.detail.theme : undefined);
+    });
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && phase === 'running') paint();
+    });
+    window.addEventListener('autobrow:builtin-command', function (ev) {
+        if (!ev || !ev.detail || ev.detail.scriptId !== AB_SCRIPT_ID) return;
+        if (ev.detail.action === 'reopen') {
+            if (!host.isConnected && document.body) document.body.appendChild(host);
+            if (typeof setOpen === 'function') setOpen(true);
+            abDrag.clamp();
+        }
+    });
+    window.addEventListener('autobrow:builtin-prefs-hydrate', function (ev) {
+        if (!ev || !ev.detail || ev.detail.scriptId !== AB_SCRIPT_ID) return;
+        const incoming = ev.detail.prefs;
+        if (!incoming || typeof incoming !== 'object') return;
+        try {
+            if (localStorage.getItem(KEYS.prefs) != null) return;
+            store.set(KEYS.prefs, incoming);
+            Object.keys(FIELDS).forEach(function (id) {
+                const el = $(id);
+                if (incoming[id] !== undefined && el) el.value = incoming[id];
+            });
+        } catch (e) { /* ignore */ }
+    });
+    try {
+        window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-request', {
+            detail: { scriptId: AB_SCRIPT_ID }
+        }));
+    } catch (e) { /* ignore */ }
+
+
     // Owner / Occupier setting boxes are generated from SECTIONS so the field list lives in one place.
     (function buildSettings() {
         const makeField = (id) => {
@@ -490,6 +757,7 @@
 
     function log(message, type) {
         const line = `[${new Date().toLocaleTimeString()}] ${message}`;
+        if (type === 'success' || type === 'warning' || type === 'error') abEmitLog(type === 'warning' ? 'warn' : type === 'error' ? 'error' : 'info', message);
         console.log('[PHQO]', line);
         const box = $('log');
         const entry = document.createElement('div');
@@ -646,7 +914,7 @@
         disarmStop();
         setPhase('running');
         clearInterval(tick);
-        tick = setInterval(paint, 200);
+        tick = setInterval(() => { if (!document.hidden) paint(); }, 200);
         return activeRun;
     }
 
@@ -1123,9 +1391,14 @@
         log(`Clicked “${(btn.textContent || btn.value).trim()}” for the ${name}.`, 'success');
         await pause(id, Math.max(800, T.settle), 'Waiting for the table', chip);
 
-        if (sec === 'owner' && document.body.innerText.indexOf('No owner added yet') !== -1) {
+        const bodyText = document.body.textContent || '';
+        if (sec === 'owner' && bodyText.indexOf('No owner added yet') !== -1) {
             notes.push('The owner table still says “No owner added yet”; check the required fields.');
             log('Owner table still empty after clicking Add.', 'warning');
+        }
+        if (sec === 'occupier' && bodyText.indexOf('No occupier added yet') !== -1) {
+            notes.push('The occupier table still says “No occupier added yet”; check the required fields.');
+            log('Occupier table still empty after clicking Add.', 'warning');
         }
     }
 
@@ -1244,6 +1517,7 @@
         Object.keys(FIELDS).forEach(id => { out[id] = $(id).value; });
         Object.keys(FLAGS).forEach(id => { out[id] = $(id).checked; });
         store.set(KEYS.prefs, out);
+        abSaveRemotePrefs(out);
     }
 
     function setMode(next, focusTab) {
@@ -1281,6 +1555,7 @@
 
     function setOpen(open) {
         panel.classList.toggle('open', open);
+        setTimeout(() => abDrag.clamp(), 320);
         const btn = $('toggleOpen');
         btn.setAttribute('aria-expanded', String(open));
         btn.setAttribute('aria-label', open ? 'Collapse panel' : 'Expand panel');
@@ -1319,11 +1594,11 @@
     });
 
     $('toggleOpen').addEventListener('click', toggleOpen);
-    $('head').addEventListener('click', e => { if (!e.target.closest('button')) toggleOpen(); });
+    $('head').addEventListener('click', e => { if (Date.now() - abLastDragAt < 220) return; if (!e.target.closest('button')) toggleOpen(); });
 
     $('closeBtn').addEventListener('click', () => {
         if (activeRun) {
-            if (!window.confirm('A fill is in progress. Stop it and close the panel?')) return;
+            if (!abArmClose($('closeBtn'), 'Click Stop? again to stop and close.')) return;
             activeRun = 0;
             cancelSleep();
         }
@@ -1375,9 +1650,51 @@
 
     const onRoute = () => /\/property\/addEditProperty/i.test(location.pathname);
     const isAddRoute = () => /\/property\/addEditProperty\/null\/null\/?$/i.test(location.pathname);
+    const nativeHiptHudActive = () => !!document.getElementById('autobrow-hipt-hud-root');
+
+    let routeObserver = null;
+    let routeCheckScheduled = false;
+
+    function syncRouteState() {
+        if (!document.body) return;
+        if (nativeHiptHudActive()) {
+            if (host.isConnected) {
+                log('Yielding to native HIPT Property HUD.', 'warning');
+                unmount();
+            }
+            return;
+        }
+        if (onRoute()) {
+            if (!host.isConnected && location.href !== closedFor && findLabel('Division', 0, null)) {
+                mount();
+            }
+            if (!routeObserver && !host.isConnected) {
+                routeObserver = new MutationObserver(() => {
+                    if (routeCheckScheduled) return;
+                    routeCheckScheduled = true;
+                    setTimeout(() => {
+                        routeCheckScheduled = false;
+                        if (onRoute() && !host.isConnected && location.href !== closedFor && findLabel('Division', 0, null)) {
+                            routeObserver?.disconnect();
+                            routeObserver = null;
+                            mount();
+                        }
+                    }, 180);
+                });
+                routeObserver.observe(document.body, { childList: true, subtree: true });
+            }
+        } else {
+            closedFor = '';
+            if (routeObserver) { routeObserver.disconnect(); routeObserver = null; }
+            if (host.isConnected) unmount();
+        }
+    }
 
     function mount() {
+        if (nativeHiptHudActive()) return;
+        if (routeObserver) { routeObserver.disconnect(); routeObserver = null; }
         document.body.appendChild(host);
+        abDrag.clamp();
         setPhase('idle');
         setMode(prefs.mode === 'auto' ? 'auto' : 'manual', false);
         setOpen(mode === 'manual'); // manual: show the settings so this property's names can be typed
@@ -1391,18 +1708,21 @@
         disarmStop();
         clearInterval(tick);
         tick = null;
+        if (routeObserver) { routeObserver.disconnect(); routeObserver = null; }
         host.remove();
     }
 
-    // Angular swaps pages without reloading, so watch the URL and the form itself.
-    setInterval(() => {
-        if (!document.body) return;
-        if (onRoute()) {
-            if (!host.isConnected && location.href !== closedFor && findLabel('Division', 0, null)) mount();
-        } else {
-            closedFor = '';
-            if (host.isConnected) unmount();
-        }
-    }, 700);
+    // Event-driven SPA route watcher (zero perpetual polling)
+    ['pushState', 'replaceState'].forEach(fn => {
+        const orig = history[fn];
+        if (typeof orig !== 'function') return;
+        history[fn] = function () {
+            const ret = orig.apply(this, arguments);
+            setTimeout(syncRouteState, 80);
+            return ret;
+        };
+    });
+    window.addEventListener('popstate', () => setTimeout(syncRouteState, 80));
+    syncRouteState();
 
 })();

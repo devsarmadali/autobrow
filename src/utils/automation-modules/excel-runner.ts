@@ -10,6 +10,7 @@ const XLSX: typeof XLSXTypes = ((XLSXMini as any)?.default || XLSXMini) as typeo
 import { BackgroundKeepAliveEngine } from './background-keepalive';
 import { isExcelBatchTargetUrl } from '../matcher';
 import { sendRuntimeMessage } from '../webext';
+import { makeElementDraggable } from '../ui-draggable';
 import {
   appendSegments,
   clearElement,
@@ -835,43 +836,16 @@ export class ExcelBatchRunner {
       });
     }
 
-    // Draggable window support
-    let isDragging = false;
-    let startX = 0;
-    let startY = 0;
-    let initialX = 0;
-    let initialY = 0;
-
-    header.addEventListener('mousedown', (e: MouseEvent) => {
-      if ((e.target as HTMLElement).tagName === 'BUTTON') return;
-      isDragging = true;
-      startX = e.clientX;
-      startY = e.clientY;
-      const rect = hud.getBoundingClientRect();
-      initialX = rect.left;
-      initialY = rect.top;
-
-      const onMouseMove = (moveEvent: MouseEvent) => {
-        if (!isDragging) return;
-        const dx = moveEvent.clientX - startX;
-        const dy = moveEvent.clientY - startY;
-        hud.style.left = `${Math.max(10, initialX + dx)}px`;
-        hud.style.top = `${Math.max(10, initialY + dy)}px`;
-        hud.style.right = 'auto';
-      };
-
-      const onMouseUp = () => {
-        isDragging = false;
-        window.removeEventListener('mousemove', onMouseMove);
-        window.removeEventListener('mouseup', onMouseUp);
-      };
-
-      window.addEventListener('mousemove', onMouseMove, { passive: true });
-      window.addEventListener('mouseup', onMouseUp);
+    // Draggable window support (viewport-clamped, persisted, dblclick resets)
+    const dragCtrl = makeElementDraggable({
+      target: hud,
+      handle: header,
+      storageKey: 'autobrow_pos_excel_hud',
     });
 
     // Close button
     btnClose.addEventListener('click', () => {
+      dragCtrl.destroy();
       this.shouldStop = true;
       BackgroundKeepAliveEngine.release();
       hud.remove();
@@ -912,6 +886,7 @@ export class ExcelBatchRunner {
         btnMinimize.innerText = '−';
         btnMinimize.title = 'Minimize to Edge Pill';
       }
+      dragCtrl.clampToViewport();
     };
 
     btnMinimize.addEventListener('click', (e) => {
@@ -921,6 +896,7 @@ export class ExcelBatchRunner {
 
     // Clicking header when in mini-pill mode expands back
     header.addEventListener('click', (e) => {
+      if (dragCtrl.wasRecentlyDragged()) return;
       if (isMinimized && (e.target as HTMLElement).tagName !== 'BUTTON') {
         setMinimizedState(false);
       }

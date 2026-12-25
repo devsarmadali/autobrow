@@ -35,6 +35,7 @@ import {
   sendTabMessage,
   setActionBadgeBackgroundColor,
   setActionBadgeText,
+  setActionBadgeTextColor,
   setTabZoom,
   storageLocalSet,
 } from '../utils/webext';
@@ -48,6 +49,7 @@ const AUTO_SYNC_PROCESSING_KEYS = new Set<string>([
   'autobrow_hipt_config_v1',
   'autobrow_hipt_mode_v1',
   'autobrow_hipt_bulk_workflow_v1',
+  'autobrow_builtin_prefs_v1',
   'autobrow_excel_tasks_v1',
   'autobrow_excel_active_task_v1',
   'autobrow_zoom_profiles_v1',
@@ -101,8 +103,9 @@ export default defineBackground(() => {
     });
   }
 
-  // Set action badge color to brand indigo
-  setActionBadgeBackgroundColor('#6366f1');
+  // Set crisp high-contrast action badge (deep indigo background + white text)
+  setActionBadgeBackgroundColor('#4f46e5');
+  setActionBadgeTextColor('#ffffff');
 
   // Handle messages from content scripts and UI pages
   chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
@@ -214,10 +217,15 @@ async function updateTabBadge(tabId: number, url: string) {
         doesScriptMatchUrl(s, url)
     ).length;
 
+    const badgeText = matchedCount > 99 ? '99+' : matchedCount > 0 ? String(matchedCount) : '';
     await setActionBadgeText({
-      text: matchedCount > 0 ? String(matchedCount) : '',
+      text: badgeText,
       tabId,
     });
+    if (matchedCount > 0) {
+      await setActionBadgeBackgroundColor('#4f46e5', tabId);
+      await setActionBadgeTextColor('#ffffff', tabId);
+    }
   } catch (err) {
     console.error('[Autobrow] Failed to update badge:', err);
   }

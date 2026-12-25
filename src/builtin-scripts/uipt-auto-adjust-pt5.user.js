@@ -3,9 +3,9 @@
 // @namespace    autobrow
 // @match        http://116.0.52.52:82/TaxReports/PaymentDetails?PropertyId*
 // @grant        none
-// @version      2.4.2
+// @version      2.5.0
 // @author       Autobrow
-// @description  Select Current Year or Combined based on previous FY closing balance, issue PT5, handle blocked/already-issued messages, and close window
+// @description  Select Current Year or Combined based on previous FY closing balance, issue PT5, show draggable live status/cancel-close pill, and log outcomes to Autobrow.
 // ==/UserScript==
 
 (function () {
@@ -44,9 +44,155 @@
     };
 
     const LOG_KEY = 'pt5_auto_log';
+    const SCRIPT_ID = 'builtin-uipt-auto-adjust-pt5';
+    const POS_KEY = 'AB_POS_PT5_AUTO_PILL';
     let halted = false;
     let closeScheduled = false;
+    let closeTimer = null;
+    let closeCountdownTick = null;
     let balanceProblem = '';
+    let pillStatusEl = null;
+    let pillDetailEl = null;
+    let pillCancelBtn = null;
+    let pillDotEl = null;
+
+    function emitLog(level, message) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-log', {
+                detail: { scriptId: SCRIPT_ID, level: level, message: message }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    function resolveTheme() {
+        const attr = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.autobrowTheme;
+        if (attr === 'dark' || attr === 'light') return attr;
+        try { return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
+        catch (e) { return 'light'; }
+    }
+
+    function setPill(status, detail, state) {
+        if (pillStatusEl) pillStatusEl.textContent = status;
+        if (pillDetailEl) pillDetailEl.textContent = detail || '';
+        if (pillDotEl && state) pillDotEl.dataset.state = state;
+    }
+
+    function cancelClose() {
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        if (closeCountdownTick) { clearInterval(closeCountdownTick); closeCountdownTick = null; }
+        closeScheduled = false;
+        if (pillCancelBtn) pillCancelBtn.hidden = true;
+        setPill('Close cancelled', 'Tab will stay open', 'ok');
+        emitLog('info', 'Auto-close cancelled by user');
+    }
+
+    function mountStatusPill() {
+        if (!document.body || document.getElementById('ab-pt5-auto-pill')) return;
+        const host = document.createElement('div');
+        host.id = 'ab-pt5-auto-pill';
+        const shadow = host.attachShadow({ mode: 'open' });
+        const style = document.createElement('style');
+        style.textContent = [
+            ':host{all:initial}',
+            '.pill{--bg:#fff;--ink:#0f172a;--ink2:#475569;--line:#cbd5e1;--mut:#64748b;--teal:#0d9488;--amb:#d97706;--red:#dc2626;position:fixed;right:18px;bottom:18px;z-index:2147483647;width:254px;max-width:calc(100vw - 24px);padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:12px/1.35 "Segoe UI",system-ui,sans-serif;box-shadow:0 16px 34px -10px rgba(15,23,42,.28);cursor:grab;user-select:none}',
+            '.pill[data-theme="dark"]{--bg:#0f172a;--ink:#f8fafc;--ink2:#cbd5e1;--line:#334155;--mut:#94a3b8}',
+            '.row{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+            '.ttl{display:flex;align-items:center;gap:6px;min-width:0;font-weight:700;font-size:12px}',
+            '.grip{color:var(--mut);letter-spacing:-1px;font-size:11px}',
+            '.dot{width:8px;height:8px;border-radius:50%;background:var(--teal);flex-shrink:0}',
+            '.dot[data-state="warn"]{background:var(--amb)}',
+            '.dot[data-state="error"]{background:var(--red)}',
+            '.detail{margin-top:3px;font-size:11px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+            'button{border:1px solid var(--line);background:transparent;color:var(--red);font:700 10.5px/1 system-ui,sans-serif;padding:4px 7px;border-radius:6px;cursor:pointer;white-space:nowrap}',
+            'button:hover{background:rgba(220,38,38,.12)}'
+        ].join('');
+
+        const pill = document.createElement('div');
+        pill.className = 'pill';
+        pill.dataset.theme = resolveTheme();
+        pill.title = 'Drag to move · Double-click to reset position';
+
+        const top = document.createElement('div');
+        top.className = 'row';
+        const ttl = document.createElement('div');
+        ttl.className = 'ttl';
+        const grip = document.createElement('span');
+        grip.className = 'grip';
+        grip.textContent = '⋮⋮';
+        pillDotEl = document.createElement('span');
+        pillDotEl.className = 'dot';
+        pillDotEl.dataset.state = 'ok';
+        pillStatusEl = document.createElement('span');
+        pillStatusEl.textContent = 'PT5 Auto: starting…';
+        ttl.appendChild(grip);
+        ttl.appendChild(pillDotEl);
+        ttl.appendChild(pillStatusEl);
+
+        pillCancelBtn = document.createElement('button');
+        pillCancelBtn.type = 'button';
+        pillCancelBtn.textContent = 'Cancel Close';
+        pillCancelBtn.hidden = true;
+        pillCancelBtn.addEventListener('click', cancelClose);
+
+        top.appendChild(ttl);
+        top.appendChild(pillCancelBtn);
+        pillDetailEl = document.createElement('div');
+        pillDetailEl.className = 'detail';
+        pillDetailEl.textContent = 'Waiting for ledger tables…';
+
+        pill.appendChild(top);
+        pill.appendChild(pillDetailEl);
+        shadow.appendChild(style);
+        shadow.appendChild(pill);
+        document.body.appendChild(host);
+
+        try {
+            const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+            if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
+                pill.style.left = Math.max(8, Math.min(window.innerWidth - 262, saved.left)) + 'px';
+                pill.style.top = Math.max(8, Math.min(window.innerHeight - 64, saved.top)) + 'px';
+                pill.style.right = 'auto';
+                pill.style.bottom = 'auto';
+            }
+        } catch (e) { /* ignore */ }
+
+        pill.addEventListener('pointerdown', function (e) {
+            if (e.target.closest('button')) return;
+            const r = pill.getBoundingClientRect();
+            const sx = e.clientX, sy = e.clientY, il = r.left, it = r.top;
+            pill.style.cursor = 'grabbing';
+            function move(me) {
+                const l = Math.max(8, Math.min(window.innerWidth - r.width - 8, il + me.clientX - sx));
+                const t = Math.max(8, Math.min(window.innerHeight - r.height - 8, it + me.clientY - sy));
+                pill.style.left = Math.round(l) + 'px';
+                pill.style.top = Math.round(t) + 'px';
+                pill.style.right = 'auto';
+                pill.style.bottom = 'auto';
+            }
+            function up() {
+                pill.style.cursor = 'grab';
+                window.removeEventListener('pointermove', move);
+                window.removeEventListener('pointerup', up);
+                try {
+                    const pr = pill.getBoundingClientRect();
+                    localStorage.setItem(POS_KEY, JSON.stringify({ left: Math.round(pr.left), top: Math.round(pr.top) }));
+                } catch (err) { /* ignore */ }
+            }
+            window.addEventListener('pointermove', move);
+            window.addEventListener('pointerup', up);
+        });
+        pill.addEventListener('dblclick', function (e) {
+            if (e.target.closest('button')) return;
+            pill.style.left = '';
+            pill.style.top = '';
+            pill.style.right = '';
+            pill.style.bottom = '';
+            try { localStorage.removeItem(POS_KEY); } catch (err) { /* ignore */ }
+        });
+        window.addEventListener('autobrow:theme-change', function (ev) {
+            if (ev && ev.detail && ev.detail.theme) pill.dataset.theme = ev.detail.theme;
+        });
+    }
 
     // ===================== HELPERS =====================
     function sleep(ms) {
@@ -121,6 +267,10 @@
             while (log.length > CONFIG.MAX_LOG_ENTRIES) log.shift();
             localStorage.setItem(LOG_KEY, JSON.stringify(log));
         } catch (e) { /* storage unavailable */ }
+        emitLog(
+            status === 'error' ? 'error' : status === 'blocked' || status === 'message' ? 'warn' : 'info',
+            (entry.pin ? '[' + entry.pin + '] ' : '') + status + (message ? ': ' + message : '')
+        );
     }
 
     window.pt5Log = function () {
@@ -132,7 +282,16 @@
     function closeSoon(delay) {
         if (!CONFIG.CLOSE_ON_MESSAGE || closeScheduled) return;
         closeScheduled = true;
-        setTimeout(function () { window.close(); }, delay === undefined ? CONFIG.CLOSE_DELAY_MS : delay);
+        const ms = delay === undefined ? CONFIG.CLOSE_DELAY_MS : delay;
+        const end = Date.now() + ms;
+        if (pillCancelBtn) pillCancelBtn.hidden = false;
+        setPill('Closing in ' + Math.ceil(ms / 1000) + 's', 'Click Cancel Close to keep open', 'warn');
+        closeCountdownTick = setInterval(function () {
+            const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+            if (pillStatusEl) pillStatusEl.textContent = 'Closing in ' + left + 's';
+            if (left <= 0 && closeCountdownTick) { clearInterval(closeCountdownTick); closeCountdownTick = null; }
+        }, 500);
+        closeTimer = setTimeout(function () { window.close(); }, ms);
     }
 
     // ===================== PROMPT / DIALOG HANDLING =====================
@@ -430,6 +589,8 @@
     // so our own synthetic events never cancel it.
     function keepRevealing(durationMs) {
         let stopped = false;
+        let lastScrollSig = '';
+        let stableSince = Date.now();
         const stop = function (e) { if (e.isTrusted) stopped = true; };
         ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (ev) {
             window.addEventListener(ev, stop, { passive: true });
@@ -444,6 +605,16 @@
                 return;
             }
             revealBalances();
+            const root = document.scrollingElement || document.documentElement;
+            const sig = root.scrollLeft + ':' + root.scrollTop + ':' + root.scrollHeight;
+            if (sig === lastScrollSig) {
+                if (Date.now() - stableSince >= 1500) {
+                    stopped = true;
+                }
+            } else {
+                lastScrollSig = sig;
+                stableSince = Date.now();
+            }
         }, CONFIG.REVEAL_INTERVAL_MS);
     }
 
@@ -453,10 +624,12 @@
         window.scrollTo(0, document.body.scrollHeight);
 
         // 0. Wait until the ledger is fully loaded and its content has stopped changing
+        setPill('Reading ledger…', 'Waiting for tables to stabilise', 'ok');
         const ledgerReady = await waitForStable(
             ledgerSignature, CONFIG.LEDGER_STABLE_MS, CONFIG.LEDGER_TIMEOUT_MS, CONFIG.STABLE_POLL_MS);
         if (halted) return;
         if (!ledgerReady) {
+            setPill('Ledger timeout', 'Did not stabilise in time', 'error');
             record('error', 'Ledger did not finish loading / stabilise within ' +
                 CONFIG.LEDGER_TIMEOUT_MS + ' ms');
             return closeSoon();
@@ -469,11 +642,17 @@
         // 1. Choose Current Year / Combined (verified, handlers settled)
         const decision = decideRadio();
         if (!decision) return closeSoon();
+        setPill(
+            decision.value === CONFIG.CURRENT_YEAR_VALUE ? 'Current Year' : 'Combined',
+            'Prev balance: ' + decision.balance,
+            'ok'
+        );
         if (!(await selectRadioVerified(decision))) return closeSoon();
         revealBalances();   // re-apply after the radio re-render
         if (halted) return;
 
         // 2. Click "Issue PT5" (only once it exists AND is enabled)
+        setPill('Opening modal…', 'Clicking Issue PT5', 'ok');
         const issueButton = await waitFor(getEnabledIssueButton, CONFIG.BUTTON_TIMEOUT_MS);
 
         if (!issueButton) {
@@ -522,14 +701,16 @@
         btnNOC.click();
         record('submitted', 'Issue clicked');
 
-        // 6. Fallback close. A blocked/already-issued message closes sooner via the hooks.
-        setTimeout(function () { window.close(); }, CONFIG.FINAL_CLOSE_MS);
+        // 6. Fallback close with live countdown & Cancel Close button.
+        closeSoon(CONFIG.FINAL_CLOSE_MS);
     }
 
     function start() {
+        mountStatusPill();
         overridePrompts();
         hookAlertify();
         run().catch(function (e) {
+            setPill('Script error', String(e), 'error');
             record('error', 'Script exception: ' + e);
             closeSoon();
         });

@@ -1,4 +1,6 @@
 import { sendRuntimeMessage, storageLocalGet, storageLocalSet } from '../webext';
+import { DraggableController, makeElementDraggable } from '../ui-draggable';
+import { ResolvedUiTheme, resolveExtensionTheme, subscribeExtensionTheme } from '../ui-theme';
 
 export const ZOOM_PROFILES_STORAGE_KEY = 'autobrow_zoom_profiles_v1';
 
@@ -262,8 +264,12 @@ function clearNode(node: any): void {
  */
 export class PageUtilityWidgets {
   private static readonly HOST_ID = 'autobrow-utility-dock';
+  private static readonly POS_STORAGE_KEY = 'autobrow_pos_zoom_dock';
   private static hostEl: HTMLElement | null = null;
   private static shadowRootRef: ShadowRoot | null = null;
+  private static dragController: DraggableController | null = null;
+  private static unsubscribeTheme: (() => void) | null = null;
+  private static currentTheme: ResolvedUiTheme = resolveExtensionTheme('system');
   private static state: {
     hardRefresh: boolean;
     zoomProfiles: boolean;
@@ -384,11 +390,20 @@ export class PageUtilityWidgets {
     const host = document.createElement('div');
     host.id = this.HOST_ID;
     host.style.cssText =
-      'position:fixed;bottom:14px;right:14px;z-index:2147483645;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;';
+      'position:fixed;bottom:16px;right:16px;z-index:2147483645;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;';
 
     this.hostEl = host;
     this.shadowRootRef = host.attachShadow({ mode: 'open' });
     document.body.appendChild(host);
+
+    if (!this.unsubscribeTheme) {
+      this.unsubscribeTheme = subscribeExtensionTheme((theme) => {
+        this.currentTheme = theme;
+        if (this.hostEl && this.shadowRootRef) {
+          this.render();
+        }
+      });
+    }
     this.render();
   }
 
@@ -396,94 +411,169 @@ export class PageUtilityWidgets {
     const sr = this.shadowRootRef as any;
     if (!sr || typeof sr.appendChild !== 'function') return;
 
+    this.dragController?.destroy();
+    this.dragController = null;
     clearNode(sr);
 
+    const isDark = this.currentTheme === 'dark';
     const styleEl = document.createElement('style');
     styleEl.textContent = `
-      * { box-sizing: border-box; font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }
-      .wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+      :host { all: initial; }
+      * { box-sizing: border-box; font-family: "Segoe UI Variable", "Segoe UI", Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }
+      .wrap {
+        --bg: ${isDark ? '#0f172a' : '#ffffff'};
+        --surface: ${isDark ? '#1e293b' : '#f8fafc'};
+        --surface-hover: ${isDark ? '#334155' : '#eef2f7'};
+        --border: ${isDark ? '#334155' : '#e2e8f0'};
+        --border-strong: ${isDark ? '#475569' : '#cbd5e1'};
+        --text: ${isDark ? '#f8fafc' : '#0f172a'};
+        --text-2: ${isDark ? '#cbd5e1' : '#334155'};
+        --muted: ${isDark ? '#94a3b8' : '#64748b'};
+        --accent: #4f46e5;
+        --accent-hover: #4338ca;
+        --accent-soft: ${isDark ? 'rgba(99, 102, 241, 0.22)' : '#eef2ff'};
+        --accent-text: ${isDark ? '#c7d2fe' : '#4338ca'};
+        --code-bg: ${isDark ? '#020617' : '#f1f5f9'};
+        --dock-bg: ${isDark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.96)'};
+        --ok: ${isDark ? '#34d399' : '#047857'};
+        --ok-bg: ${isDark ? 'rgba(16, 185, 129, 0.16)' : '#ecfdf5'};
+        --danger: ${isDark ? '#fca5a5' : '#be123c'};
+        --danger-bg: ${isDark ? 'rgba(244, 63, 94, 0.16)' : '#fff1f2'};
+        --shadow: ${isDark ? '0 22px 46px -12px rgba(0, 0, 0, 0.72)' : '0 20px 44px -12px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08)'};
+
+        display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+      }
       .dock {
-        display: inline-flex; align-items: center; gap: 4px; padding: 4px;
-        background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(8px);
-        border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 9999px;
-        box-shadow: 0 8px 20px -4px rgba(0, 0, 0, 0.45);
-        opacity: 0.62; transition: opacity 0.16s ease, transform 0.16s ease;
+        display: inline-flex; align-items: center; gap: 4px; padding: 4px 5px;
+        background: var(--dock-bg); backdrop-filter: blur(10px);
+        border: 1px solid var(--border-strong); border-radius: 9999px;
+        box-shadow: var(--shadow);
+        opacity: 0.9; transition: opacity 0.16s ease, border-color 0.16s ease;
+        user-select: none;
       }
-      .dock:hover, .dock.open { opacity: 1; }
+      .dock:hover, .dock.open { opacity: 1; border-color: var(--accent); }
+      .grip {
+        display: inline-flex; align-items: center; justify-content: center;
+        color: var(--muted); font-size: 12px; line-height: 1; letter-spacing: -1px;
+        padding: 0 3px; cursor: grab; user-select: none;
+      }
       .icon-btn {
-        height: 24px; min-width: 24px; padding: 0 6px; border: none; border-radius: 9999px;
-        background: rgba(30, 41, 59, 0.9); color: #e2e8f0; cursor: pointer;
-        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-        font-size: 11px; font-weight: 600; line-height: 1; transition: background 0.15s ease, color 0.15s ease;
+        height: 28px; min-width: 28px; padding: 0 10px; border: 1px solid transparent; border-radius: 9999px;
+        background: var(--surface); color: var(--text); cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        font-size: 12px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
       }
-      .icon-btn:hover { background: #4f46e5; color: #ffffff; }
-      .icon-btn.active { background: #4f46e5; color: #ffffff; }
+      .icon-btn:hover { background: var(--accent); color: #ffffff; }
+      .icon-btn.active { background: var(--accent); color: #ffffff; }
       .pop {
-        width: 274px; background: #0f172a; color: #f8fafc;
-        border: 1px solid #334155; border-radius: 12px; padding: 10px;
-        box-shadow: 0 20px 40px -10px rgba(0, 0, 0, 0.65); font-size: 11px;
-        display: flex; flex-direction: column; gap: 8px;
+        width: 300px; max-width: calc(100vw - 24px);
+        background: var(--bg); color: var(--text);
+        border: 1px solid var(--border-strong); border-radius: 14px; padding: 14px;
+        box-shadow: var(--shadow); font-size: 12px; line-height: 1.45;
+        display: flex; flex-direction: column; gap: 11px;
       }
-      .pop-head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 12px; }
-      .close-x { background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 13px; padding: 0 4px; }
-      .close-x:hover { color: #ffffff; }
-      .row { display: flex; align-items: center; gap: 5px; }
-      .stepper {
-        display: flex; align-items: center; justify-content: space-between;
-        background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 4px 6px;
+      .pop-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        font-weight: 700; font-size: 13px; color: var(--text);
+        padding-bottom: 8px; border-bottom: 1px solid var(--border);
+        cursor: grab; user-select: none;
       }
+      .pop-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+      .close-x {
+        background: transparent; border: 0; color: var(--muted); cursor: pointer;
+        width: 24px; height: 24px; border-radius: 7px; font-size: 15px; line-height: 1;
+        display: inline-flex; align-items: center; justify-content: center;
+      }
+      .close-x:hover { background: var(--danger-bg); color: var(--danger); }
+      .row { display: flex; align-items: center; gap: 6px; }
+      .stepper-card {
+        display: flex; flex-direction: column; gap: 9px;
+        background: var(--surface); border: 1px solid var(--border);
+        border-radius: 11px; padding: 10px 11px;
+      }
+      .stepper { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .step-btn {
-        background: #334155; border: none; color: #f8fafc; width: 22px; height: 22px;
-        border-radius: 6px; cursor: pointer; font-weight: 700; font-size: 12px;
+        background: var(--bg); border: 1px solid var(--border-strong); color: var(--text);
+        width: 32px; height: 32px; border-radius: 8px; cursor: pointer;
+        font-weight: 700; font-size: 16px; line-height: 1;
+        display: inline-flex; align-items: center; justify-content: center;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
       }
-      .step-btn:hover { background: #4f46e5; }
-      .zoom-val { font-family: ui-monospace, monospace; font-weight: 700; font-size: 13px; color: #a5b4fc; }
-      .chips { display: flex; flex-wrap: wrap; gap: 4px; }
-      .chip {
-        display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px;
-        border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #cbd5e1;
-        font-size: 10px; font-weight: 600; cursor: pointer;
+      .step-btn:hover { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+      .zoom-input-wrap {
+        display: inline-flex; align-items: center; gap: 2px;
+        background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px;
+        padding: 0 8px; height: 32px;
       }
-      .chip:hover { border-color: #6366f1; color: #ffffff; }
-      .chip.on { background: #4f46e5; border-color: #6366f1; color: #ffffff; }
-      .chip-del { color: #fca5a5; margin-left: 2px; font-weight: 700; }
+      .zoom-num {
+        width: 48px; border: 0; background: transparent; color: var(--accent-text);
+        font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-weight: 800; font-size: 16px; text-align: right; outline: none;
+        font-variant-numeric: tabular-nums;
+      }
+      .zoom-pct-sign {
+        font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-weight: 700; font-size: 13px; color: var(--muted);
+      }
+      .slider-wrap { display: flex; flex-direction: column; gap: 4px; }
+      .slider-ticks {
+        display: flex; justify-content: space-between; font-size: 10.5px;
+        color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-weight: 600;
+      }
+      .seg-group {
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+        background: var(--surface); border: 1px solid var(--border);
+        border-radius: 9px; padding: 3px;
+      }
       .seg-btn {
-        flex: 1; padding: 4px 5px; border-radius: 6px; border: 1px solid #334155;
-        background: #1e293b; color: #94a3b8; font-size: 10px; font-weight: 600; cursor: pointer;
+        padding: 5px 6px; border-radius: 6px; border: 0;
+        background: transparent; color: var(--text-2);
+        font-size: 11.5px; font-weight: 600; cursor: pointer;
+        transition: background 0.14s ease, color 0.14s ease;
       }
-      .seg-btn.on { background: rgba(99, 102, 241, 0.25); border-color: #6366f1; color: #e0e7ff; }
+      .seg-btn:hover { color: var(--text); }
+      .seg-btn.on { background: var(--accent); color: #ffffff; }
       .pattern-preview {
-        background: #020617; border: 1px solid #1e293b; border-radius: 6px; padding: 4px 6px;
-        font-family: ui-monospace, monospace; font-size: 10px; color: #94a3b8;
+        background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+        padding: 6px 9px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-size: 11.5px; color: var(--text-2);
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       }
       .primary-btn {
-        flex: 1; background: #4f46e5; color: #ffffff; border: none; border-radius: 6px;
-        padding: 5px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+        flex: 1; background: var(--accent); color: #ffffff; border: 0; border-radius: 9px;
+        height: 34px; padding: 0 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+        transition: background 0.14s ease;
       }
-      .primary-btn:hover { background: #4338ca; }
+      .primary-btn:hover { background: var(--accent-hover); }
       .sec-btn {
-        background: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 6px;
-        padding: 4px 7px; font-size: 10px; font-weight: 600; cursor: pointer;
+        background: var(--bg); color: var(--text-2); border: 1px solid var(--border-strong);
+        border-radius: 8px; height: 32px; padding: 0 10px; font-size: 11.5px; font-weight: 600;
+        cursor: pointer; white-space: nowrap;
       }
-      .sec-btn:hover { border-color: #64748b; color: #ffffff; }
-      .txt-in {
-        flex: 1; background: #020617; color: #f8fafc; border: 1px solid #334155;
-        border-radius: 6px; padding: 4px 6px; font-size: 11px; min-width: 0;
-      }
-      .rules-list { max-height: 96px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+      .sec-btn:hover { background: var(--surface-hover); color: var(--text); }
+      .sec-btn.sm { height: 24px; padding: 0 7px; font-size: 11px; border-radius: 6px; }
+      .section-lbl { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      .rules-list { max-height: 118px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
       .rule-item {
-        display: flex; align-items: center; justify-content: space-between; gap: 4px;
-        background: #131c31; border: 1px solid #1e293b; border-radius: 6px; padding: 3px 6px;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px;
       }
-      .rule-pat { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; font-size: 10px; color: #cbd5e1; }
-      .note { font-size: 10px; color: #34d399; font-weight: 600; }
+      .rule-pat {
+        flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--text-2);
+      }
+      .note {
+        font-size: 11.5px; color: var(--ok); background: var(--ok-bg);
+        border-radius: 8px; padding: 6px 9px; font-weight: 600;
+      }
     `;
     sr.appendChild(styleEl);
 
     const wrap = mk('div', { className: 'wrap' });
+    let popHeadForDrag: HTMLElement | null = null;
 
-    // Popover when Zoom Profiles panel is open
+    // Popover when Zoom popover is open
     if (this.state.zoomProfiles && this.state.popoverOpen) {
       const currentHref = typeof window !== 'undefined' && window.location?.href ? window.location.href : 'https://example.com/';
       const activeMatch = resolveZoomForUrl(currentHref, this.state.config);
@@ -491,75 +581,94 @@ export class PageUtilityWidgets {
 
       const pop = mk('div', { className: 'pop', id: 'autobrow-zoom-popover' });
 
-      const head = mk('div', { className: 'pop-head' });
-      head.appendChild(mk('span', undefined, '🔍 Per-URL Zoom Profiles'));
-      const closeBtn = mk('button', { type: 'button', className: 'close-x', title: 'Close' }, '✕');
+      const head = mk('div', { className: 'pop-head', title: 'Drag to move · Double-click to reset position' });
+      popHeadForDrag = head;
+      const titleGroup = mk('span', { className: 'pop-title' });
+      titleGroup.appendChild(mk('span', { className: 'grip' }, '⋮⋮'));
+      titleGroup.appendChild(mk('span', undefined, 'Per-URL Zoom Profiles'));
+      head.appendChild(titleGroup);
+      const closeBtn = mk('button', { type: 'button', className: 'close-x', title: 'Close' }, '×');
       closeBtn.addEventListener('click', () => {
         this.state.popoverOpen = false;
+        if (
+          !this.state.hardRefresh &&
+          !resolveZoomForUrl(window.location?.href || '', this.state.config)
+        ) {
+          this.destroy();
+          return;
+        }
         this.render();
       });
       head.appendChild(closeBtn);
       pop.appendChild(head);
 
-      // Stepper row (- / 100% / + / Reset)
+      // Custom zoom stepper card (user sets exact percentage directly — no preset badges)
+      const stepperCard = mk('div', { className: 'stepper-card' });
       const stepper = mk('div', { className: 'stepper' });
       const btnMinus = mk('button', { type: 'button', className: 'step-btn', title: 'Zoom out 5%' }, '−');
       btnMinus.addEventListener('click', () => this.applyZoomPercent(this.state.currentZoomPercent - 5));
-      const valSpan = mk('span', { className: 'zoom-val', id: 'autobrow-zoom-readout' }, `${this.state.currentZoomPercent}%`);
+
+      const zoomInputWrap = mk('div', { className: 'zoom-input-wrap' });
+      const zoomInput = mk('input', {
+        type: 'number',
+        min: '30',
+        max: '300',
+        step: '5',
+        className: 'zoom-num',
+        id: 'autobrow-zoom-readout',
+        value: String(this.state.currentZoomPercent),
+        'aria-label': 'Zoom percentage',
+      }) as HTMLInputElement;
+      zoomInput.addEventListener('change', () => {
+        this.applyZoomPercent(parseInt(zoomInput.value, 10) || 100);
+      });
+      zoomInput.addEventListener('keydown', (ev: KeyboardEvent) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          this.applyZoomPercent(parseInt(zoomInput.value, 10) || 100);
+        }
+      });
+      zoomInputWrap.appendChild(zoomInput);
+      zoomInputWrap.appendChild(mk('span', { className: 'zoom-pct-sign' }, '%'));
+
       const btnPlus = mk('button', { type: 'button', className: 'step-btn', title: 'Zoom in 5%' }, '+');
       btnPlus.addEventListener('click', () => this.applyZoomPercent(this.state.currentZoomPercent + 5));
       const btnReset = mk('button', { type: 'button', className: 'sec-btn', title: 'Reset to 100%' }, '100%');
-      btnReset.addEventListener('click', () => this.applyZoomPercent(100, 'zp_standard'));
+      btnReset.addEventListener('click', () => this.applyZoomPercent(100));
       stepper.appendChild(btnMinus);
-      stepper.appendChild(valSpan);
+      stepper.appendChild(zoomInputWrap);
       stepper.appendChild(btnPlus);
       stepper.appendChild(btnReset);
-      pop.appendChild(stepper);
+      stepperCard.appendChild(stepper);
 
-      // Range slider
+      // Range slider with live readout & scale labels
+      const sliderWrap = mk('div', { className: 'slider-wrap' });
       const slider = mk('input', {
         type: 'range',
         min: '50',
         max: '200',
         step: '5',
         value: String(Math.min(200, Math.max(50, this.state.currentZoomPercent))),
-        style: 'width:100%; accent-color:#6366f1; cursor:pointer;',
+        style: 'width:100%; accent-color:#4f46e5; cursor:pointer; height:6px;',
       }) as HTMLInputElement;
+      slider.addEventListener('input', () => {
+        zoomInput.value = slider.value;
+      });
       slider.addEventListener('change', () => {
         this.applyZoomPercent(parseInt(slider.value, 10) || 100);
       });
-      pop.appendChild(slider);
+      const ticks = mk('div', { className: 'slider-ticks' });
+      ticks.appendChild(mk('span', undefined, '50%'));
+      ticks.appendChild(mk('span', undefined, '100%'));
+      ticks.appendChild(mk('span', undefined, '150%'));
+      ticks.appendChild(mk('span', undefined, '200%'));
+      sliderWrap.appendChild(slider);
+      sliderWrap.appendChild(ticks);
+      stepperCard.appendChild(sliderWrap);
+      pop.appendChild(stepperCard);
 
-      // Profile chips
-      const chipsWrap = mk('div', { className: 'chips' });
-      for (const prof of this.state.config.profiles) {
-        const isOn = this.state.activeProfileId
-          ? this.state.activeProfileId === prof.id
-          : this.state.currentZoomPercent === prof.zoomPercent;
-        const chip = mk('button', {
-          type: 'button',
-          className: `chip${isOn ? ' on' : ''}`,
-          title: `Apply "${prof.name}" (${prof.zoomPercent}%)`,
-        });
-        chip.appendChild(mk('span', undefined, `${prof.name} ${prof.zoomPercent}%`));
-        chip.addEventListener('click', () => this.applyZoomPercent(prof.zoomPercent, prof.id));
-        if (!prof.isBuiltIn) {
-          const del = mk('span', { className: 'chip-del', title: 'Delete custom profile' }, '×');
-          del.addEventListener('click', async (ev) => {
-            ev.stopPropagation();
-            this.state.config = removeZoomProfile(this.state.config, prof.id);
-            await saveZoomProfilesConfig(this.state.config);
-            this.state.statusNote = `Removed profile "${prof.name}"`;
-            this.render();
-          });
-          chip.appendChild(del);
-        }
-        chipsWrap.appendChild(chip);
-      }
-      pop.appendChild(chipsWrap);
-
-      // Scope selector (Domain / Prefix / Exact URL)
-      const scopeRow = mk('div', { className: 'row' });
+      // Scope selector (Domain / URL Prefix / Exact URL)
+      const scopeRow = mk('div', { className: 'seg-group' });
       const scopes: Array<{ id: ZoomScope; label: string }> = [
         { id: 'domain', label: 'Domain' },
         { id: 'prefix', label: 'URL Prefix' },
@@ -592,11 +701,11 @@ export class PageUtilityWidgets {
           scope: this.state.selectedScope,
           pattern: currentPattern,
           zoomPercent: this.state.currentZoomPercent,
-          profileId: this.state.activeProfileId,
         });
         await saveZoomProfilesConfig(this.state.config);
+        this.state.activeProfileId = undefined;
         this.state.statusNote = `Saved ${this.state.currentZoomPercent}% (${this.state.selectedScope})`;
-        await this.applyZoomPercent(this.state.currentZoomPercent, this.state.activeProfileId);
+        await this.applyZoomPercent(this.state.currentZoomPercent);
       });
       saveRow.appendChild(saveUrlBtn);
 
@@ -619,40 +728,17 @@ export class PageUtilityWidgets {
       }
       pop.appendChild(saveRow);
 
-      // Save new reusable named profile row
-      const newProfRow = mk('div', { className: 'row' });
-      const profInput = mk('input', {
-        type: 'text',
-        className: 'txt-in',
-        placeholder: 'New profile name (e.g. Docs)',
-      }) as HTMLInputElement;
-      const addProfBtn = mk('button', { type: 'button', className: 'sec-btn' }, '+ Profile');
-      addProfBtn.addEventListener('click', async () => {
-        const label = profInput.value.trim();
-        if (!label) return;
-        this.state.config = upsertZoomProfile(this.state.config, {
-          name: label,
-          zoomPercent: this.state.currentZoomPercent,
-        });
-        await saveZoomProfilesConfig(this.state.config);
-        this.state.statusNote = `Saved profile "${label}" (${this.state.currentZoomPercent}%)`;
-        this.render();
-      });
-      newProfRow.appendChild(profInput);
-      newProfRow.appendChild(addProfBtn);
-      pop.appendChild(newProfRow);
-
       // Saved per-URL rules list
       if (this.state.config.rules.length > 0) {
         pop.appendChild(
-          mk('div', { style: 'font-size:10px;color:#94a3b8;font-weight:600;' }, `Saved URL Rules (${this.state.config.rules.length})`)
+          mk('div', { className: 'section-lbl' }, `Saved URL Rules (${this.state.config.rules.length})`)
         );
         const listEl = mk('div', { className: 'rules-list' });
         for (const r of this.state.config.rules.slice(0, 15)) {
           const item = mk('div', { className: 'rule-item' });
           item.appendChild(mk('span', { className: 'rule-pat', title: `${r.scope}: ${r.pattern}` }, `[${r.scope}] ${r.pattern}`));
-          const pctBtn = mk('button', { type: 'button', className: 'sec-btn', style: 'padding:2px 5px;' }, `${r.zoomPercent}%`);
-          pctBtn.addEventListener('click', () => this.applyZoomPercent(r.zoomPercent, r.profileId));
+          const pctBtn = mk('button', { type: 'button', className: 'sec-btn sm' }, `${r.zoomPercent}%`);
+          pctBtn.addEventListener('click', () => this.applyZoomPercent(r.zoomPercent));
           const delBtn = mk('button', { type: 'button', className: 'close-x', title: 'Delete rule' }, '×');
           delBtn.addEventListener('click', async () => {
             this.state.config = removeZoomRule(this.state.config, r.id);
@@ -682,8 +768,9 @@ export class PageUtilityWidgets {
       wrap.appendChild(pop);
     }
 
-    // Floating tiny-icon dock pill
+    // Floating dock pill (sleek percentage-only badge — no preset names)
     const dock = mk('div', { className: `dock${this.state.popoverOpen ? ' open' : ''}` });
+    dock.appendChild(mk('span', { className: 'grip', title: 'Drag to move · Double-click to reset position' }, '⋮⋮'));
 
     if (this.state.hardRefresh) {
       const btnRefresh = mk(
@@ -703,21 +790,19 @@ export class PageUtilityWidgets {
     }
 
     if (this.state.zoomProfiles) {
-      const activeProf = this.state.activeProfileId
-        ? this.state.config.profiles.find((p) => p.id === this.state.activeProfileId)
-        : undefined;
-      const badgeLabel = activeProf ? `${activeProf.name} ${this.state.currentZoomPercent}%` : `${this.state.currentZoomPercent}%`;
+      const badgeLabel = `${this.state.currentZoomPercent}%`;
       const btnZoom = mk(
         'button',
         {
           type: 'button',
           className: `icon-btn${this.state.popoverOpen ? ' active' : ''}`,
           id: 'autobrow-btn-zoom-profiles',
-          title: 'Per-URL Zoom Profiles',
+          title: 'Per-URL Zoom',
         },
         `🔍 ${badgeLabel}`
       );
       btnZoom.addEventListener('click', () => {
+        if (this.dragController?.wasRecentlyDragged()) return;
         this.state.popoverOpen = !this.state.popoverOpen;
         this.state.statusNote = '';
         if (
@@ -735,9 +820,25 @@ export class PageUtilityWidgets {
 
     wrap.appendChild(dock);
     sr.appendChild(wrap);
+
+    if (this.hostEl) {
+      const handle = popHeadForDrag || dock;
+      this.dragController = makeElementDraggable({
+        target: this.hostEl,
+        handle,
+        storageKey: this.POS_STORAGE_KEY,
+      });
+      this.dragController.clampToViewport();
+    }
   }
 
   static destroy(): void {
+    this.dragController?.destroy();
+    this.dragController = null;
+    if (this.unsubscribeTheme) {
+      this.unsubscribeTheme();
+      this.unsubscribeTheme = null;
+    }
     if (this.hostEl) {
       try {
         this.hostEl.remove();

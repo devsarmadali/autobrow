@@ -3,9 +3,11 @@ import type { UserScript } from '../types/script';
 import { isExcelBatchTargetUrl, isHiptTargetUrl } from '../utils/matcher';
 import { getExtApi, sendRuntimeMessage } from '../utils/webext';
 import {
+  BUILTIN_PORTAL_SCRIPT_IDS,
   getBuiltinPortalEntry,
   isBuiltinPortalScriptUnmodified,
 } from '../utils/builtin-portal-scripts';
+import { subscribeExtensionTheme } from '../utils/ui-theme';
 import {
   applyElementBlockerStyle,
   buildElementBlockerCss,
@@ -32,7 +34,127 @@ let automationRuntimePromise: Promise<any> | null = null;
 let utilityWidgetInjectionInFlight = false;
 let elementBlockerPickerInFlight = false;
 let elementBlockerStorageHooked = false;
+let builtinBridgeAttached = false;
 const injectedBuiltinPortalIds = new Set<string>();
+const BUILTIN_PREFS_STORAGE_KEY = 'autobrow_builtin_prefs_v1';
+const MAX_BUILTIN_PREFS_BYTES = 32 * 1024;
+const builtinLogCounters = new Map<string, { windowStart: number; count: number }>();
+
+function attachBuiltinPortalBridge() {
+  if (builtinBridgeAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+  builtinBridgeAttached = true;
+
+  // 1. Live theme broadcast (Light / Dark / System) to all built-in Shadow DOM panels
+  subscribeExtensionTheme((theme) => {
+    try {
+      document.documentElement.dataset.autobrowTheme = theme;
+      window.dispatchEvent(new CustomEvent('autobrow:theme-change', { detail: { theme } }));
+    } catch {}
+  });
+
+  // 2. Passive telemetry log bridge (allowlisted to built-in script IDs, rate-limited)
+  window.addEventListener('autobrow:builtin-log', ((ev: Event) => {
+    const detail = (ev as CustomEvent)?.detail;
+    if (!detail || typeof detail.scriptId !== 'string') return;
+    if (!BUILTIN_PORTAL_SCRIPT_IDS.has(detail.scriptId)) return;
+    const entry = getBuiltinPortalEntry(detail.scriptId);
+    if (!entry) return;
+
+    const now = Date.now();
+    const bucket = builtinLogCounters.get(detail.scriptId);
+    if (!bucket || now - bucket.windowStart > 60_000) {
+      builtinLogCounters.set(detail.scriptId, { windowStart: now, count: 1 });
+    } else if (bucket.count >= 25) {
+      return;
+    } else {
+      bucket.count++;
+    }
+
+    const levelRaw = String(detail.level || 'info').toLowerCase();
+    const level: 'info' | 'warn' | 'error' =
+      levelRaw === 'error'
+        ? 'error'
+        : levelRaw === 'warn' || levelRaw === 'warning'
+        ? 'warn'
+        : 'info';
+    const message = String(detail.message || '').slice(0, 500).trim();
+    if (!message) return;
+
+    sendRuntimeMessage({
+      type: 'LOG_MESSAGE',
+      log: {
+        scriptId: entry.id,
+        scriptName: entry.script.name,
+        level,
+        message,
+        timestamp: now,
+        url: window.location.href,
+      },
+    });
+  }) as EventListener);
+
+  // 3. Built-in script preferences & panel positions mirror for Google Drive sync
+  const hydratePrefsForScript = (scriptId: string) => {
+    if (!BUILTIN_PORTAL_SCRIPT_IDS.has(scriptId)) return;
+    if (typeof chrome === 'undefined' || !chrome.storage?.local?.get) return;
+    try {
+      chrome.storage.local.get([BUILTIN_PREFS_STORAGE_KEY], (res) => {
+        if (chrome.runtime?.lastError) return;
+        const allPrefs = res?.[BUILTIN_PREFS_STORAGE_KEY];
+        const scriptPrefs =
+          allPrefs && typeof allPrefs === 'object' ? allPrefs[scriptId] : undefined;
+        if (scriptPrefs && typeof scriptPrefs === 'object') {
+          window.dispatchEvent(
+            new CustomEvent('autobrow:builtin-prefs-hydrate', {
+              detail: { scriptId, prefs: scriptPrefs },
+            })
+          );
+        }
+      });
+    } catch {}
+  };
+
+  window.addEventListener('autobrow:builtin-prefs-request', ((ev: Event) => {
+    const scriptId = (ev as CustomEvent)?.detail?.scriptId;
+    if (typeof scriptId === 'string') {
+      hydratePrefsForScript(scriptId);
+    }
+  }) as EventListener);
+
+  window.addEventListener('autobrow:builtin-prefs-save', ((ev: Event) => {
+    const detail = (ev as CustomEvent)?.detail;
+    if (!detail || typeof detail.scriptId !== 'string') return;
+    if (!BUILTIN_PORTAL_SCRIPT_IDS.has(detail.scriptId)) return;
+    if (!detail.prefs || typeof detail.prefs !== 'object') return;
+    if (typeof chrome === 'undefined' || !chrome.storage?.local?.get) return;
+
+    let serialized = '';
+    try {
+      serialized = JSON.stringify(detail.prefs);
+    } catch {
+      return;
+    }
+    if (serialized.length > MAX_BUILTIN_PREFS_BYTES) return;
+    const sanitizedPrefs = JSON.parse(serialized);
+
+    try {
+      chrome.storage.local.get([BUILTIN_PREFS_STORAGE_KEY], (res) => {
+        if (chrome.runtime?.lastError) return;
+        const existing =
+          res?.[BUILTIN_PREFS_STORAGE_KEY] && typeof res[BUILTIN_PREFS_STORAGE_KEY] === 'object'
+            ? { ...res[BUILTIN_PREFS_STORAGE_KEY] }
+            : {};
+        existing[detail.scriptId] = {
+          ...sanitizedPrefs,
+          __updatedAt: Date.now(),
+        };
+        chrome.storage.local.set({ [BUILTIN_PREFS_STORAGE_KEY]: existing });
+      });
+    } catch {}
+  }) as EventListener);
+}
 
 function applyElementBlockerForUrl(targetUrl?: string) {
   if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage?.local) return;
@@ -543,6 +665,7 @@ async function initContentScript() {
   }
 
   const currentUrl = window.location.href;
+  attachBuiltinPortalBridge();
   attachElementBlockerStorageListener();
   applyElementBlockerForUrl(currentUrl);
 
@@ -684,6 +807,16 @@ function waitForBody(callback: () => void) {
 function injectBuiltinPortalScript(script: UserScript, manualRun: boolean = false): boolean {
   const entry = getBuiltinPortalEntry(script.id);
   if (!entry) return false;
+  if (manualRun && injectedBuiltinPortalIds.has(script.id)) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('autobrow:builtin-command', {
+          detail: { scriptId: script.id, action: 'reopen' },
+        })
+      );
+    } catch {}
+    return true;
+  }
   if (!manualRun && injectedBuiltinPortalIds.has(script.id)) return true;
   injectedBuiltinPortalIds.add(script.id);
 

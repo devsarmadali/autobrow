@@ -9,6 +9,7 @@
 import { FormAutomationEngine } from './form-engine';
 import { MacroEngine, MacroWorkflow, MacroStep, ElementFingerprint } from './macro-engine';
 import { sendRuntimeMessage, storageLocalGet, storageLocalRemove, storageLocalSet } from '../webext';
+import { DraggableController, makeElementDraggable } from '../ui-draggable';
 
 export type ActionType =
   | 'click'
@@ -1767,145 +1768,208 @@ export class ActionRecorderEngine {
     }, 1000);
   }
 
+  private static dragController: DraggableController | null = null;
+
   private static renderControlMarkup() {
-    if (!this.shadowRoot) return;
+    if (!this.shadowRoot || !this.controlHost) return;
 
-    this.shadowRoot.innerHTML = `
-      <style>
-        .recorder-bar {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          background: #090d16;
-          color: #f1f5f9;
-          border: 1px solid #4338ca;
-          padding: 8px 14px;
-          border-radius: 9999px;
-          box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.7), 0 8px 10px -6px rgba(0, 0, 0, 0.7);
-          font-size: 12px;
-          user-select: none;
-        }
-        .dot {
-          width: 9px;
-          height: 9px;
-          border-radius: 50%;
-          background: #ef4444;
-          box-shadow: 0 0 10px #ef4444;
-          animation: pulse 1.5s infinite;
-        }
-        .dot.paused {
-          background: #f59e0b;
-          box-shadow: 0 0 8px #f59e0b;
-          animation: none;
-        }
-        @keyframes pulse {
-          0%, 100% { opacity: 1; transform: scale(1); }
-          50% { opacity: 0.4; transform: scale(0.85); }
-        }
-        .timer {
-          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-          font-weight: 600;
-          color: #e2e8f0;
-          font-size: 11px;
-        }
-        .badge {
-          background: #1e1b4b;
-          color: #a5b4fc;
-          border: 1px solid #3730a3;
-          padding: 2px 7px;
-          border-radius: 12px;
-          font-size: 10px;
-          font-weight: 600;
-        }
-        .btn {
-          background: #1e293b;
-          color: #cbd5e1;
-          border: 1px solid #334155;
-          padding: 4px 10px;
-          border-radius: 6px;
-          cursor: pointer;
-          font-size: 11px;
-          font-weight: 500;
-          transition: all 0.15s;
-          display: inline-flex;
-          align-items: center;
-          gap: 4px;
-        }
-        .btn:hover {
-          background: #334155;
-          color: #ffffff;
-        }
-        .btn-pause {
-          background: #2e1065;
-          border-color: #6b21a8;
-          color: #e9d5ff;
-        }
-        .btn-pause:hover {
-          background: #3b0764;
-          color: #ffffff;
-        }
-        .btn-finish {
-          background: #4f46e5;
-          border-color: #6366f1;
-          color: #ffffff;
-          font-weight: 600;
-        }
-        .btn-finish:hover {
-          background: #4338ca;
-        }
-        .btn-cancel {
-          background: transparent;
-          border-color: transparent;
-          color: #94a3b8;
-        }
-        .btn-cancel:hover {
-          color: #f87171;
-        }
-      </style>
+    this.dragController?.destroy();
+    this.dragController = null;
+    if (typeof (this.shadowRoot as any).replaceChildren === 'function') {
+      (this.shadowRoot as any).replaceChildren();
+    } else {
+      while (this.shadowRoot.firstChild) {
+        this.shadowRoot.removeChild(this.shadowRoot.firstChild);
+      }
+    }
 
-      <div class="recorder-bar">
-        <div id="rec-dot" class="dot"></div>
-        <div id="rec-timer" class="timer">00:00</div>
-        <div id="rec-count" class="badge">0 actions</div>
-        <div id="rec-feedback" style="color: #38bdf8; font-size: 11px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500;">Hover &amp; tap Ctrl</div>
-
-        <button id="btn-pause" class="btn btn-pause" title="Pause / Resume recording (F8 / Alt+P)">⏸ Pause</button>
-        <button id="btn-ctrl-mode" class="btn" title="Move mouse & tap Ctrl to capture Left Click, Shift+Ctrl for Hover/Pos, Alt+Ctrl for Right Click without clicking the page">⌨ Ctrl: ON</button>
-        <button id="btn-undo" class="btn" title="Undo last action">⎌ Undo</button>
-        <button id="btn-inspect" class="btn" title="Inspect & copy selector (Click or tap Ctrl)">🎯 Pick</button>
-        <button id="btn-snapshot" class="btn" title="Snapshot all filled form fields">📸 Snapshot</button>
-        <button id="btn-wait" class="btn" title="Add 2 second wait">+ Wait</button>
-        <button id="btn-finish" class="btn btn-finish">Finish & Save</button>
-        <button id="btn-cancel" class="btn btn-cancel">Cancel</button>
-      </div>
+    const style = document.createElement('style');
+    style.textContent = `
+      .recorder-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: #090d16;
+        color: #f1f5f9;
+        border: 1px solid #4338ca;
+        padding: 8px 14px;
+        border-radius: 9999px;
+        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.7), 0 8px 10px -6px rgba(0, 0, 0, 0.7);
+        font-size: 12px;
+        user-select: none;
+        cursor: grab;
+      }
+      .grip {
+        color: #64748b;
+        font-size: 12px;
+        line-height: 1;
+        letter-spacing: -1px;
+        padding-right: 2px;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #ef4444;
+        box-shadow: 0 0 10px #ef4444;
+        animation: pulse 1.5s infinite;
+      }
+      .dot.paused {
+        background: #f59e0b;
+        box-shadow: 0 0 8px #f59e0b;
+        animation: none;
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.4; transform: scale(0.85); }
+      }
+      .timer {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-weight: 600;
+        color: #e2e8f0;
+        font-size: 11px;
+      }
+      .badge {
+        background: #1e1b4b;
+        color: #a5b4fc;
+        border: 1px solid #3730a3;
+        padding: 2px 7px;
+        border-radius: 12px;
+        font-size: 10px;
+        font-weight: 600;
+      }
+      .btn {
+        background: #1e293b;
+        color: #cbd5e1;
+        border: 1px solid #334155;
+        padding: 4px 10px;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 500;
+        transition: all 0.15s;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .btn:hover {
+        background: #334155;
+        color: #ffffff;
+      }
+      .btn-pause {
+        background: #2e1065;
+        border-color: #6b21a8;
+        color: #e9d5ff;
+      }
+      .btn-pause:hover {
+        background: #3b0764;
+        color: #ffffff;
+      }
+      .btn-finish {
+        background: #4f46e5;
+        border-color: #6366f1;
+        color: #ffffff;
+        font-weight: 600;
+      }
+      .btn-finish:hover {
+        background: #4338ca;
+      }
+      .btn-cancel {
+        background: transparent;
+        border-color: transparent;
+        color: #94a3b8;
+      }
+      .btn-cancel:hover {
+        color: #f87171;
+      }
     `;
 
-    this.shadowRoot.getElementById('btn-pause')?.addEventListener('click', () => {
+    const bar = document.createElement('div');
+    bar.className = 'recorder-bar';
+    bar.title = 'Drag to move · Double-click to reset position';
+
+    const grip = document.createElement('span');
+    grip.className = 'grip';
+    grip.textContent = '⋮⋮';
+
+    const dot = document.createElement('div');
+    dot.id = 'rec-dot';
+    dot.className = 'dot';
+
+    const timer = document.createElement('div');
+    timer.id = 'rec-timer';
+    timer.className = 'timer';
+    timer.textContent = '00:00';
+
+    const countBadge = document.createElement('div');
+    countBadge.id = 'rec-count';
+    countBadge.className = 'badge';
+    countBadge.textContent = '0 actions';
+
+    const feedback = document.createElement('div');
+    feedback.id = 'rec-feedback';
+    feedback.style.cssText =
+      'color:#38bdf8;font-size:11px;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;';
+    feedback.textContent = 'Hover & tap Ctrl';
+
+    const mkBtn = (id: string, className: string, label: string, title?: string) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.id = id;
+      b.className = className;
+      b.textContent = label;
+      if (title) b.title = title;
+      return b;
+    };
+
+    const btnPause = mkBtn('btn-pause', 'btn btn-pause', '⏸ Pause', 'Pause / Resume recording (F8 / Alt+P)');
+    const btnCtrl = mkBtn(
+      'btn-ctrl-mode',
+      'btn',
+      '⌨ Ctrl: ON',
+      'Move mouse & tap Ctrl to capture Left Click, Shift+Ctrl for Hover/Pos, Alt+Ctrl for Right Click without clicking the page'
+    );
+    const btnUndo = mkBtn('btn-undo', 'btn', '⎌ Undo', 'Undo last action');
+    const btnInspect = mkBtn('btn-inspect', 'btn', '🎯 Pick', 'Inspect & copy selector (Click or tap Ctrl)');
+    const btnSnapshot = mkBtn('btn-snapshot', 'btn', '📸 Snapshot', 'Snapshot all filled form fields');
+    const btnWait = mkBtn('btn-wait', 'btn', '+ Wait', 'Add 2 second wait');
+    const btnFinish = mkBtn('btn-finish', 'btn btn-finish', 'Finish & Save');
+    const btnCancel = mkBtn('btn-cancel', 'btn btn-cancel', 'Cancel');
+
+    bar.append(
+      grip,
+      dot,
+      timer,
+      countBadge,
+      feedback,
+      btnPause,
+      btnCtrl,
+      btnUndo,
+      btnInspect,
+      btnSnapshot,
+      btnWait,
+      btnFinish,
+      btnCancel
+    );
+    this.shadowRoot.appendChild(style);
+    this.shadowRoot.appendChild(bar);
+
+    this.dragController = makeElementDraggable({
+      target: this.controlHost,
+      handle: bar,
+      storageKey: 'autobrow_pos_recorder_bar',
+    });
+
+    btnPause.addEventListener('click', () => {
       if (this.isPaused) this.resume();
       else this.pause();
     });
-
-    this.shadowRoot.getElementById('btn-ctrl-mode')?.addEventListener('click', () => {
-      this.toggleCtrlCaptureMode();
-    });
-
-    this.shadowRoot.getElementById('btn-undo')?.addEventListener('click', () => {
-      this.undoLastAction();
-    });
-
-    this.shadowRoot.getElementById('btn-inspect')?.addEventListener('click', () => {
-      this.toggleInspectMode();
-    });
-
-    this.shadowRoot.getElementById('btn-snapshot')?.addEventListener('click', () => {
-      this.snapshotFilledFields();
-    });
-
-    this.shadowRoot.getElementById('btn-wait')?.addEventListener('click', () => {
-      this.addWait(2000);
-    });
-
-    this.shadowRoot.getElementById('btn-finish')?.addEventListener('click', () => {
+    btnCtrl.addEventListener('click', () => this.toggleCtrlCaptureMode());
+    btnUndo.addEventListener('click', () => this.undoLastAction());
+    btnInspect.addEventListener('click', () => this.toggleInspectMode());
+    btnSnapshot.addEventListener('click', () => this.snapshotFilledFields());
+    btnWait.addEventListener('click', () => this.addWait(2000));
+    btnFinish.addEventListener('click', () => {
       const recorded = this.stop();
       const code = this.generateUserScript(recorded);
       const macroWorkflow = this.generateMacroWorkflow(recorded);
@@ -1916,10 +1980,7 @@ export class ActionRecorderEngine {
         actions: recorded,
       });
     });
-
-    this.shadowRoot.getElementById('btn-cancel')?.addEventListener('click', () => {
-      this.stop();
-    });
+    btnCancel.addEventListener('click', () => this.stop());
   }
 
   private static updateActionFeedback(msg: string) {
@@ -1979,6 +2040,8 @@ export class ActionRecorderEngine {
   private static removeFloatingControl() {
     clearInterval(this.timerInterval);
     this.timerInterval = null;
+    this.dragController?.destroy();
+    this.dragController = null;
     this.controlHost?.remove();
     this.controlHost = null;
     this.shadowRoot = null;

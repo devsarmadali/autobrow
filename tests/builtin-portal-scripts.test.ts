@@ -142,6 +142,34 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     }
   });
 
+  it('ensures v1.8.3 draggable UI, theme-awareness, non-blocking close, and SPA route hook upgrades across built-in scripts', () => {
+    const panelIds = [
+      'builtin-uipt-pt5-challan',
+      'builtin-sf-print-challan',
+      'builtin-sf-search-unissued',
+      'builtin-uipt-add-property',
+      'builtin-newproperty-submit',
+      'builtin-uipt-dc-value',
+      'builtin-hipt-add-property',
+      'builtin-hipt-owner-occupier',
+    ];
+    for (const id of panelIds) {
+      const entry = getBuiltinPortalEntry(id)!;
+      expect(entry.code).toContain('abAttachDrag(');
+      expect(entry.code).toContain('data-theme="dark"');
+      expect(entry.code).toContain('autobrow:builtin-log');
+      expect(entry.code).not.toContain('window.confirm(');
+    }
+
+    const hiptAdd = getBuiltinPortalEntry('builtin-hipt-add-property')!;
+    const hiptOcc = getBuiltinPortalEntry('builtin-hipt-owner-occupier')!;
+    expect(hiptAdd.code).toContain('MutationObserver');
+    expect(hiptAdd.code).not.toMatch(/setInterval\s*\(\s*\(\)\s*=>\s*\{\s*if\s*\(!document\.body\)/);
+    expect(hiptOcc.code).toContain('oConstrType');
+    expect(hiptOcc.code).toContain('No occupier added yet');
+    expect(hiptOcc.code).toContain('MutationObserver');
+  });
+
   it('seeds all 11 scripts on fresh install and upgrades legacy Violentmonkey copies in-place without duplicates', async () => {
     const fresh = await storage.getScripts();
     for (const builtin of BUILTIN_PORTAL_SCRIPTS) {
@@ -303,32 +331,32 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     const deleted1 = await storage.getDeletedScriptIds();
     expect(deleted1['script_legacy_stale']).toBeTypeOf('number');
 
-    // Case 2: refined higher-version legacy copy (v2.0.3) beats bundled v2.0.2 without being downgraded
+    // Case 2: refined higher-version legacy copy (v2.9.0) beats bundled v2.1.0 without being downgraded
     await storage.remove('autobrow_deleted_script_ids');
     await storage.set('autobrow_scripts', [
       { ...baseBuiltin, enabled: true },
       {
         ...baseBuiltin,
-        id: 'script_refined_203',
+        id: 'script_refined_290',
         namespace: 'Violentmonkey Scripts',
-        version: '2.0.3',
+        version: '2.9.0',
         updatedAt: Date.now(),
-        code: baseBuiltin.code.replace('2.0.2', '2.0.3'),
+        code: baseBuiltin.code.replace(baseBuiltin.version, '2.9.0'),
       },
     ]);
     const upgraded = await storage.getScripts();
-    const after203 = upgraded.filter((s) => s.name === baseBuiltin.name);
-    expect(after203.length).toBe(1);
-    expect(after203[0].id).toBe(baseBuiltin.id);
-    expect(after203[0].version).toBe('2.0.3');
+    const after290 = upgraded.filter((s) => s.name === baseBuiltin.name);
+    expect(after290.length).toBe(1);
+    expect(after290[0].id).toBe(baseBuiltin.id);
+    expect(after290[0].version).toBe('2.9.0');
 
     // Case 3: New Script paste + saveScript() with random ID replaces canonical built-in in-place
     const saved = await storage.saveScript({
       ...baseBuiltin,
       id: 'script_random_paste',
       namespace: 'http://tampermonkey.net/',
-      version: '2.0.4',
-      code: baseBuiltin.code.replace('2.0.2', '2.0.4'),
+      version: '2.9.1',
+      code: baseBuiltin.code.replace(baseBuiltin.version, '2.9.1'),
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });
@@ -336,7 +364,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     const afterSave = await storage.getScripts();
     expect(afterSave.filter((s) => s.name === baseBuiltin.name).length).toBe(1);
     expect(afterSave.some((s) => s.id === 'script_random_paste')).toBe(false);
-    expect(afterSave.find((s) => s.id === baseBuiltin.id)?.version).toBe('2.0.4');
+    expect(afterSave.find((s) => s.id === baseBuiltin.id)?.version).toBe('2.9.1');
 
     // Case 4: saveScriptsBulk() (e.g., backup restore / Gist pull) replaces without duplicating
     await storage.saveScriptsBulk([
@@ -344,12 +372,12 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
         ...baseBuiltin,
         id: 'script_bulk_legacy',
         namespace: 'Violentmonkey Scripts',
-        version: '2.0.5',
-        code: baseBuiltin.code.replace('2.0.2', '2.0.5'),
+        version: '2.9.2',
+        code: baseBuiltin.code.replace(baseBuiltin.version, '2.9.2'),
       },
     ]);
     const afterBulk = await storage.getScripts();
     expect(afterBulk.filter((s) => s.name === baseBuiltin.name).length).toBe(1);
-    expect(afterBulk.find((s) => s.id === baseBuiltin.id)?.version).toBe('2.0.5');
+    expect(afterBulk.find((s) => s.id === baseBuiltin.id)?.version).toBe('2.9.2');
   });
 });

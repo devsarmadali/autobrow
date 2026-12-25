@@ -70,9 +70,9 @@ export const TEMPLATES = [
       z-index: 9999999;
       overflow: hidden;
     ">
-      <div style="background: linear-gradient(135deg, #4f46e5 0%, #3730a3 100%); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; color: #ffffff;">
+      <div id="autobrow-excel-hud-header" style="background: linear-gradient(135deg, #4f46e5 0%, #3730a3 100%); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; color: #ffffff; cursor: grab; user-select: none;" title="Drag to move">
         <strong style="color: #ffffff; display: flex; align-items: center; gap: 6px; font-size: 13px;">
-          📊 Excel Batch Automator
+          ⋮⋮ 📊 Excel Batch Automator
         </strong>
       </div>
       <div style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
@@ -117,6 +117,30 @@ export const TEMPLATES = [
   \`;
 
   document.body.appendChild(hud);
+  // Make the HUD draggable
+  const hudCard = hud.firstElementChild;
+  const hudHeader = hud.querySelector('#autobrow-excel-hud-header');
+  if (hudCard && hudHeader) {
+    hudHeader.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      const r = hudCard.getBoundingClientRect();
+      const sx = e.clientX, sy = e.clientY, il = r.left, it = r.top;
+      hudHeader.style.cursor = 'grabbing';
+      const onMove = (me) => {
+        hudCard.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, il + me.clientX - sx)) + 'px';
+        hudCard.style.top = Math.max(8, Math.min(window.innerHeight - r.height - 8, it + me.clientY - sy)) + 'px';
+        hudCard.style.right = 'auto';
+        hudCard.style.bottom = 'auto';
+      };
+      const onUp = () => {
+        hudHeader.style.cursor = 'grab';
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  }
 
   // Helper for setting inputs in modern web apps (React, ProseMirror, Slate, Angular, Vue compatible)
   function simulateInput(element, text) {

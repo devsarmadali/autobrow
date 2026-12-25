@@ -4,6 +4,7 @@ import {
   sendRuntimeMessage,
   setActionBadgeBackgroundColor,
   setActionBadgeText,
+  setActionBadgeTextColor,
 } from '../src/utils/webext';
 
 describe('Cross-Browser WebExtension Helper (Chrome MV3 & Firefox MV2)', () => {
@@ -19,22 +20,25 @@ describe('Cross-Browser WebExtension Helper (Chrome MV3 & Firefox MV2)', () => {
   it('uses browser.browserAction and browser.tabs.executeScript when running under Firefox MV2', async () => {
     const setBadgeText = vi.fn().mockResolvedValue(undefined);
     const setBadgeBackgroundColor = vi.fn().mockResolvedValue(undefined);
+    const setBadgeTextColor = vi.fn().mockResolvedValue(undefined);
     const tabsExecuteScript = vi.fn().mockResolvedValue([{ success: true, url: 'https://chatgpt.com/' }]);
     const runtimeSendMessage = vi.fn().mockResolvedValue({ pong: true });
 
     (globalThis as any).browser = {
       runtime: { sendMessage: runtimeSendMessage },
-      browserAction: { setBadgeText, setBadgeBackgroundColor },
+      browserAction: { setBadgeText, setBadgeBackgroundColor, setBadgeTextColor },
       tabs: { executeScript: tabsExecuteScript },
     };
     (globalThis as any).chrome = undefined;
 
-    await setActionBadgeBackgroundColor('#6366f1');
+    await setActionBadgeBackgroundColor('#4f46e5', 42);
+    await setActionBadgeTextColor('#ffffff', 42);
     await setActionBadgeText({ text: '3', tabId: 42 });
     const ping = await sendRuntimeMessage({ type: 'PING' });
     const scriptRes = await executeTabScript(42, { files: ['excel-hud.js'] });
 
-    expect(setBadgeBackgroundColor).toHaveBeenCalledWith({ color: '#6366f1' });
+    expect(setBadgeBackgroundColor).toHaveBeenCalledWith({ color: '#4f46e5', tabId: 42 });
+    expect(setBadgeTextColor).toHaveBeenCalledWith({ color: '#ffffff', tabId: 42 });
     expect(setBadgeText).toHaveBeenCalledWith({ text: '3', tabId: 42 });
     expect(ping).toEqual({ pong: true });
     expect(tabsExecuteScript).toHaveBeenCalledWith(42, { file: '/excel-hud.js' });

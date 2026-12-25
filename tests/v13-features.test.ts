@@ -13,6 +13,7 @@ import {
 import { ExcelBatchRunner } from '../src/utils/automation-modules/excel-runner';
 import {
   EXTENSION_VERSION,
+  MAX_VERSION_HISTORY_ENTRIES,
   VERSION_HISTORY,
   getExtensionVersion,
 } from '../src/utils/version';
@@ -24,13 +25,14 @@ describe('v1.3.0 Behavior: On-Demand Excel HUD, Multi-Site Rules, 500-Row Limit,
     await storage.remove('autobrow_migration_v13_done');
   });
 
-  it('keeps extension version unfrozen, synced with package.json, and tracks full release history', () => {
-    expect(EXTENSION_VERSION).toBe('1.8.2');
+  it('keeps extension version unfrozen, synced with package.json, and caps changelog history to the 3 latest releases', () => {
+    expect(EXTENSION_VERSION).toBe('1.8.3');
     expect(pkg.version).toBe(EXTENSION_VERSION);
     expect(getExtensionVersion()).toBe(EXTENSION_VERSION);
-    expect(VERSION_HISTORY.length).toBeGreaterThanOrEqual(7);
+    expect(MAX_VERSION_HISTORY_ENTRIES).toBe(3);
+    expect(VERSION_HISTORY.length).toBe(3);
     expect(VERSION_HISTORY[0].version).toBe(EXTENSION_VERSION);
-    expect(VERSION_HISTORY[VERSION_HISTORY.length - 1].version).toBe('1.0.0');
+    expect(VERSION_HISTORY[0].tag).toBe('Latest');
   });
 
   it('keeps all built-in starter & template scripts disabled by default and disables auto-mount by default', async () => {

@@ -21,8 +21,12 @@ import { DataPipelineEngine, PipelineRule, FilterOperator, TransformAction } fro
 import { CSPGuard } from './automation-modules/csp-guard';
 import type { ActionRecorderConfig, RecordedAction } from './automation-modules/action-recorder';
 import { appendSegments, clearElement } from './dom-safe';
+import { makeElementDraggable, DraggableController, DraggableOptions } from './ui-draggable';
 
 export {
+  makeElementDraggable,
+  type DraggableController,
+  type DraggableOptions,
   FormAutomationEngine,
   BatchQueueRunner,
   DataExportEngine,
@@ -92,6 +96,22 @@ export function createAutobrowHelper(
      */
     sleep(ms: number): Promise<void> {
       return new Promise((resolve) => setTimeout(resolve, ms));
+    },
+
+    /**
+     * Makes any floating panel/HUD draggable with viewport clamping, click-vs-drag protection,
+     * double-click snap-reset, and optional localStorage persistence.
+     */
+    makeDraggable(
+      target: HTMLElement,
+      handle?: HTMLElement,
+      storageKey?: string
+    ): DraggableController {
+      return makeElementDraggable({
+        target,
+        handle: handle || target,
+        storageKey,
+      });
     },
 
     /**

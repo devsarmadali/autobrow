@@ -69,6 +69,7 @@ export interface AutobrowProcessingPayload {
   hiptConfig?: Record<string, any>;
   hiptMode?: 'single' | 'bulk';
   hiptBulkWorkflow?: 'feed' | 'arrear';
+  builtinScriptPrefs?: Record<string, any>;
   datasets: ScrapedDataset[];
   logs: ScriptLog[];
 }
@@ -737,6 +738,7 @@ export class GoogleDriveSyncEngine {
       hiptConfig,
       hiptMode,
       hiptBulkWorkflow,
+      builtinScriptPrefs,
       datasets,
       logs,
     ] = await Promise.all([
@@ -749,6 +751,7 @@ export class GoogleDriveSyncEngine {
       storage.get<Record<string, any> | null>('autobrow_hipt_config_v1', null),
       storage.get<'single' | 'bulk' | null>('autobrow_hipt_mode_v1', null),
       storage.get<'feed' | 'arrear' | null>('autobrow_hipt_bulk_workflow_v1', null),
+      storage.get<Record<string, any> | null>('autobrow_builtin_prefs_v1', null),
       storage.getDatasets(),
       storage.getLogs(),
     ]);
@@ -769,6 +772,7 @@ export class GoogleDriveSyncEngine {
       ...(hiptConfig ? { hiptConfig } : {}),
       ...(hiptMode === 'single' || hiptMode === 'bulk' ? { hiptMode } : {}),
       ...(hiptBulkWorkflow === 'feed' || hiptBulkWorkflow === 'arrear' ? { hiptBulkWorkflow } : {}),
+      ...(builtinScriptPrefs ? { builtinScriptPrefs } : {}),
       datasets: Array.isArray(datasets) ? datasets : [],
       logs: Array.isArray(logs) ? logs.slice(0, 200) : [],
     };
@@ -1232,6 +1236,24 @@ export class GoogleDriveSyncEngine {
         const localMode = await storage.get<string | null>('autobrow_hipt_mode_v1', null);
         if (mergeMode === 'replace' || !localMode) {
           await storage.set('autobrow_hipt_mode_v1', remote.hiptMode);
+        }
+      }
+
+      // 4b. Built-in portal script preferences & panel positions (per-script timestamp merge)
+      if (remote.builtinScriptPrefs && typeof remote.builtinScriptPrefs === 'object') {
+        if (mergeMode === 'replace') {
+          await storage.set('autobrow_builtin_prefs_v1', remote.builtinScriptPrefs);
+        } else {
+          const localPrefs =
+            (await storage.get<Record<string, any>>('autobrow_builtin_prefs_v1', {})) || {};
+          const mergedPrefs: Record<string, any> = { ...localPrefs };
+          for (const [scriptId, rVal] of Object.entries(remote.builtinScriptPrefs)) {
+            const lVal = mergedPrefs[scriptId];
+            if (!lVal || (rVal?.__updatedAt || 0) >= (lVal?.__updatedAt || 0)) {
+              mergedPrefs[scriptId] = rVal;
+            }
+          }
+          await storage.set('autobrow_builtin_prefs_v1', mergedPrefs);
         }
       }
       if (remote.hiptBulkWorkflow === 'feed' || remote.hiptBulkWorkflow === 'arrear') {

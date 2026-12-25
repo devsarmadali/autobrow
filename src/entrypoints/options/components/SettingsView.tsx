@@ -7,7 +7,12 @@ import {
   GoogleDriveSyncEngine,
   GoogleSyncConfig,
 } from '../../../utils/automation-modules/google-drive-sync';
-import { EXTENSION_VERSION, getExtensionVersion, VERSION_HISTORY } from '../../../utils/version';
+import {
+  EXTENSION_VERSION,
+  MAX_VERSION_HISTORY_ENTRIES,
+  getExtensionVersion,
+  VERSION_HISTORY,
+} from '../../../utils/version';
 import {
   Settings,
   Shield,
@@ -1105,7 +1110,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSettingsChanged })
         </div>
 
         <div className="ui-card divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-          {VERSION_HISTORY.map((release) => (
+          {VERSION_HISTORY.slice(0, MAX_VERSION_HISTORY_ENTRIES).map((release) => (
             <div key={release.version} className="p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
