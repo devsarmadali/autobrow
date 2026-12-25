@@ -7,6 +7,7 @@ import {
   isHiptAddEditPropertyUrl,
   isHiptNewPropertyUrl,
   isHiptPropertySearchUrl,
+  isHiptArrearSearchUrl,
 } from '../src/utils/matcher';
 import {
   buildHiptStatusExportWorkbook,
@@ -228,8 +229,9 @@ function matchesSelector(el: MockNode, sel: string): boolean {
   if (sel === 'button.btn-success') {
     return el.tagName === 'BUTTON' && el.classList.contains('btn-success');
   }
-  if (sel.includes(' ')) {
-    const parts = sel.trim().split(/\s+/);
+  const hasUnquotedSpace = / (?=(?:[^"]*"[^"]*")*[^"]*$)/.test(sel.trim()) && !/^[a-zA-Z0-9_-]*\[[^\]]+\]$/.test(sel.trim());
+  if (hasUnquotedSpace) {
+    const parts = sel.trim().match(/(?:[^\s"]+|"[^"]*")+/g) || sel.trim().split(/\s+/);
     const tail = parts[parts.length - 1];
     if (!matchesSelector(el, tail)) return false;
     let cur = el.parent;
@@ -244,6 +246,10 @@ function matchesSelector(el: MockNode, sel: string): boolean {
   }
   if (sel.startsWith('[') && sel.endsWith(']') && !sel.slice(1, -1).includes('[')) {
     const inner = sel.slice(1, -1);
+    const startsMatch = /^([a-zA-Z0-9_-]+)\^="([^"]+)"$/.exec(inner);
+    if (startsMatch) {
+      return (el.getAttribute(startsMatch[1]) || '').startsWith(startsMatch[2]);
+    }
     const subMatch = /^([a-zA-Z0-9_-]+)\*="([^"]+)"$/.exec(inner);
     if (subMatch) {
       return (el.getAttribute(subMatch[1]) || '').includes(subMatch[2]);
@@ -380,7 +386,8 @@ describe('HIPT URL Matchers', () => {
 
 describe('HIPT Schema, Dropdown Catalog & Excel/CSV Parser', () => {
   it('contains the complete verified Building Types and DC Rate catalog from live scan', () => {
-    expect(HIPT_DROPDOWN_CATALOG.buildingTypesByClassification.Residential).toHaveLength(7);
+    expect(HIPT_DROPDOWN_CATALOG.buildingTypesByClassification.Residential).toHaveLength(8);
+    expect(HIPT_DROPDOWN_CATALOG.buildingTypesByClassification.Residential).toContain('Demolished / Under Construction');
     expect(HIPT_DROPDOWN_CATALOG.buildingTypesByClassification.Commercial).toHaveLength(171);
     expect(HIPT_DROPDOWN_CATALOG.portionIdsByPrefix.B).toHaveLength(50);
     expect(HIPT_DROPDOWN_CATALOG.portionIdsByPrefix.GF).toEqual(['GF']);
@@ -2711,4 +2718,404 @@ describe('HIPT v1.7.7 Split Status, 6-Year Arrears (2020-21..2025-26) & Property
       (globalThis as any).window = origWindow;
     }
   });
+
+  it('matches HIPT Arrear Search URLs cleanly', () => {
+    expect(isHiptArrearSearchUrl('http://116.0.52.43:90/PunjabHighway/main/arrear/arrearSearch')).toBe(true);
+    expect(isHiptArrearSearchUrl('http://116.0.52.43:90/PunjabHighway/main/property/propertySearch')).toBe(false);
+    expect(isHiptArrearSearchUrl('https://example.com/main/arrear/arrearSearch')).toBe(false);
+  });
+
+  it('retries Feed Error and Arrear Error units without requiring confirm and resets only errors', async () => {
+    const runner = HiptPropertyRunner.getInstance() as any;
+    const bulkRunSpy = vi.spyOn(runner, 'startAutonomousBulkRun').mockResolvedValue(undefined);
+    const arrearRunSpy = vi.spyOn(runner, 'startAutonomousArrearRun').mockResolvedValue(undefined);
+
+    const recDone = {
+      id: 'r1',
+      unitKey: 'V-8-1',
+      rowNumbers: [2],
+      status: 'saved',
+      arrearStatus: 'submitted',
+      unit: { propertyNo: '1', serialNo: '1', systemPin: 'PH-060230205010-1', owners: [], occupiers: [] },
+    };
+    const recFeedErr = {
+      id: 'r2',
+      unitKey: 'V-8-2',
+      rowNumbers: [3],
+      status: 'error',
+      error: 'Timeout',
+      arrearStatus: 'pending',
+      unit: { propertyNo: '2', serialNo: '2', systemPin: '', owners: [], occupiers: [] },
+    };
+    const recArrErr = {
+      id: 'r3',
+      unitKey: 'V-9-35',
+      rowNumbers: [4],
+      status: 'saved',
+      arrearStatus: 'error',
+      arrearError: 'Already exist',
+      unit: { propertyNo: '35', serialNo: '50', systemPin: 'PH-060230205010-50', owners: [], occupiers: [] },
+    };
+    runner.bulkState = {
+      fileName: 'ready.csv',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rawTable: [],
+      records: [recDone, recFeedErr, recArrErr],
+      activeIndex: 0,
+    };
+
+    await runner.retryFeedErrors();
+    expect(recFeedErr.status).toBe('pending');
+    expect(recFeedErr.error).toBeUndefined();
+    expect(recDone.status).toBe('saved');
+    expect(recArrErr.status).toBe('saved');
+    expect(bulkRunSpy).toHaveBeenCalledTimes(1);
+
+    await runner.retryArrearErrors();
+    expect(recArrErr.arrearStatus).toBe('pending');
+    expect(recArrErr.arrearError).toBeUndefined();
+    expect(recDone.arrearStatus).toBe('submitted');
+    expect(arrearRunSpy).toHaveBeenCalledTimes(1);
+
+    // Direct single-row retry on error units skips window.confirm
+    const confirmSpy = vi.fn(() => false);
+    const origWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      ...(origWindow || {}),
+      confirm: confirmSpy,
+      location: { href: 'http://116.0.52.43:90/PunjabHighway/main/property/addEditProperty/null/null' },
+    };
+    try {
+      recFeedErr.status = 'error';
+      recArrErr.arrearStatus = 'error';
+      runner.config.autonomousBulkMode = false;
+      const fillBulkSpy = vi.spyOn(runner, 'fillBulkUnit').mockResolvedValue('filled');
+      const procArrSpy = vi.spyOn(runner, 'processUnitArrearsAndSubmit').mockResolvedValue('saved');
+
+      runner.bulkState.activeIndex = 1;
+      await runner.startBulkFillCurrent();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(fillBulkSpy).toHaveBeenCalledTimes(1);
+
+      runner.bulkState.activeIndex = 2;
+      await runner.startBulkArrearCurrent();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(procArrSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      (globalThis as any).window = origWindow;
+    }
+  });
+
+  it('edits arrears on /main/arrear/arrearSearch with AG Grid scroll virtualization, skips Clear Filter, and skips Save when unchanged', async () => {
+    const buildArrearSearchDom = (opts: {
+      systemPin: string;
+      initialPayable?: Record<string, string>;
+      initialPaid?: Record<string, string>;
+      failOnPin?: string;
+    }) => {
+      const state = {
+        clearFilterClicked: false,
+        saveClicks: 0,
+        scrolledRight: false,
+        closeClicks: 0,
+        savedValues: {} as Record<string, string>,
+      };
+
+      const body = makeMockNode('body');
+      const toggleLink = makeMockNode('a', { href: 'javascript:void(0);' });
+      toggleLink.textContent = 'Show Search Options';
+      body.appendChild(toggleLink);
+
+      const searchCard = makeMockNode('div', { class: 'card' });
+      searchCard.style.display = 'none';
+      const pinInput = makeMockNode('input', { type: 'text', formcontrolname: 'pin' });
+      pinInput.style.display = 'none';
+      const clearBtn = makeMockNode('button', { type: 'button', class: 'btn btn-primary btn-sm' });
+      clearBtn.textContent = 'Clear Filter';
+      clearBtn.addEventListener('click', () => {
+        state.clearFilterClicked = true;
+      });
+      const searchBtn = makeMockNode('button', { type: 'button', class: 'btn btn-success btn-sm' });
+      searchBtn.textContent = 'Search';
+      searchCard.appendChild(pinInput);
+      searchCard.appendChild(clearBtn);
+      searchCard.appendChild(searchBtn);
+      body.appendChild(searchCard);
+
+      toggleLink.addEventListener('click', () => {
+        searchCard.style.display = 'block';
+        pinInput.style.display = 'block';
+      });
+
+      const totalEl = makeMockNode('span');
+      totalEl.textContent = 'Total Records: 0';
+      body.appendChild(totalEl);
+
+      const viewport: any = makeMockNode('div', { class: 'ag-body-horizontal-scroll-viewport' });
+      viewport.scrollLeft = 0;
+      viewport.scrollWidth = 1000;
+      const centerContainer = makeMockNode('div', { class: 'ag-center-cols-container' });
+      viewport.appendChild(centerContainer);
+      body.appendChild(viewport);
+
+      const activeRow = makeMockNode('div', { role: 'row' });
+      const pinCell = makeMockNode('div', { role: 'gridcell', 'col-id': 'pin' });
+      const actionCell = makeMockNode('div', { role: 'gridcell', 'col-id': 'action' });
+      const menuBtn = makeMockNode('button', { type: 'button', 'data-action': 'toggle' });
+      menuBtn.textContent = 'Menu';
+      actionCell.appendChild(menuBtn);
+
+      const detachNode = (n: MockNode) => {
+        if (n.parent) {
+          n.parent.children = n.parent.children.filter((c) => c !== n);
+          n.parent = null;
+        }
+        n.isConnected = false;
+      };
+
+      const mountMenuDropdown = () => {
+        const dd = makeMockNode('div', { class: 'dropdown-menu' });
+        const editItem = makeMockNode('button', { type: 'button', class: 'dropdown-item' });
+        editItem.textContent = 'Edit Arrear';
+        editItem.addEventListener('click', () => {
+          detachNode(dd);
+          openEditDrawer();
+        });
+        dd.appendChild(editItem);
+        body.appendChild(dd);
+      };
+      menuBtn.addEventListener('click', mountMenuDropdown);
+
+      viewport.addEventListener('scroll', () => {
+        if (viewport.scrollLeft > 0 && !actionCell.parent) {
+          state.scrolledRight = true;
+          activeRow.appendChild(actionCell);
+        }
+      });
+
+      searchBtn.addEventListener('click', () => {
+        centerContainer.children = [];
+        activeRow.children = [];
+        const q = String(pinInput.value || '').trim();
+        if (opts.failOnPin && q === opts.failOnPin) {
+          totalEl.textContent = 'Total Records: 0';
+          return;
+        }
+        pinCell.textContent = q;
+        activeRow.appendChild(pinCell);
+        // Action column starts unmounted (virtualized offscreen) until viewport scrolls right!
+        centerContainer.appendChild(activeRow);
+        totalEl.textContent = 'Total Records: 1';
+      });
+
+      const openEditDrawer = () => {
+        const drawer = makeMockNode('div', { class: 'offcanvas offcanvas-end show arrear-edit-panel', role: 'dialog' });
+        const hdr = makeMockNode('h5', { id: 'arrearEditTitle' });
+        hdr.textContent = 'Edit Arrear';
+        const closeBtn = makeMockNode('button', { type: 'button', class: 'btn-close', 'aria-label': 'Close' });
+        closeBtn.addEventListener('click', () => {
+          state.closeClicks++;
+          detachNode(drawer);
+        });
+        const saveBtn = makeMockNode('button', { type: 'submit', class: 'btn btn-success' });
+        saveBtn.textContent = 'Save';
+        saveBtn.disabled = true;
+
+        drawer.appendChild(hdr);
+        drawer.appendChild(closeBtn);
+
+        const inputs: Record<string, MockNode> = {};
+        for (const year of HIPT_ARREAR_YEARS) {
+          const row = makeMockNode('div', { class: 'row align-items-center' });
+          const payEl = makeMockNode('input', {
+            type: 'number',
+            placeholder: 'Payable',
+            'aria-label': `Payable for ${year}`,
+          });
+          payEl.value = opts.initialPayable?.[year] ?? '0';
+          const paidEl = makeMockNode('input', {
+            type: 'number',
+            placeholder: 'Paid',
+            'aria-label': `Paid for ${year}`,
+          });
+          paidEl.value = opts.initialPaid?.[year] ?? '0';
+          for (const inp of [payEl, paidEl]) {
+            inp.addEventListener('input', () => {
+              saveBtn.disabled = false;
+            });
+          }
+          inputs[`pay_${year}`] = payEl;
+          inputs[`paid_${year}`] = paidEl;
+          row.appendChild(payEl);
+          row.appendChild(paidEl);
+          drawer.appendChild(row);
+        }
+
+        saveBtn.addEventListener('click', () => {
+          state.saveClicks++;
+          for (const [k, el] of Object.entries(inputs)) {
+            state.savedValues[k] = String(el.value || '');
+          }
+          detachNode(drawer);
+        });
+        drawer.appendChild(saveBtn);
+        body.appendChild(drawer);
+      };
+
+      const docMock: any = {
+        body,
+        querySelector: (sel: string) => body.querySelector(sel),
+        querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+        getElementById: (id: string) => body.querySelector(`#${id}`),
+        createElement: (tag: string) => makeMockNode(tag),
+      };
+      return { state, docMock };
+    };
+
+    const targetArrears = HIPT_ARREAR_YEARS.map((y, i) => ({
+      year: y,
+      demand: String(1000 + i * 100),
+      recovery: String(200 + i * 50),
+    }));
+
+    const recEdit = {
+      id: 'e1',
+      unitKey: 'V-8-1',
+      rowNumbers: [2],
+      status: 'saved' as const,
+      arrearStatus: 'error' as const,
+      arrearError: 'Already exist',
+      unit: {
+        propertyNo: '1',
+        serialNo: '1',
+        systemPin: 'PH-060230205010-1',
+        owners: [],
+        occupiers: [],
+        arrears: targetArrears,
+      },
+    };
+    const recSame = {
+      id: 'e2',
+      unitKey: 'V-8-2',
+      rowNumbers: [3],
+      status: 'saved' as const,
+      arrearStatus: 'error' as const,
+      unit: {
+        propertyNo: '2',
+        serialNo: '2',
+        systemPin: 'PH-060230205010-2',
+        owners: [],
+        occupiers: [],
+        arrears: targetArrears,
+      },
+    };
+
+    const origDoc = (globalThis as any).document;
+    const origWindow = (globalThis as any).window;
+    try {
+      // Case 1: Values differ -> scrolls grid, skips Clear Filter, edits all 12 inputs, saves
+      const env1 = buildArrearSearchDom({ systemPin: 'PH-060230205010-1' });
+      (globalThis as any).document = env1.docMock;
+      (globalThis as any).window = {
+        ...(origWindow || {}),
+        location: { href: 'http://116.0.52.43:90/PunjabHighway/main/arrear/arrearSearch' },
+      };
+      HiptPropertyRunner.resetForTests();
+      const runner1 = HiptPropertyRunner.getInstance() as any;
+      runner1.config.settleMs = 0;
+      runner1.config.waitTimeoutMs = 4000;
+      runner1.config.interUnitDelayMs = 10;
+      runner1.bulkState = { fileName: 'ready.csv', sheetNames: ['S1'], activeSheet: 'S1', rawTable: [], records: [recEdit], activeIndex: 0 };
+
+      const res1 = await runner1.processUnitEditArrear(recEdit, undefined, { forceAutoSave: true });
+      expect(res1).toBe('saved');
+      expect(env1.state.clearFilterClicked).toBe(false);
+      expect(env1.state.scrolledRight).toBe(true);
+      expect(env1.state.saveClicks).toBe(1);
+      expect(env1.state.savedValues['pay_2020-21']).toBe('1000');
+      expect(env1.state.savedValues['paid_2025-26']).toBe('450');
+      expect(recEdit.arrearStatus).toBe('filled');
+      expect(recEdit.arrearError).toBeUndefined();
+
+      // Case 2: Values already match -> Save stays disabled, closes drawer cleanly, returns 'unchanged'
+      const initPay: Record<string, string> = {};
+      const initPaid: Record<string, string> = {};
+      for (const a of targetArrears) {
+        initPay[a.year] = a.demand;
+        initPaid[a.year] = a.recovery;
+      }
+      const env2 = buildArrearSearchDom({ systemPin: 'PH-060230205010-2', initialPayable: initPay, initialPaid: initPaid });
+      (globalThis as any).document = env2.docMock;
+      HiptPropertyRunner.resetForTests();
+      const runner2 = HiptPropertyRunner.getInstance() as any;
+      runner2.config.settleMs = 0;
+      runner2.config.waitTimeoutMs = 4000;
+      runner2.bulkState = { fileName: 'ready.csv', sheetNames: ['S1'], activeSheet: 'S1', rawTable: [], records: [recSame], activeIndex: 0 };
+
+      const res2 = await runner2.processUnitEditArrear(recSame, undefined, { forceAutoSave: true });
+      expect(res2).toBe('unchanged');
+      expect(env2.state.saveClicks).toBe(0);
+      expect(env2.state.closeClicks).toBe(1);
+
+      // Case 3: Autonomous Edit Arrear batch ('errors' scope) reloads fresh on error and continues
+      const recFail = {
+        id: 'e3',
+        unitKey: 'V-9-35',
+        rowNumbers: [4],
+        status: 'saved' as const,
+        arrearStatus: 'error' as const,
+        unit: { propertyNo: '35', serialNo: '50', systemPin: 'PH-060230205010-50', owners: [], occupiers: [], arrears: targetArrears },
+      };
+      const recOk = {
+        id: 'e4',
+        unitKey: 'V-9-36',
+        rowNumbers: [5],
+        status: 'saved' as const,
+        arrearStatus: 'error' as const,
+        unit: { propertyNo: '36', serialNo: '51', systemPin: 'PH-060230205010-51', owners: [], occupiers: [], arrears: targetArrears },
+      };
+      const recPendingSkip = {
+        id: 'e5',
+        unitKey: 'V-9-37',
+        rowNumbers: [6],
+        status: 'saved' as const,
+        arrearStatus: 'pending' as const,
+        unit: { propertyNo: '37', serialNo: '52', systemPin: 'PH-060230205010-52', owners: [], occupiers: [], arrears: targetArrears },
+      };
+      const env3 = buildArrearSearchDom({ systemPin: 'PH-060230205010-51', failOnPin: 'PH-060230205010-50' });
+      (globalThis as any).document = env3.docMock;
+      HiptPropertyRunner.resetForTests();
+      const runner3 = HiptPropertyRunner.getInstance() as any;
+      runner3.config.settleMs = 0;
+      runner3.config.waitTimeoutMs = 400;
+      runner3.config.interUnitDelayMs = 10;
+      runner3.bulkState = {
+        fileName: 'ready.csv',
+        sheetNames: ['S1'],
+        activeSheet: 'S1',
+        rawTable: [],
+        records: [recFail, recOk, recPendingSkip],
+        activeIndex: 0,
+      };
+      const reloadSpy = vi.spyOn(runner3, 'reloadFreshForNextUnit').mockImplementation(() => {});
+      await runner3.startAutonomousEditArrearRun('errors');
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(recFail.arrearStatus).toBe('error');
+      expect(recOk.arrearStatus).toBe('filled');
+      expect(recPendingSkip.arrearStatus).toBe('pending');
+
+      // Case 4: 'all' scope processes non-error units too
+      const env4 = buildArrearSearchDom({ systemPin: 'PH-060230205010-52' });
+      (globalThis as any).document = env4.docMock;
+      runner3.bulkState.records = [recPendingSkip];
+      runner3.bulkState.activeIndex = 0;
+      await runner3.startAutonomousEditArrearRun('all');
+      expect(recPendingSkip.arrearStatus).toBe('filled');
+      expect(env4.state.saveClicks).toBe(1);
+    } finally {
+      (globalThis as any).document = origDoc;
+      (globalThis as any).window = origWindow;
+    }
+  }, 20000);
 });

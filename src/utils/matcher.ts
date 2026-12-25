@@ -242,6 +242,16 @@ export function isHiptPropertySearchUrl(url: string): boolean {
   }
 }
 
+export function isHiptArrearSearchUrl(url: string): boolean {
+  if (!isHiptTargetUrl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return /\/arrear\/arrearSearch/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Returns true if any @match or @include pattern broadly targets all websites
  * (e.g. `<all_urls>`, all-host http/https wildcards, or `*`).

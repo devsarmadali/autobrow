@@ -67,6 +67,8 @@ export interface HiptStaticDefaults {
   autonomousBulkMode: boolean;
   autoSaveArrears: boolean;
   autoSubmitAfterArrear: boolean;
+  autoSaveEditArrears: boolean;
+  editArrearPin: string;
   submitRemarks: string;
   autoCueNextOnNewForm: boolean;
   groupByPropertyNo: boolean;
@@ -240,6 +242,8 @@ export const DEFAULT_HIPT_STATIC_CONFIG: HiptStaticDefaults = {
   autonomousBulkMode: false,
   autoSaveArrears: false,
   autoSubmitAfterArrear: false,
+  autoSaveEditArrears: false,
+  editArrearPin: '',
   submitRemarks: 'Verified and submitted',
   autoCueNextOnNewForm: true,
   groupByPropertyNo: true,
@@ -300,6 +304,7 @@ export const HIPT_DROPDOWN_CATALOG = {
   buildingTypesByClassification: {
     Residential: [
       'House',
+      'Demolished / Under Construction',
       'Rubber Work / Rubber Factory',
       'Hostel-Private',
       'Open Land',
