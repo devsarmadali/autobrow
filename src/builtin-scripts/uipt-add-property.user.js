@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Add Property Quick Fill
 // @namespace    autobrow
-// @version      1.2.0
+// @version      1.2.1
 // @author       Autobrow
 // @description  On the Add Property form: fills District to Block, opens the owner and occupier panels with real mouse clicks, sets owner DOB / share / CNIC, year of construction and remarks. Auto on page load or manual. You press Save.
 // @match        http://116.0.52.52:82/Property/AddProperty*
@@ -578,9 +578,9 @@
 
     function abAttachDrag(target, handle, storageKey) {
         const margin = 8;
-        let active = false, dragging = false, sx = 0, sy = 0, il = 0, it = 0, pid = null;
+        let active = false, dragging = false, sx = 0, sy = 0, il = 0, it = 0, pid = null, anchor = null;
 
-        function clamp(l, t) {
+        function applyTop(l, t) {
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
@@ -596,11 +596,54 @@
             return { left: Math.round(cl), top: Math.round(ct) };
         }
 
+        function applyAnchor(a) {
+            const r = target.getBoundingClientRect();
+            const w = r.width || 272;
+            const h = r.height || 64;
+            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
+            const maxE = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const cl = Math.min(maxL, Math.max(margin, a.left));
+            target.style.left = Math.round(cl) + 'px';
+            target.style.right = 'auto';
+            target.style.transform = 'none';
+            if (a.anchorY === 'bottom') {
+                const cb = Math.min(maxE, Math.max(margin, a.bottom != null ? a.bottom : margin));
+                target.style.bottom = Math.round(cb) + 'px';
+                target.style.top = 'auto';
+            } else {
+                const ct = Math.min(maxE, Math.max(margin, a.top != null ? a.top : margin));
+                target.style.top = Math.round(ct) + 'px';
+                target.style.bottom = 'auto';
+            }
+        }
+
+        function commitAnchor(l, t) {
+            const r = target.getBoundingClientRect();
+            const w = r.width || 272;
+            const h = r.height || 64;
+            const maxL = Math.max(margin, window.innerWidth - Math.min(w, window.innerWidth - margin * 2) - margin);
+            const maxT = Math.max(margin, window.innerHeight - Math.min(h, window.innerHeight - margin * 2) - margin);
+            const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
+            const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
+            const isBottomHalf = ct + h / 2 >= window.innerHeight / 2;
+            anchor = isBottomHalf
+                ? { left: cl, bottom: Math.round(Math.max(margin, window.innerHeight - (ct + h))), anchorY: 'bottom' }
+                : { left: cl, top: ct, anchorY: 'top' };
+            applyAnchor(anchor);
+            return anchor;
+        }
+
         function restore() {
             const saved = store.get(storageKey, null);
-            if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
-                clamp(saved.left, saved.top);
+            if (!saved || typeof saved.left !== 'number') return;
+            if (saved.anchorY === 'bottom' && typeof saved.bottom === 'number') {
+                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+            } else if (typeof saved.top === 'number') {
+                anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+            } else if (typeof saved.bottom === 'number') {
+                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
             }
+            if (anchor) applyAnchor(anchor);
         }
 
         function onMove(e) {
@@ -612,7 +655,7 @@
                 dragging = true;
                 handle.classList.add('dragging');
             }
-            clamp(il + dx, it + dy);
+            applyTop(il + dx, it + dy);
         }
 
         function onUp() {
@@ -624,7 +667,7 @@
                 handle.classList.remove('dragging');
                 const l = parseFloat(target.style.left), t = parseFloat(target.style.top);
                 if (Number.isFinite(l) && Number.isFinite(t)) {
-                    store.set(storageKey, clamp(l, t));
+                    store.set(storageKey, commitAnchor(l, t));
                 }
             }
             if (pid !== null && handle.releasePointerCapture) {
@@ -657,6 +700,7 @@
 
         handle.addEventListener('dblclick', function (e) {
             if (e.target.closest('button, input, select, textarea, a, [role="tab"]')) return;
+            anchor = null;
             target.style.left = '';
             target.style.top = '';
             target.style.right = '';
@@ -665,20 +709,23 @@
             try { localStorage.removeItem(storageKey); } catch (err) { /* ignore */ }
         });
 
-        window.addEventListener('resize', function () {
-            if (!target.style.left && !target.style.top) return;
-            const l = parseFloat(target.style.left), t = parseFloat(target.style.top);
-            if (Number.isFinite(l) && Number.isFinite(t)) clamp(l, t);
-        }, { passive: true });
+        function clampCurrent() {
+            if (anchor) { applyAnchor(anchor); return; }
+            if (!target.style.left && !target.style.top && !target.style.bottom) return;
+            const l = parseFloat(target.style.left);
+            if (target.style.bottom && target.style.bottom !== 'auto' && target.style.top === 'auto') {
+                const b = parseFloat(target.style.bottom);
+                if (Number.isFinite(l) && Number.isFinite(b)) applyAnchor({ left: l, bottom: b, anchorY: 'bottom' });
+                return;
+            }
+            const t = parseFloat(target.style.top);
+            if (Number.isFinite(l) && Number.isFinite(t)) applyAnchor({ left: l, top: t, anchorY: 'top' });
+        }
+
+        window.addEventListener('resize', clampCurrent, { passive: true });
 
         restore();
-        return {
-            clamp: function () {
-                if (!target.style.left && !target.style.top) return;
-                const l = parseFloat(target.style.left), t = parseFloat(target.style.top);
-                if (Number.isFinite(l) && Number.isFinite(t)) clamp(l, t);
-            }
-        };
+        return { clamp: clampCurrent };
     }
 
     function abArmClose(btn, warnText) {
@@ -1470,6 +1517,7 @@
 
     function setOpen(open) {
         panel.classList.toggle('open', open);
+        abDrag.clamp();
         setTimeout(() => abDrag.clamp(), 320);
         const btn = $('toggleOpen');
         btn.setAttribute('aria-expanded', String(open));

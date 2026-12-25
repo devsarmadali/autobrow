@@ -1,8 +1,9 @@
 /**
  * Shared smooth drag-and-drop controller for floating HUDs, docks, and on-page widgets.
  * Supports pointer + mouse fallback, 5px click-vs-drag threshold, interactive-control guard,
- * viewport clamping (on drag, restore, resize, and toggle), localStorage persistence,
- * and double-click snap-back reset.
+ * smart top/bottom edge anchoring (so bottom-half panels expand upward and collapse cleanly
+ * back to their exact dragged bottom position), viewport clamping (on drag, restore, resize,
+ * and expand/collapse), localStorage persistence, and double-click snap-back reset.
  */
 
 export interface DraggableOptions {
@@ -24,7 +25,9 @@ export interface DraggableController {
 
 interface SavedPosition {
   left: number;
-  top: number;
+  top?: number;
+  bottom?: number;
+  anchorY?: 'top' | 'bottom';
 }
 
 const INTERACTIVE_SELECTOR =
@@ -36,14 +39,21 @@ function readSavedPosition(key?: string): SavedPosition | null {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.left !== 'number' || !Number.isFinite(parsed.left)) {
+      return null;
+    }
     if (
-      parsed &&
-      typeof parsed.left === 'number' &&
-      typeof parsed.top === 'number' &&
-      Number.isFinite(parsed.left) &&
-      Number.isFinite(parsed.top)
+      parsed.anchorY === 'bottom' &&
+      typeof parsed.bottom === 'number' &&
+      Number.isFinite(parsed.bottom)
     ) {
-      return { left: parsed.left, top: parsed.top };
+      return { left: parsed.left, bottom: parsed.bottom, anchorY: 'bottom' };
+    }
+    if (typeof parsed.top === 'number' && Number.isFinite(parsed.top)) {
+      return { left: parsed.left, top: parsed.top, anchorY: 'top' };
+    }
+    if (typeof parsed.bottom === 'number' && Number.isFinite(parsed.bottom)) {
+      return { left: parsed.left, bottom: parsed.bottom, anchorY: 'bottom' };
     }
   } catch {}
   return null;
@@ -52,7 +62,19 @@ function readSavedPosition(key?: string): SavedPosition | null {
 function savePosition(key: string | undefined, pos: SavedPosition): void {
   if (!key || typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(key, JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) }));
+    const payload: SavedPosition =
+      pos.anchorY === 'bottom'
+        ? {
+            left: Math.round(pos.left),
+            bottom: Math.round(pos.bottom ?? 0),
+            anchorY: 'bottom',
+          }
+        : {
+            left: Math.round(pos.left),
+            top: Math.round(pos.top ?? 0),
+            anchorY: 'top',
+          };
+    localStorage.setItem(key, JSON.stringify(payload));
   } catch {}
 }
 
@@ -99,6 +121,7 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
   let lastDragEndedAt = 0;
   let activePointerId: number | null = null;
   let prevUserSelect = '';
+  let anchorState: SavedPosition | null = null;
 
   const getViewportSize = () => ({
     vw: typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 1280,
@@ -112,14 +135,22 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
         return r;
       }
     }
+    const { vh } = getViewportSize();
     const left = parseFloat(target.style?.left || '0') || 0;
-    const top = parseFloat(target.style?.top || '0') || 0;
     const width = (target as any).offsetWidth || 260;
     const height = (target as any).offsetHeight || 60;
+    const topStyle = target.style?.top;
+    const bottomStyle = target.style?.bottom;
+    let top = 0;
+    if (topStyle && topStyle !== 'auto') {
+      top = parseFloat(topStyle) || 0;
+    } else if (bottomStyle && bottomStyle !== 'auto') {
+      top = vh - height - (parseFloat(bottomStyle) || 0);
+    }
     return { left, top, width, height, right: left + width, bottom: top + height };
   };
 
-  const applyClampedPosition = (left: number, top: number): SavedPosition => {
+  const applyTopPosition = (left: number, top: number) => {
     const { vw, vh } = getViewportSize();
     const rect = getTargetRect();
     const width = rect.width || 0;
@@ -138,23 +169,92 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
       target.style.bottom = 'auto';
       target.style.transform = 'none';
     }
-    return { left: clampedLeft, top: clampedTop };
+  };
+
+  const applyAnchor = (anchor: SavedPosition): void => {
+    const { vw, vh } = getViewportSize();
+    const rect = getTargetRect();
+    const width = rect.width || 0;
+    const height = rect.height || 0;
+
+    const maxLeft = Math.max(margin, vw - Math.min(width, vw - margin * 2) - margin);
+    const maxEdge = Math.max(margin, vh - Math.min(height, vh - margin * 2) - margin);
+    const clampedLeft = Math.min(maxLeft, Math.max(margin, anchor.left));
+
+    if (!target.style) return;
+    target.style.left = `${Math.round(clampedLeft)}px`;
+    target.style.right = 'auto';
+    target.style.transform = 'none';
+
+    if (anchor.anchorY === 'bottom') {
+      const clampedBottom = Math.min(maxEdge, Math.max(margin, anchor.bottom ?? margin));
+      target.style.bottom = `${Math.round(clampedBottom)}px`;
+      target.style.top = 'auto';
+    } else {
+      const clampedTop = Math.min(maxEdge, Math.max(margin, anchor.top ?? margin));
+      target.style.top = `${Math.round(clampedTop)}px`;
+      target.style.bottom = 'auto';
+    }
+  };
+
+  const commitAnchorFromRect = (left: number, top: number): SavedPosition => {
+    const { vw, vh } = getViewportSize();
+    const rect = getTargetRect();
+    const width = rect.width || 0;
+    const height = rect.height || 0;
+
+    const maxLeft = Math.max(margin, vw - Math.min(width, vw - margin * 2) - margin);
+    const maxTop = Math.max(margin, vh - Math.min(height, vh - margin * 2) - margin);
+
+    const clampedLeft = Math.round(Math.min(maxLeft, Math.max(margin, left)));
+    const clampedTop = Math.round(Math.min(maxTop, Math.max(margin, top)));
+
+    // Anchor to whichever vertical edge the panel sits closest to so expanding/collapsing
+    // grows away from that edge and always returns to the exact dragged spot.
+    const isBottomHalf = clampedTop + height / 2 >= vh / 2;
+    const nextAnchor: SavedPosition = isBottomHalf
+      ? {
+          left: clampedLeft,
+          bottom: Math.round(Math.max(margin, vh - (clampedTop + height))),
+          anchorY: 'bottom',
+        }
+      : {
+          left: clampedLeft,
+          top: clampedTop,
+          anchorY: 'top',
+        };
+
+    anchorState = nextAnchor;
+    applyAnchor(nextAnchor);
+    return nextAnchor;
   };
 
   const clampToViewport = () => {
     if (!target.style) return;
-    if (!target.style.left && !target.style.top) return;
+    if (anchorState) {
+      applyAnchor(anchorState);
+      return;
+    }
+    if (!target.style.left && !target.style.top && !target.style.bottom) return;
     const left = parseFloat(target.style.left);
+    if (target.style.bottom && target.style.bottom !== 'auto' && target.style.top === 'auto') {
+      const bottom = parseFloat(target.style.bottom);
+      if (Number.isFinite(left) && Number.isFinite(bottom)) {
+        applyAnchor({ left, bottom, anchorY: 'bottom' });
+        return;
+      }
+    }
     const top = parseFloat(target.style.top);
     if (Number.isFinite(left) && Number.isFinite(top)) {
-      applyClampedPosition(left, top);
+      applyAnchor({ left, top, anchorY: 'top' });
     } else {
       const rect = getTargetRect();
-      applyClampedPosition(rect.left, rect.top);
+      applyAnchor({ left: rect.left, top: rect.top, anchorY: 'top' });
     }
   };
 
   const resetPosition = () => {
+    anchorState = null;
     clearSavedPosition(storageKey);
     if (target.style) {
       target.style.left = '';
@@ -166,10 +266,11 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
     resetStyles?.();
   };
 
-  // Restore saved coordinates immediately
+  // Restore saved coordinates immediately using intended anchor edge
   const saved = readSavedPosition(storageKey);
   if (saved) {
-    applyClampedPosition(saved.left, saved.top);
+    anchorState = saved;
+    applyAnchor(saved);
   }
 
   if (handle.style) {
@@ -192,7 +293,7 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
       if (handle.style) handle.style.cursor = 'grabbing';
       onDragStateChange?.(true);
     }
-    applyClampedPosition(initialLeft + dx, initialTop + dy);
+    applyTopPosition(initialLeft + dx, initialTop + dy);
   };
 
   const finishDrag = () => {
@@ -206,8 +307,8 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
       const left = parseFloat(target.style?.left || '');
       const top = parseFloat(target.style?.top || '');
       if (Number.isFinite(left) && Number.isFinite(top)) {
-        const clamped = applyClampedPosition(left, top);
-        savePosition(storageKey, clamped);
+        const committed = commitAnchorFromRect(left, top);
+        savePosition(storageKey, committed);
       }
       onDragStateChange?.(false);
     }

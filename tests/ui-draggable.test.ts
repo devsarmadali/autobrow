@@ -4,19 +4,35 @@ import { makeElementDraggable } from '../src/utils/ui-draggable';
 function createMockElement(tag: string, rect = { left: 800, top: 500, width: 280, height: 120 }) {
   const listeners = new Map<string, Array<{ fn: Function; capture: boolean }>>();
   const attrs = new Map<string, string>();
+  let currentHeight = rect.height;
   const el: any = {
     tagName: tag.toUpperCase(),
     style: {} as Record<string, string>,
     offsetWidth: rect.width,
-    offsetHeight: rect.height,
-    getBoundingClientRect: () => ({
-      left: parseFloat(el.style.left) || rect.left,
-      top: parseFloat(el.style.top) || rect.top,
-      width: rect.width,
-      height: rect.height,
-      right: (parseFloat(el.style.left) || rect.left) + rect.width,
-      bottom: (parseFloat(el.style.top) || rect.top) + rect.height,
-    }),
+    get offsetHeight() {
+      return currentHeight;
+    },
+    setHeight(h: number) {
+      currentHeight = h;
+    },
+    getBoundingClientRect: () => {
+      const vh = (globalThis as any).window?.innerHeight ?? 800;
+      const left = el.style.left && el.style.left !== 'auto' ? parseFloat(el.style.left) : rect.left;
+      let top = rect.top;
+      if (el.style.top && el.style.top !== 'auto') {
+        top = parseFloat(el.style.top);
+      } else if (el.style.bottom && el.style.bottom !== 'auto') {
+        top = vh - currentHeight - parseFloat(el.style.bottom);
+      }
+      return {
+        left,
+        top,
+        width: rect.width,
+        height: currentHeight,
+        right: left + rect.width,
+        bottom: top + currentHeight,
+      };
+    },
     setAttribute: (k: string, v: string) => attrs.set(k, v),
     getAttribute: (k: string) => attrs.get(k) ?? null,
     contains: (node: any) => node === el || node?._parent === el,
@@ -90,7 +106,6 @@ describe('makeElementDraggable', () => {
     const handle = createMockElement('div');
     const ctrl = makeElementDraggable({ target, handle, storageKey: 'pos_test_1' });
 
-    // Interactive button target never starts a drag
     const btn = createMockElement('button');
     btn._parent = handle;
     handle.dispatch('pointerdown', { target: btn, button: 0, clientX: 820, clientY: 510, pointerId: 1 });
@@ -98,7 +113,6 @@ describe('makeElementDraggable', () => {
     (globalThis as any).window.dispatch('pointerup');
     expect(target.style.left).toBeUndefined();
 
-    // Small 2px jitter is treated as click, not drag
     handle.dispatch('pointerdown', { button: 0, clientX: 820, clientY: 510, pointerId: 1 });
     (globalThis as any).window.dispatch('pointermove', { clientX: 822, clientY: 511, pointerId: 1 });
     (globalThis as any).window.dispatch('pointerup');
@@ -107,7 +121,7 @@ describe('makeElementDraggable', () => {
     ctrl.destroy();
   });
 
-  it('drags smoothly, clamps to viewport, persists position, re-clamps on resize, and resets on dblclick', () => {
+  it('drags smoothly, clamps to viewport, persists top anchor, re-clamps on resize, and resets on dblclick', () => {
     const target = createMockElement('div', { left: 800, top: 500, width: 280, height: 120 });
     const handle = createMockElement('div');
     const onState = vi.fn();
@@ -125,17 +139,15 @@ describe('makeElementDraggable', () => {
     expect(onState).toHaveBeenCalledWith(true);
     expect(onState).toHaveBeenCalledWith(false);
     expect(target.style.left).toBe('100px');
-    expect(target.style.top).toBe('8px'); // clamped to top margin
+    expect(target.style.top).toBe('8px');
     expect(target.style.right).toBe('auto');
     expect(target.style.bottom).toBe('auto');
     expect(ctrl.wasRecentlyDragged()).toBe(true);
 
     const saved = JSON.parse(lsStore.get('pos_test_2') || '{}');
-    expect(saved).toEqual({ left: 100, top: 8 });
+    expect(saved).toEqual({ left: 100, top: 8, anchorY: 'top' });
 
-    // Viewport shrinks smaller than current position -> re-clamps
-    target.style.left = '900px';
-    target.style.top = '650px';
+    // Viewport shrinks smaller than current position -> re-clamps while keeping intended anchor
     (globalThis as any).window.innerWidth = 600;
     (globalThis as any).window.innerHeight = 400;
     (globalThis as any).window.dispatch('resize');
@@ -147,6 +159,61 @@ describe('makeElementDraggable', () => {
     expect(target.style.left).toBe('');
     expect(target.style.top).toBe('');
     expect(lsStore.has('pos_test_2')).toBe(false);
+    ctrl.destroy();
+  });
+
+  it('anchors bottom-half panels by CSS bottom so expanding grows upward and collapsing returns to exact bottom spot', () => {
+    const target = createMockElement('div', { left: 800, top: 650, width: 320, height: 90 });
+    const handle = createMockElement('div');
+    const ctrl = makeElementDraggable({ target, handle, storageKey: 'pos_bottom_test' });
+
+    // Drag collapsed panel in bottom half (top = 680, height = 90 -> bottom = 30px from bottom edge)
+    handle.dispatch('pointerdown', { button: 0, clientX: 820, clientY: 660, pointerId: 1 });
+    (globalThis as any).window.dispatch('pointermove', { clientX: 120, clientY: 690, pointerId: 1 });
+    (globalThis as any).window.dispatch('pointerup');
+
+    expect(target.style.top).toBe('auto');
+    expect(target.style.bottom).toBe('30px');
+    expect(JSON.parse(lsStore.get('pos_bottom_test') || '{}')).toEqual({
+      left: 100,
+      bottom: 30,
+      anchorY: 'bottom',
+    });
+
+    // Expand panel tall (height: 620) -> grows upward from bottom: 30px
+    target.setHeight(620);
+    ctrl.clampToViewport();
+    expect(target.style.top).toBe('auto');
+    expect(target.style.bottom).toBe('30px');
+
+    // Collapse back (height: 90) -> remains right at bottom: 30px, NEVER jumps to top
+    target.setHeight(90);
+    ctrl.clampToViewport();
+    expect(target.style.top).toBe('auto');
+    expect(target.style.bottom).toBe('30px');
+    ctrl.destroy();
+  });
+
+  it('restores original top position when a mid-screen top-half panel collapses after temporary clamp', () => {
+    const target = createMockElement('div', { left: 100, top: 260, width: 320, height: 90 });
+    const handle = createMockElement('div');
+    const ctrl = makeElementDraggable({ target, handle, storageKey: 'pos_mid_test' });
+
+    // Drag to top = 300 (center = 345 < 400 -> top-anchored)
+    handle.dispatch('pointerdown', { button: 0, clientX: 120, clientY: 270, pointerId: 1 });
+    (globalThis as any).window.dispatch('pointermove', { clientX: 120, clientY: 310, pointerId: 1 });
+    (globalThis as any).window.dispatch('pointerup');
+    expect(target.style.top).toBe('300px');
+
+    // Expand very tall (height: 680) -> temporarily nudged up to fit viewport (800 - 680 - 8 = 112px)
+    target.setHeight(680);
+    ctrl.clampToViewport();
+    expect(target.style.top).toBe('112px');
+
+    // Collapse back (height: 90) -> cleanly returns to originally dragged top: 300px!
+    target.setHeight(90);
+    ctrl.clampToViewport();
+    expect(target.style.top).toBe('300px');
     ctrl.destroy();
   });
 
