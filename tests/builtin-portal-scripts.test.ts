@@ -20,13 +20,13 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     await storage.remove('autobrow_migration_v13_done');
   });
 
-  it('registers all 11 built-in portal scripts with valid metadata and files on disk', () => {
-    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(11);
-    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(11);
+  it('registers all 12 built-in portal scripts with valid metadata and files on disk', () => {
+    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(12);
+    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(12);
 
     const enabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => s.enabled).length;
     const disabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => !s.enabled).length;
-    expect(enabledCount).toBe(7);
+    expect(enabledCount).toBe(8);
     expect(disabledCount).toBe(4);
 
     expect(getBuiltinPortalEntry('builtin-pt10-combined')?.defaultEnabled).toBe(false);
@@ -60,6 +60,19 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       doesScriptMatchUrl(
         byId('builtin-uipt-pt5-challan'),
         'http://116.0.52.52:9999/Property/SearchPropertyETI'
+      )
+    ).toBe(false);
+
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-print-challan'),
+        'http://116.0.52.52:82/PT10/SearchIssuedPT10'
+      )
+    ).toBe(true);
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-print-challan'),
+        'http://116.0.52.52:9999/PT10/SearchIssuedPT10'
       )
     ).toBe(false);
 
@@ -145,6 +158,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
   it('ensures v1.8.3 draggable UI, theme-awareness, non-blocking close, and SPA route hook upgrades across built-in scripts', () => {
     const panelIds = [
       'builtin-uipt-pt5-challan',
+      'builtin-uipt-print-challan',
       'builtin-sf-print-challan',
       'builtin-sf-search-unissued',
       'builtin-uipt-add-property',
@@ -397,5 +411,127 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     const afterBulk = await storage.getScripts();
     expect(afterBulk.filter((s) => s.name === baseBuiltin.name).length).toBe(1);
     expect(afterBulk.find((s) => s.id === baseBuiltin.id)?.version).toBe('2.9.2');
+  });
+
+  it('aligns mode tabs, shrinks collapsed panel widths with transition, broadens SearchProperty, and upgrades Auto Adjust Challan', async () => {
+    const sfPrint = getBuiltinPortalEntry('builtin-sf-print-challan')!.code;
+    const sfSearch = getBuiltinPortalEntry('builtin-sf-search-unissued')!.code;
+    const npSubmit = getBuiltinPortalEntry('builtin-newproperty-submit')!.code;
+    const uiptPt5 = getBuiltinPortalEntry('builtin-uipt-pt5-challan')!;
+    const autoAdjust = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
+
+    // Mode tab order: By page / Auto on LEFT, By PIN / Manual on RIGHT
+    expect(sfPrint.indexOf('id="tab-page"')).toBeLessThan(sfPrint.indexOf('id="tab-pin"'));
+    expect(sfPrint).toContain('.panel[data-mode="pin"] .thumb');
+    expect(sfSearch.indexOf('id="tab-bulk"')).toBeLessThan(sfSearch.indexOf('id="tab-pin"'));
+    expect(npSubmit.indexOf('role="tab" data-mode="auto"')).toBeLessThan(npSubmit.indexOf('role="tab" data-mode="manual"'));
+    expect(npSubmit).toContain('.panel[data-mode="manual"] .thumb');
+
+    // Compact collapsed width < expanded .panel.open width with width transition across all 8 collapsible panels
+    const panelSpecs: Array<[string, number, number]> = [
+      ['builtin-sf-print-challan', 206, 272],
+      ['builtin-sf-search-unissued', 206, 272],
+      ['builtin-uipt-pt5-challan', 206, 272],
+      ['builtin-uipt-print-challan', 206, 272],
+      ['builtin-newproperty-submit', 206, 284],
+      ['builtin-uipt-dc-value', 206, 272],
+      ['builtin-uipt-add-property', 218, 256],
+      ['builtin-hipt-add-property', 218, 268],
+      ['builtin-hipt-owner-occupier', 218, 268],
+    ];
+    for (const [id, collapsedW, openW] of panelSpecs) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain(`width: ${collapsedW}px`);
+      expect(code).toContain(`.panel.open { width: ${openW}px; }`);
+      expect(code).toContain('transition: width .26s');
+      expect(code).toContain("anchorX: 'right'");
+    }
+
+    // uipt-pt5-challan matches both SearchProperty and SearchPropertyETI variants
+    expect(
+      doesScriptMatchUrl(uiptPt5.script, 'http://116.0.52.52:82/Property/SearchPropertyETI')
+    ).toBe(true);
+    expect(
+      doesScriptMatchUrl(uiptPt5.script, 'http://116.0.52.52:82/Property/SearchProperty')
+    ).toBe(true);
+    expect(uiptPt5.code).toContain('AB_ROUTE_RE = /^\\/Property\\/SearchProperty/i;');
+
+    // uipt-auto-adjust-pt5 exposes Stop + Current Year + Combined overrides guarded by challanIssued
+    for (const marker of [
+      'Current Year',
+      'Combined',
+      'ab-btn-stop',
+      'challanIssued',
+      'closeIssuanceModalIfOpen',
+      'autobrow:builtin-route-sync',
+    ]) {
+      expect(autoAdjust).toContain(marker);
+    }
+
+    // storage.getScripts() refreshes stale unmodified built-in even when @version matches, keeping enabled state
+    await storage.remove('autobrow_scripts');
+    await storage.remove('autobrow_migration_v189_done');
+    await storage.set('autobrow_scripts', [
+      {
+        ...uiptPt5.script,
+        enabled: false,
+        builtinUserModified: false,
+        code: `${uiptPt5.code}\n// stale pre-v1.8.6 copy`,
+      },
+    ]);
+    const refreshed = await storage.getScripts();
+    const gotPt5 = refreshed.find((s) => s.id === 'builtin-uipt-pt5-challan')!;
+    expect(gotPt5.enabled).toBe(false);
+    expect(isBuiltinPortalScriptUnmodified(gotPt5)).toBe(true);
+
+    // MIGRATION_V189 recovers a mistakenly flagged older Autobrow built-in while preserving enabled state
+    await storage.remove('autobrow_scripts');
+    await storage.remove('autobrow_migration_v189_done');
+    await storage.set('autobrow_scripts', [
+      {
+        ...uiptPt5.script,
+        version: '2.1.2',
+        enabled: true,
+        builtinUserModified: true,
+        code: uiptPt5.code.replace(uiptPt5.script.version, '2.1.2'),
+      },
+    ]);
+    const migrated189 = await storage.getScripts();
+    const recoveredPt5 = migrated189.find((s) => s.id === 'builtin-uipt-pt5-challan')!;
+    expect(recoveredPt5.enabled).toBe(true);
+    expect(recoveredPt5.version).toBe(uiptPt5.script.version);
+    expect(recoveredPt5.builtinUserModified).toBe(false);
+  });
+
+  it('uses adaptive waits, #wrap/Kendo busy checks, preserved realClick with #hdnPin verification, and zero network calls across UIPT scripts', () => {
+    const adaptiveIds = [
+      'builtin-uipt-pt5-challan',
+      'builtin-uipt-print-challan',
+      'builtin-newproperty-submit',
+    ];
+    for (const id of adaptiveIds) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain('waitAdaptive');
+      expect(code).toContain('isPortalBusy');
+      expect(code).toContain("getElementById('wrap')");
+      expect(code).toContain('realClick(');
+      expect(code).toContain("getElementById('hdnPin')");
+      expect(code).toMatch(/dataSource\.page|ds\.page\(/);
+      expect(code).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
+    }
+
+    const uiptPrint = getBuiltinPortalEntry('builtin-uipt-print-challan')!.code;
+    expect(uiptPrint.indexOf('id="tab-page"')).toBeLessThan(uiptPrint.indexOf('id="tab-pin"'));
+    expect(uiptPrint).toContain('.panel[data-mode="pin"] .thumb');
+
+    const autoAdjust = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
+    expect(autoAdjust).toContain('waitAdaptive');
+    expect(autoAdjust).toContain("getElementById('wrap')");
+    expect(autoAdjust).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
+    expect(autoAdjust).not.toContain('keepRevealing');
+
+    const dcValue = getBuiltinPortalEntry('builtin-uipt-dc-value')!.code;
+    expect(dcValue).toContain("getElementById('wrap')");
+    expect(dcValue).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
   });
 });

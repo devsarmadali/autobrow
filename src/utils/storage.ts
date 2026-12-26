@@ -29,6 +29,7 @@ const STORAGE_KEYS = {
   DATASETS: 'autobrow_datasets',
   MIGRATION_V13: 'autobrow_migration_v13_done',
   MIGRATION_V166: 'autobrow_migration_v166_done',
+  MIGRATION_V189: 'autobrow_migration_v189_done',
   BLOCKED_ELEMENTS: ELEMENT_BLOCKER_STORAGE_KEY,
   DELETED_BLOCKED_ELEMENTS: ELEMENT_BLOCKER_DELETED_KEY,
 };
@@ -49,6 +50,7 @@ export function isStarterTemplateScript(script: Pick<UserScript, 'id'>): boolean
 }
 
 export interface ExtensionSettings {
+  scriptsEnabled?: boolean;
   showBadgeCount: boolean;
   developerModeNoticeDismissed: boolean;
   theme: 'dark' | 'light' | 'system';
@@ -71,6 +73,7 @@ export interface ExtensionSettings {
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
+  scriptsEnabled: true,
   showBadgeCount: true,
   developerModeNoticeDismissed: false,
   theme: 'light',
@@ -566,6 +569,11 @@ class ExtensionStorage {
       }
     }
 
+    const migratedV189 = await this.get<boolean>(STORAGE_KEYS.MIGRATION_V189, false);
+    if (!migratedV189) {
+      await this.set(STORAGE_KEYS.MIGRATION_V189, true);
+    }
+
     const missingBuiltins: UserScript[] = [];
     for (const builtin of BUILTIN_PORTAL_SCRIPTS) {
       const existingIdx = working.findIndex((s) => s.id === builtin.id);
@@ -573,11 +581,22 @@ class ExtensionStorage {
         const existing = working[existingIdx];
         const verCmp = compareScriptVersions(builtin.version, existing.version);
         const isLegacyNs = hasLegacyThirdPartyNamespace(existing);
+        const isAutobrowOfficial =
+          existing.namespace === 'autobrow' && existing.author === 'Autobrow';
+        const unmodifiedStale =
+          existing.builtinUserModified !== true &&
+          (verCmp > 0 || (verCmp === 0 && !isBuiltinPortalScriptUnmodified(existing)));
+        const migrateStaleFlagged =
+          !migratedV189 &&
+          existing.builtinUserModified === true &&
+          isAutobrowOfficial &&
+          verCmp > 0;
 
         if (
           (isLegacyNs && verCmp > 0) ||
           (isLegacyNs && verCmp === 0 && (existing.updatedAt || 0) <= builtin.updatedAt) ||
-          (verCmp > 0 && existing.builtinUserModified !== true && !isLegacyNs)
+          (unmodifiedStale && !isLegacyNs) ||
+          migrateStaleFlagged
         ) {
           working[existingIdx] = {
             ...builtin,

@@ -204,6 +204,12 @@ export default defineBackground(() => {
 async function updateTabBadge(tabId: number, url: string) {
   try {
     const settings = await storage.getSettings();
+    if (settings.scriptsEnabled === false) {
+      await setActionBadgeText({ text: 'OFF', tabId });
+      await setActionBadgeBackgroundColor('#64748b', tabId);
+      await setActionBadgeTextColor('#ffffff', tabId);
+      return;
+    }
     if (!settings.showBadgeCount) {
       await setActionBadgeText({ text: '', tabId });
       return;
@@ -243,12 +249,15 @@ async function handleMessage(
         storage.getSettings(),
         loadZoomProfilesConfig(),
       ]);
-      const matched = allScripts.filter(
-        (s) =>
-          s.enabled &&
-          (settings.enableStarterScripts || !isStarterTemplateScript(s)) &&
-          doesScriptMatchUrl(s, message.url)
-      );
+      const scriptsEnabled = settings.scriptsEnabled !== false;
+      const matched = scriptsEnabled
+        ? allScripts.filter(
+            (s) =>
+              s.enabled &&
+              (settings.enableStarterScripts || !isStarterTemplateScript(s)) &&
+              doesScriptMatchUrl(s, message.url)
+          )
+        : [];
       if (activeRecordingCached === null) {
         const sess = await storage.get<any>('autobrow_active_recording_session', null);
         activeRecordingCached = !!sess?.isRecording;
@@ -256,6 +265,7 @@ async function handleMessage(
       const matchedZoom = resolveZoomForUrl(message.url, zoomCfg);
       return {
         scripts: matched,
+        scriptsEnabled,
         hasActiveRecording: activeRecordingCached,
         excelAutoMount: Boolean(settings.excelBatchAutoMount),
         hiptAutoMount: Boolean(settings.hiptHudAutoMount),
@@ -547,6 +557,20 @@ async function handleMessage(
       };
     }
 
+    case 'BROADCAST_SCRIPTS_ENABLED': {
+      const enabled = Boolean(message.enabled);
+      await syncUserScriptsWithChrome();
+      const allTabs = await queryTabs({});
+      for (const tab of allTabs) {
+        if (!tab.id || !tab.url || !tab.url.startsWith('http')) continue;
+        if (tab.active) {
+          await updateTabBadge(tab.id, tab.url);
+        }
+        sendTabMessage(tab.id, { type: 'SCRIPTS_ENGINE_TOGGLED', enabled });
+      }
+      return { success: true, enabled };
+    }
+
     case 'GET_USERSCRIPTS_STATUS': {
       const stored = await storage.get<UserScriptsSyncStatus | null>(
         USERSCRIPTS_STATUS_STORAGE_KEY,
@@ -772,6 +796,19 @@ async function syncUserScriptsWithChrome(): Promise<UserScriptsSyncStatus | null
       storage.getScripts(),
       storage.getSettings(),
     ]);
+
+    if (settings.scriptsEnabled === false) {
+      if (typeof userScriptsApi.unregister === 'function') {
+        await userScriptsApi.unregister().catch(() => {});
+      }
+      return await persistStatus({
+        available: true,
+        registeredCount: 0,
+        totalEnabled: 0,
+        failedScripts: [],
+        updatedAt: Date.now(),
+      });
+    }
 
     const enabledScripts = scripts.filter(
       (s) =>

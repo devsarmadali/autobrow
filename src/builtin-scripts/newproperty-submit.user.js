@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         NewProperty: Submit by PIN (Manual / Auto)
 // @namespace    autobrow
-// @version      1.1.2
+// @version      1.3.0
 // @author       Autobrow
-// @description  Newly Added Properties Search: extract PINs, then search each PIN, open the row Action menu and Submit. Manual (first PIN in table) or Auto (all PINs, resumes after reload).
+// @description  Newly Added Properties Search: extract PINs via Kendo pagination, then search each PIN with adaptive waits, real-click the row Action menu (verifying #hdnPin), and Submit. Manual or Auto with resume support.
 // @match        http://116.0.52.52:82/Property/NewProperty*
 // @run-at       document-idle
 // @grant        none
@@ -25,23 +25,20 @@
     // input id -> default (milliseconds unless noted)
     const FIELDS = {
         remarks: 'Verified and submitted after data entry review',
-        tSearch: 20000,   // max wait for results after Search
-        tMenu: 800,       // pause after opening the Action menu
-        tSubmit: 3000,    // pause after the remarks are submitted
-        tGap: 1500,       // between PINs
-        tPage: 1500,      // pause after changing grid page (extraction)
+        tBaseWait: 8000,  // normal wait for any portal step; exits early when ready
+        tMaxWait: 45000,  // ceiling while portal stays busy (extends in 5s steps)
+        tSettle: 250,     // short settle after step completes
+        tGap: 600,        // between PINs
         pinCol: ''        // optional: PIN column header text or 1-based number
     };
 
     const FIXED = {
-        initial: 1000,
-        afterClear: 2000,   // after Clear Filters
-        resume: 5000,       // wait after a page reload before continuing
-        element: 30000,
-        settle: 400,
+        initial: 400,
+        resume: 1500,       // brief pause after a page reload before continuing
+        element: 12000,
         windowClose: 30000
     };
-    const POLL = 250;
+    const POLL = 120;
     const LOG_LIMIT = 200;
     const MAX_PAGES = 500;
     const MIN_REMARKS = 13; // the page requires more than 12 characters
@@ -82,12 +79,19 @@
             --red:#b42318; --red-wash:#fde7e4; --focus:#2f6feb;
             --sans:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;
             --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
-            position: fixed; left: 20px; bottom: 20px; width: 284px; max-width: calc(100vw - 24px);
+            position: fixed; left: 20px; bottom: 20px; width: 206px; max-width: calc(100vw - 24px);
             background: var(--surface); color: var(--ink);
             border: 1px solid var(--line); border-radius: 16px;
             box-shadow: 0 1px 2px rgba(16,24,40,.06), 0 14px 34px -10px rgba(16,24,40,.28);
             font: 12.5px/1.4 var(--sans); z-index: 2147483647; overflow: hidden;
+            transition: width .26s cubic-bezier(.22,1,.36,1);
         }
+        .panel.open { width: 284px; }
+        .panel:not(.open) header { height: 40px; padding: 0 5px 0 10px; }
+        .panel:not(.open) .ttl { gap: 5px; }
+        .panel:not(.open) .ttl strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+        .panel:not(.open) .modes { padding: 0 10px 10px; }
+        .panel:not(.open) .tab { height: 26px; font-size: 11.5px; }
         button, input, textarea, summary { font: inherit; color: inherit; }
         button { cursor: pointer; }
         button:disabled, input:disabled, textarea:disabled { cursor: not-allowed; opacity: .55; }
@@ -128,7 +132,7 @@
 
         .tabs { position:relative; display:grid; grid-template-columns:1fr 1fr; padding:3px; background:var(--wash); border-radius:11px; }
         .thumb { position:absolute; top:3px; bottom:3px; left:3px; width:calc(50% - 3px); border-radius:8px; background:var(--ink); transition:transform .22s cubic-bezier(.3,.7,.2,1); }
-        .panel[data-mode="auto"] .thumb { transform:translateX(100%); }
+        .panel[data-mode="manual"] .thumb { transform:translateX(100%); }
         .tab { position:relative; z-index:1; height:28px; border:0; background:transparent; border-radius:8px; font-weight:600; font-size:12px; color:var(--ink-2); transition:color .18s; }
         .tab[aria-selected="true"] { color:#fff; }
         .panel[data-phase="running"] .tabs { pointer-events:none; opacity:.55; }
@@ -291,8 +295,8 @@
         <div class="modes">
             <div class="tabs" role="tablist" aria-label="Mode" id="tabs">
                 <span class="thumb"></span>
-                <button class="tab" role="tab" data-mode="manual" aria-selected="true" type="button">Manual</button>
                 <button class="tab" role="tab" data-mode="auto" aria-selected="false" type="button">Auto</button>
+                <button class="tab" role="tab" data-mode="manual" aria-selected="true" type="button">Manual</button>
             </div>
         </div>
 
@@ -326,13 +330,12 @@
                 </div>
 
                 <details class="timing">
-                    <summary>Timing <span class="unit">(milliseconds)</span></summary>
+                    <summary>Adaptive timing <span class="unit">(milliseconds)</span></summary>
                     <div class="grid2">
-                        <div class="field"><label for="tSearch">Results timeout</label><input id="tSearch" type="number" min="0" step="1000"></div>
-                        <div class="field"><label for="tMenu">After menu</label><input id="tMenu" type="number" min="0" step="100"></div>
-                        <div class="field"><label for="tSubmit">After submit</label><input id="tSubmit" type="number" min="0" step="500"></div>
-                        <div class="field"><label for="tGap">Between PINs</label><input id="tGap" type="number" min="0" step="500"></div>
-                        <div class="field"><label for="tPage">Next page</label><input id="tPage" type="number" min="0" step="500"></div>
+                        <div class="field"><label for="tBaseWait">Base wait</label><input id="tBaseWait" type="number" min="1000" step="500"></div>
+                        <div class="field"><label for="tMaxWait">Max wait</label><input id="tMaxWait" type="number" min="2000" step="1000"></div>
+                        <div class="field"><label for="tSettle">Settle</label><input id="tSettle" type="number" min="0" step="50"></div>
+                        <div class="field"><label for="tGap">Between PINs</label><input id="tGap" type="number" min="0" step="100"></div>
                     </div>
                 </details>
             </fieldset>
@@ -476,12 +479,18 @@
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxX = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
             const maxE = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
-            const cl = Math.min(maxL, Math.max(margin, a.left));
-            target.style.left = Math.round(cl) + 'px';
-            target.style.right = 'auto';
             target.style.transform = 'none';
+            if (a.anchorX === 'right') {
+                const cr = Math.min(maxX, Math.max(margin, a.right != null ? a.right : margin));
+                target.style.right = Math.round(cr) + 'px';
+                target.style.left = 'auto';
+            } else {
+                const cl = Math.min(maxX, Math.max(margin, a.left != null ? a.left : margin));
+                target.style.left = Math.round(cl) + 'px';
+                target.style.right = 'auto';
+            }
             if (a.anchorY === 'bottom') {
                 const cb = Math.min(maxE, Math.max(margin, a.bottom != null ? a.bottom : margin));
                 target.style.bottom = Math.round(cb) + 'px';
@@ -502,33 +511,39 @@
             const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
             const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
+            const isRightHalf = cl + w / 2 >= vw() / 2;
+            const xPart = isRightHalf
+                ? { right: Math.round(Math.max(margin, vw() - (cl + w))), anchorX: 'right' }
+                : { left: cl, anchorX: 'left' };
             const bottom = Math.round(Math.max(margin, vh() - (ct + h)));
             const upwardRoom = vh() - bottom - chromeH() - margin - 4;
             anchor = upwardRoom >= 180
-                ? { left: cl, bottom: bottom, anchorY: 'bottom' }
-                : { left: cl, top: ct, anchorY: 'top' };
+                ? Object.assign({}, xPart, { bottom: bottom, anchorY: 'bottom' })
+                : Object.assign({}, xPart, { top: ct, anchorY: 'top' });
             applyAnchor(anchor);
             return anchor;
         }
 
         function restore() {
             const saved = store.get(storageKey, null);
-            if (!saved || typeof saved.left !== 'number') return;
+            if (!saved || (typeof saved.left !== 'number' && typeof saved.right !== 'number')) return;
+            const xPart = saved.anchorX === 'right' && typeof saved.right === 'number'
+                ? { right: saved.right, anchorX: 'right' }
+                : { left: typeof saved.left === 'number' ? saved.left : margin, anchorX: 'left' };
             if (saved.anchorY === 'bottom' && typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             } else if (typeof saved.top === 'number') {
-                anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+                anchor = Object.assign({}, xPart, { top: saved.top, anchorY: 'top' });
                 if (!saved.anchorY || saved.top >= vh() * 0.35) {
-                    // Legacy top-anchored save: migrate to a bottom anchor so expand grows upward.
                     const estH = (target.isConnected && target.getBoundingClientRect().height) || 88;
                     const estBottom = Math.round(Math.max(margin, vh() - (saved.top + estH)));
                     if (vh() - estBottom - 88 - margin - 4 >= 180) {
-                        anchor = { left: Math.round(saved.left), bottom: estBottom, anchorY: 'bottom' };
+                        anchor = Object.assign({}, xPart, { bottom: estBottom, anchorY: 'bottom' });
                         store.set(storageKey, anchor);
                     }
                 }
             } else if (typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             }
             if (anchor) applyAnchor(anchor);
         }
@@ -794,7 +809,6 @@
     function log(message, type) {
         const line = `[${new Date().toLocaleTimeString()}] ${message}`;
         if (type === 'success' || type === 'warning' || type === 'error') abEmitLog(type === 'warning' ? 'warn' : type === 'error' ? 'error' : 'info', message);
-        console.log('[NP-SUBMIT]', line);
         const box = $('log');
         const entry = document.createElement('div');
         if (type) entry.className = type;
@@ -998,6 +1012,44 @@
         return null;
     }
 
+    function isPortalBusy() {
+        if (document.readyState !== 'complete') return true;
+        try {
+            if (window.jQuery && window.jQuery.active > 0) return true;
+        } catch (e) { /* ignore */ }
+        const wrap = document.getElementById('wrap');
+        if (wrap && isVisible(wrap)) return true;
+        const masks = document.querySelectorAll('.k-loading-mask, .k-loading-image');
+        for (let i = 0; i < masks.length; i++) {
+            if (isVisible(masks[i])) return true;
+        }
+        return false;
+    }
+
+    async function waitAdaptive(id, idx, label, baseMs, maxMs, pollFn, isBusyFn) {
+        const start = Date.now();
+        step = { idx: idx, start: start, deadline: start + baseMs };
+        V.sub = label;
+        paint();
+        for (;;) {
+            chk(id);
+            let result = null;
+            try { result = pollFn(); } catch (e) { result = null; }
+            if (result) return result;
+            const now = Date.now();
+            if (now >= step.deadline) {
+                const busy = isBusyFn ? isBusyFn() : isPortalBusy();
+                if (busy && now - start < maxMs) {
+                    step.deadline = Math.min(start + maxMs, now + 5000);
+                    V.sub = label + ' (portal busy…)';
+                } else {
+                    return null;
+                }
+            }
+            await wait(POLL);
+        }
+    }
+
     const until = (id, idx, label, poll, timeout) =>
         waitFor(id, timeout || FIXED.element, label, idx, () => {
             try { return poll(); } catch (e) { return null; }
@@ -1042,6 +1094,30 @@
     const fire = (el, types) => types.forEach(type =>
         el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }))
     );
+
+    // Real coordinate mouse click so Kendo selectable:"single" triggers onChange -> #hdnPin.
+    function realClick(el) {
+        el.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const r = el.getBoundingClientRect();
+        const opts = {
+            bubbles: true, cancelable: true, view: window, button: 0,
+            clientX: r.left + r.width / 2, clientY: r.top + r.height / 2
+        };
+        ['mousedown', 'mouseup', 'click'].forEach(type => el.dispatchEvent(new MouseEvent(type, opts)));
+    }
+
+    function readHiddenPin() {
+        const el = document.getElementById('hdnPin');
+        return el ? pinValue(el.value) : '';
+    }
+
+    function getGrid() {
+        try {
+            if (!window.jQuery) return null;
+            const el = pg('#grid');
+            return el ? window.jQuery(el).data('kendoGrid') || null : null;
+        } catch (e) { return null; }
+    }
 
     // ----- grid helpers -----
 
@@ -1146,31 +1222,49 @@
         search.click();
         log(`PIN ${pin}: Search clicked.`);
 
-        const rows = await until(id, 0, 'Waiting for results', () => filteredRows(pin), T.search);
+        const rows = await waitAdaptive(id, 0, 'Waiting for results', T.base, T.max,
+            () => (!isPortalBusy() ? filteredRows(pin) : null));
         if (!rows) {
             log(`PIN ${pin}: no matching row. Skipped.`, 'warning');
             return { ok: false, reason: 'no results' };
         }
         log(`PIN ${pin}: ${plural(rows.length, 'row')} found.`, 'success');
-        await pause(id, FIXED.settle, 'Verifying results', 0);
+        if (T.settle > 0) await pause(id, T.settle, 'Verifying results', 0);
 
-        // ----- open the Action menu on the row -----
+        // ----- open the Action menu on the row (preserve realClick for Kendo row selection) -----
         setItem(`PIN ${pin}`, 'Opening Action menu', 1);
         const row = rows[0];
         const trigger = actionTrigger(row);
         if (!trigger) throw new Error('Action button not found in the row.');
-        fire(trigger, ['mousedown', 'mouseup', 'click']);
-        let opened = await until(id, 1, 'Waiting for menu', menuVisible, 1500);
+        realClick(trigger);
+        let opened = await waitAdaptive(id, 1, 'Waiting for menu', Math.min(T.base, 3000), T.max, () => {
+            if (!menuVisible()) return null;
+            const hdnPin = readHiddenPin();
+            if (hdnPin && hdnPin !== pin) return null;
+            return true;
+        });
         if (!opened) {
+            const hdnPin = readHiddenPin();
+            if (menuVisible() && hdnPin && hdnPin !== pin) {
+                throw new Error(`Stale unit detected in #hdnPin ("${hdnPin}" != "${pin}"). Refusing submit.`);
+            }
             log('Menu did not open on click; trying right-click.', 'warning');
             row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, button: 2 }));
-            opened = await until(id, 1, 'Waiting for menu', menuVisible, 4000);
+            opened = await waitAdaptive(id, 1, 'Waiting for menu', 4000, T.max, () => {
+                if (!menuVisible()) return null;
+                const h = readHiddenPin();
+                return !h || h === pin;
+            });
         }
         if (!opened) throw new Error('Action menu did not open.');
-        await pause(id, T.menu, 'Menu open', 1);
+        if (T.settle > 0) await pause(id, T.settle, 'Menu open', 1);
 
         // ----- Submit -----
         setItem(`PIN ${pin}`, 'Clicking Submit', 2);
+        const hdnPinCheck = readHiddenPin();
+        if (hdnPinCheck && hdnPinCheck !== pin) {
+            throw new Error(`Refusing Submit: #hdnPin mismatch ("${hdnPinCheck}" != "${pin}").`);
+        }
         const submit = pg('#submit');
         if (!submit || !isVisible(submit)) {
             fire(document.body, ['mousedown', 'click']);
@@ -1181,11 +1275,11 @@
         submit.click();
         log(`PIN ${pin}: Submit clicked.`);
 
-        const outcome = await until(id, 2, 'Waiting for remarks', () => {
+        const outcome = await waitAdaptive(id, 2, 'Waiting for remarks', T.base, T.max, () => {
             if (isVisible(remarksBox())) return 'remarks';
             if (dcDialog()) return 'dc';
             return null;
-        }, FIXED.element);
+        });
         if (!outcome) throw new Error('Remarks window did not appear after Submit.');
 
         if (outcome === 'dc') {
@@ -1200,7 +1294,7 @@
             persist();
             chk(id);
             okBtn.click();
-            await pause(id, 2000, 'Alert accepted', 2);
+            await pause(id, Math.max(T.settle, 800), 'Alert accepted', 2);
 
             // still here: the page did not navigate away
             skipPin = null;
@@ -1220,9 +1314,10 @@
         confirmBtn.click();
         log(`PIN ${pin}: remarks submitted.`);
 
-        const closed = await until(id, 3, 'Waiting for window to close', () => !isVisible(remarksBox()) || null, FIXED.windowClose);
+        const closed = await waitAdaptive(id, 3, 'Waiting for submit to finish', T.base, FIXED.windowClose,
+            () => !isVisible(remarksBox()) && !isPortalBusy());
         if (!closed) throw new Error('Remarks window did not close (check the remarks length).');
-        await pause(id, T.submit, 'Waiting for submit to finish', 3);
+        if (T.settle > 0) await pause(id, T.settle, 'Submitted', 3);
         dismissInfoDialogs();
 
         inflight = null;
@@ -1241,22 +1336,30 @@
     }
 
     function timings() {
-        return { search: num('tSearch'), menu: num('tMenu'), submit: num('tSubmit'), gap: num('tGap'), page: num('tPage') };
+        const base = num('tBaseWait');
+        return { base, max: Math.max(num('tMaxWait'), base), settle: num('tSettle'), gap: num('tGap') };
     }
 
     // =====================================================
     // MODE: MANUAL (first PIN in the table)
     // =====================================================
 
-    // clicks Search and waits until the grid has rows (used by both modes)
+    // clicks Search and waits dynamically until the grid has rows (skips redundant Clear when already clean)
     async function searchAndWait(id, T, label) {
-        setItem(label, 'Clearing filters', 0);
-        const clear = await until(id, 0, 'Finding Clear Filters', () => usable(pg('#btnClear')));
-        if (!clear) throw new Error('Clear Filters button not found.');
-        chk(id);
-        clear.click();
-        log('Clear Filters clicked.');
-        await pause(id, FIXED.afterClear, 'Filters cleared', 0);
+        const txtPin = pg('#txtPin');
+        const hasFiltersOrRows = (txtPin && pinValue(txtPin.value) !== '') || gridRows().length > 0;
+        if (hasFiltersOrRows) {
+            setItem(label, 'Clearing filters', 0);
+            const clear = usable(pg('#btnClear'));
+            if (clear) {
+                chk(id);
+                clear.click();
+                log('Clear Filters clicked.');
+                await waitAdaptive(id, 0, 'Clearing filters', T.base, T.max,
+                    () => !isPortalBusy() && (!txtPin || !pinValue(txtPin.value)));
+                if (T.settle > 0) await pause(id, T.settle, 'Filters cleared', 0);
+            }
+        }
 
         setItem(label, 'Searching', 0);
         const search = await until(id, 0, 'Finding Search', () => usable(pg('#btnSearch')));
@@ -1264,9 +1367,10 @@
         chk(id);
         search.click();
         log('Search clicked.');
-        await pause(id, 1500, 'Loading results', 0);
-        const ok = await until(id, 0, 'Waiting for results', () => gridRows().length ? true : null, T.search);
+        const ok = await waitAdaptive(id, 0, 'Waiting for results', T.base, T.max,
+            () => !isPortalBusy() && gridRows().length > 0);
         if (!ok) throw new Error('No results after Search. Check your filters.');
+        if (T.settle > 0) await pause(id, T.settle, 'Results ready', 0);
         log(`Results loaded: ${plural(gridRows().length, 'row')}.`, 'success');
     }
 
@@ -1324,16 +1428,40 @@
             paint();
             log(`Extraction: page ${pages} read, ${plural(seen.size, 'PIN')} so far.`);
 
-            const next = nextPageButton();
-            if (!next) break;
+            const grid = getGrid();
+            const ds = grid && grid.dataSource;
+            const totalPages = ds && typeof ds.totalPages === 'function' ? ds.totalPages() : 0;
+            const nextPage = pages + 1;
             const firstPin = pins[0];
-            next.click();
-            const changed = await until(id, 0, 'Loading next page', () => {
-                const now = pagePins();
-                return now.length && now[0] !== firstPin ? true : null;
-            }, T.search);
-            if (!changed) { log('Next page did not change; stopping extraction.', 'warning'); break; }
-            await pause(id, T.page, 'Next page', 0);
+
+            if (ds && typeof ds.page === 'function' && totalPages > 0) {
+                if (nextPage > totalPages) break;
+                let changedEv = false;
+                const onDone = () => { changedEv = true; };
+                if (typeof ds.bind === 'function') ds.bind('requestEnd', onDone);
+                try {
+                    ds.page(nextPage);
+                    const loaded = await waitAdaptive(id, 0, `Loading page ${nextPage}`, T.base, T.max, () => {
+                        if (isPortalBusy()) return false;
+                        const now = pagePins();
+                        return (changedEv || ds.page() === nextPage) && now.length > 0 && now[0] !== firstPin;
+                    });
+                    if (!loaded) { log('Next page did not change; stopping extraction.', 'warning'); break; }
+                } finally {
+                    if (typeof ds.unbind === 'function') ds.unbind('requestEnd', onDone);
+                }
+            } else {
+                const next = nextPageButton();
+                if (!next) break;
+                next.click();
+                const changed = await waitAdaptive(id, 0, 'Loading next page', T.base, T.max, () => {
+                    if (isPortalBusy()) return false;
+                    const now = pagePins();
+                    return now.length && now[0] !== firstPin ? true : null;
+                });
+                if (!changed) { log('Next page did not change; stopping extraction.', 'warning'); break; }
+            }
+            if (T.settle > 0) await pause(id, T.settle, 'Page ready', 0);
         }
 
         queue = [...seen];

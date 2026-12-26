@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: DC Value Section#1 Auto-Fill
 // @namespace    autobrow
-// @version      2.0.2
+// @version      2.2.0
 // @author       Autobrow
 // @description  Fills Property Revenue Information, Section#1 (Tehsil, Revenue Circle, Property Area, Square, Qila) on the DC Value page, clicks Submit after a short countdown, confirms the YES dialog, clicks OK on the success dialog, then (after the page refreshes) goes back 5 seconds later. Auto mode fills on every page load; Manual mode fills only on click (Residential / Commercial). Qila is required in both modes. Property Area gets an extra wait before it is picked, and after filling, both the dropdowns AND the rates table (road type) are re-verified; if the page changes them, the script goes back, re-inserts and checks again. Stop needs a second click to confirm. Live countdown, activity log.
 // @match        http://116.0.52.52:82/DCValue/ViewDCPropertyValueNew*
@@ -12,7 +12,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.9.2';
+    const VERSION = '2.2.0';
     if (window.top !== window.self) return;
     if (!document.body) return;
 
@@ -152,7 +152,7 @@
             position: fixed;
             left: 20px;
             bottom: 20px;
-            width: 272px;
+            width: 206px;
             max-width: calc(100vw - 24px);
             background: var(--surface);
             color: var(--ink);
@@ -162,7 +162,14 @@
             font: 12.5px/1.4 var(--sans);
             z-index: 2147483647;
             overflow: hidden;
+            transition: width .26s cubic-bezier(.22,1,.36,1);
         }
+        .panel.open { width: 272px; }
+        .panel:not(.open) header { height: 40px; padding: 0 5px 0 10px; }
+        .panel:not(.open) .ttl { gap: 5px; }
+        .panel:not(.open) .ttl strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+        .panel:not(.open) .modes { padding: 0 10px 10px; }
+        .panel:not(.open) .tab { height: 26px; font-size: 11.5px; }
 
         button, input, select, summary { font: inherit; color: inherit; }
         button { cursor: pointer; }
@@ -681,12 +688,18 @@
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxX = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
             const maxE = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
-            const cl = Math.min(maxL, Math.max(margin, a.left));
-            target.style.left = Math.round(cl) + 'px';
-            target.style.right = 'auto';
             target.style.transform = 'none';
+            if (a.anchorX === 'right') {
+                const cr = Math.min(maxX, Math.max(margin, a.right != null ? a.right : margin));
+                target.style.right = Math.round(cr) + 'px';
+                target.style.left = 'auto';
+            } else {
+                const cl = Math.min(maxX, Math.max(margin, a.left != null ? a.left : margin));
+                target.style.left = Math.round(cl) + 'px';
+                target.style.right = 'auto';
+            }
             if (a.anchorY === 'bottom') {
                 const cb = Math.min(maxE, Math.max(margin, a.bottom != null ? a.bottom : margin));
                 target.style.bottom = Math.round(cb) + 'px';
@@ -707,33 +720,39 @@
             const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
             const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
+            const isRightHalf = cl + w / 2 >= vw() / 2;
+            const xPart = isRightHalf
+                ? { right: Math.round(Math.max(margin, vw() - (cl + w))), anchorX: 'right' }
+                : { left: cl, anchorX: 'left' };
             const bottom = Math.round(Math.max(margin, vh() - (ct + h)));
             const upwardRoom = vh() - bottom - chromeH() - margin - 4;
             anchor = upwardRoom >= 180
-                ? { left: cl, bottom: bottom, anchorY: 'bottom' }
-                : { left: cl, top: ct, anchorY: 'top' };
+                ? Object.assign({}, xPart, { bottom: bottom, anchorY: 'bottom' })
+                : Object.assign({}, xPart, { top: ct, anchorY: 'top' });
             applyAnchor(anchor);
             return anchor;
         }
 
         function restore() {
             const saved = store.get(storageKey, null);
-            if (!saved || typeof saved.left !== 'number') return;
+            if (!saved || (typeof saved.left !== 'number' && typeof saved.right !== 'number')) return;
+            const xPart = saved.anchorX === 'right' && typeof saved.right === 'number'
+                ? { right: saved.right, anchorX: 'right' }
+                : { left: typeof saved.left === 'number' ? saved.left : margin, anchorX: 'left' };
             if (saved.anchorY === 'bottom' && typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             } else if (typeof saved.top === 'number') {
-                anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+                anchor = Object.assign({}, xPart, { top: saved.top, anchorY: 'top' });
                 if (!saved.anchorY || saved.top >= vh() * 0.35) {
-                    // Legacy top-anchored save: migrate to a bottom anchor so expand grows upward.
                     const estH = (target.isConnected && target.getBoundingClientRect().height) || 88;
                     const estBottom = Math.round(Math.max(margin, vh() - (saved.top + estH)));
                     if (vh() - estBottom - 88 - margin - 4 >= 180) {
-                        anchor = { left: Math.round(saved.left), bottom: estBottom, anchorY: 'bottom' };
+                        anchor = Object.assign({}, xPart, { bottom: estBottom, anchorY: 'bottom' });
                         store.set(storageKey, anchor);
                     }
                 }
             } else if (typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             }
             if (anchor) applyAnchor(anchor);
         }
@@ -1002,7 +1021,6 @@
     function log(message, type) {
         const line = `[${new Date().toLocaleTimeString()}] ${message}`;
         if (type === 'success' || type === 'warning' || type === 'error') abEmitLog(type === 'warning' ? 'warn' : type === 'error' ? 'error' : 'info', message);
-        console.log('[DCV]', line);
         const box = $('log');
         const entry = document.createElement('div');
         if (type) entry.className = type;
@@ -1259,9 +1277,22 @@
         } catch (e) { return null; }
     }
 
-    // true when the page has no ajax request in flight (Kendo's transport goes through jQuery.ajax)
+    // true when the page has no ajax request or loading overlay in flight (Kendo + lightbox_me #wrap)
     function ajaxIdle() {
-        try { return !window.jQuery || !(window.jQuery.active > 0); } catch (e) { return true; }
+        try {
+            if (window.jQuery && window.jQuery.active > 0) return false;
+            const wrap = document.getElementById('wrap');
+            if (wrap && wrap.getClientRects().length > 0 && getComputedStyle(wrap).display !== 'none' && getComputedStyle(wrap).visibility !== 'hidden') {
+                return false;
+            }
+            const masks = document.querySelectorAll('.k-loading-mask, .k-loading-image');
+            for (let i = 0; i < masks.length; i++) {
+                if (masks[i].getClientRects().length > 0 && getComputedStyle(masks[i]).display !== 'none' && getComputedStyle(masks[i]).visibility !== 'hidden') {
+                    return false;
+                }
+            }
+            return true;
+        } catch (e) { return true; }
     }
 
     // Records dropdown reloads (the page re-reads child lists after every change).

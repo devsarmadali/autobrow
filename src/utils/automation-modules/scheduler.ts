@@ -418,6 +418,15 @@ export class ScheduleEngine {
       };
     }
 
+    const settings = await storage.getSettings();
+    if (settings.scriptsEnabled === false) {
+      return {
+        success: false,
+        durationMs: 0,
+        error: 'Scripts engine is turned off',
+      };
+    }
+
     const startTime = Date.now();
     let executionSuccess = false;
     let executionError: string | undefined;

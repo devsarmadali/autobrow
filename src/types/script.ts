@@ -158,6 +158,7 @@ export type ExtensionMessage =
   | { type: 'INJECT_RECORDER_RUNTIME' }
   | { type: 'INJECT_AUTOMATION_RUNTIME' }
   | { type: 'INJECT_BUILTIN_PORTAL_SCRIPT'; scriptId: string }
+  | { type: 'BROADCAST_SCRIPTS_ENABLED'; enabled: boolean }
   | { type: 'EXECUTE_MACRO_STEP'; step: any }
   | { type: 'EXECUTE_MACRO_WORKFLOW'; workflow: any }
   | { type: 'SNAPSHOT_FILLED_FIELDS' }

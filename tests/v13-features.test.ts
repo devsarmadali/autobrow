@@ -11,6 +11,7 @@ import {
   normalizeExcelUrlPatterns,
 } from '../src/utils/matcher';
 import { ExcelBatchRunner } from '../src/utils/automation-modules/excel-runner';
+import { ScheduleEngine } from '../src/utils/automation-modules/scheduler';
 import {
   EXTENSION_VERSION,
   MAX_VERSION_HISTORY_ENTRIES,
@@ -26,7 +27,7 @@ describe('v1.3.0 Behavior: On-Demand Excel HUD, Multi-Site Rules, 500-Row Limit,
   });
 
   it('keeps extension version unfrozen, synced with package.json, and caps changelog history to the 3 latest releases', () => {
-    expect(EXTENSION_VERSION).toBe('1.8.8');
+    expect(EXTENSION_VERSION).toBe('1.8.9');
     expect(pkg.version).toBe(EXTENSION_VERSION);
     expect(getExtensionVersion()).toBe(EXTENSION_VERSION);
     expect(MAX_VERSION_HISTORY_ENTRIES).toBe(3);
@@ -148,5 +149,47 @@ describe('v1.3.0 Behavior: On-Demand Excel HUD, Multi-Site Rules, 500-Row Limit,
     } finally {
       (globalThis as any).document = origDoc;
     }
+  });
+
+  it('defaults global scriptsEnabled to true, persists false, and pauses scheduled runs when off', async () => {
+    const initial = await storage.getSettings();
+    expect(initial.scriptsEnabled).toBe(true);
+
+    const script = await storage.saveScript({
+      id: 'script_sched_guard_test',
+      name: 'Sched Guard Test',
+      namespace: 'autobrow',
+      version: '1.0.0',
+      matches: ['https://example.com/*'],
+      includes: [],
+      excludes: [],
+      runAt: 'document-idle',
+      grants: ['none'],
+      code: '// noop',
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const sched = await ScheduleEngine.saveSchedule({
+      id: 'sched_guard_1',
+      scriptId: script.id,
+      scriptName: script.name,
+      targetUrl: 'https://example.com/',
+      scheduleType: 'interval',
+      intervalMinutes: 60,
+      autoClose: false,
+      enabled: true,
+    });
+
+    await storage.saveSettings({ scriptsEnabled: false });
+    const afterOff = await storage.getSettings();
+    expect(afterOff.scriptsEnabled).toBe(false);
+
+    const res = await ScheduleEngine.executeScheduledTask(sched.id);
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Scripts engine is turned off');
+
+    await ScheduleEngine.removeSchedule(sched.id);
+    await storage.saveSettings({ scriptsEnabled: true });
   });
 });

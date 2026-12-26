@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Punjab Highway: Owner & Occupier Quick Fill
 // @namespace    autobrow
-// @version      1.1.2
+// @version      1.2.0
 // @author       Autobrow
 // @description  On the Punjab Highway Add Property form: opens the Owner and Occupier panels and fills their fields from the panel settings. Manual by default (names and CNICs change per property), Auto optional. You press Save.
 // @match        http://116.0.52.43:90/PunjabHighway/*
@@ -147,12 +147,20 @@
             --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
             --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
 
-            position: fixed; right: 304px; bottom: 20px; width: 268px; max-width: calc(100vw - 24px);
+            position: fixed; right: 254px; bottom: 20px; width: 218px; max-width: calc(100vw - 24px);
             background: var(--surface); color: var(--ink);
             border: 1px solid var(--line); border-radius: 14px;
             box-shadow: 0 1px 2px rgba(16,24,40,.06), 0 12px 28px -10px rgba(16,24,40,.26);
             font: 12.5px/1.4 var(--sans); z-index: 2147483647; overflow: hidden;
+            transition: width .26s cubic-bezier(.22,1,.36,1);
         }
+        .panel.open { width: 268px; }
+        .panel:not(.open) header { padding: 0 4px 0 9px; }
+        .panel:not(.open) .ttl { gap: 5px; }
+        .panel:not(.open) .ttl strong { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+        .panel:not(.open) .modes { padding: 0 8px 8px; }
+        .panel:not(.open) .tab { font-size: 11px; }
+        .panel:not(.open) .btn.start { padding: 0 10px; font-size: 11.5px; }
 
         button, input, summary { font: inherit; color: inherit; }
         button { cursor: pointer; }
@@ -544,12 +552,18 @@
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxX = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
             const maxE = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
-            const cl = Math.min(maxL, Math.max(margin, a.left));
-            target.style.left = Math.round(cl) + 'px';
-            target.style.right = 'auto';
             target.style.transform = 'none';
+            if (a.anchorX === 'right') {
+                const cr = Math.min(maxX, Math.max(margin, a.right != null ? a.right : margin));
+                target.style.right = Math.round(cr) + 'px';
+                target.style.left = 'auto';
+            } else {
+                const cl = Math.min(maxX, Math.max(margin, a.left != null ? a.left : margin));
+                target.style.left = Math.round(cl) + 'px';
+                target.style.right = 'auto';
+            }
             if (a.anchorY === 'bottom') {
                 const cb = Math.min(maxE, Math.max(margin, a.bottom != null ? a.bottom : margin));
                 target.style.bottom = Math.round(cb) + 'px';
@@ -570,33 +584,39 @@
             const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
             const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
+            const isRightHalf = cl + w / 2 >= vw() / 2;
+            const xPart = isRightHalf
+                ? { right: Math.round(Math.max(margin, vw() - (cl + w))), anchorX: 'right' }
+                : { left: cl, anchorX: 'left' };
             const bottom = Math.round(Math.max(margin, vh() - (ct + h)));
             const upwardRoom = vh() - bottom - chromeH() - margin - 4;
             anchor = upwardRoom >= 180
-                ? { left: cl, bottom: bottom, anchorY: 'bottom' }
-                : { left: cl, top: ct, anchorY: 'top' };
+                ? Object.assign({}, xPart, { bottom: bottom, anchorY: 'bottom' })
+                : Object.assign({}, xPart, { top: ct, anchorY: 'top' });
             applyAnchor(anchor);
             return anchor;
         }
 
         function restore() {
             const saved = store.get(storageKey, null);
-            if (!saved || typeof saved.left !== 'number') return;
+            if (!saved || (typeof saved.left !== 'number' && typeof saved.right !== 'number')) return;
+            const xPart = saved.anchorX === 'right' && typeof saved.right === 'number'
+                ? { right: saved.right, anchorX: 'right' }
+                : { left: typeof saved.left === 'number' ? saved.left : margin, anchorX: 'left' };
             if (saved.anchorY === 'bottom' && typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             } else if (typeof saved.top === 'number') {
-                anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+                anchor = Object.assign({}, xPart, { top: saved.top, anchorY: 'top' });
                 if (!saved.anchorY || saved.top >= vh() * 0.35) {
-                    // Legacy top-anchored save: migrate to a bottom anchor so expand grows upward.
                     const estH = (target.isConnected && target.getBoundingClientRect().height) || 88;
                     const estBottom = Math.round(Math.max(margin, vh() - (saved.top + estH)));
                     if (vh() - estBottom - 88 - margin - 4 >= 180) {
-                        anchor = { left: Math.round(saved.left), bottom: estBottom, anchorY: 'bottom' };
+                        anchor = Object.assign({}, xPart, { bottom: estBottom, anchorY: 'bottom' });
                         store.set(storageKey, anchor);
                     }
                 }
             } else if (typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             }
             if (anchor) applyAnchor(anchor);
         }

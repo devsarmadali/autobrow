@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         UIPT: Issue PT5 Challan Bulk + PIN-wise
 // @namespace    autobrow
-// @version      2.1.2
+// @version      2.3.0
 // @author       Autobrow
-// @description  One panel, two modes: generate bulk bills page by page, or run PT5 Challan PIN by PIN. Live countdown, resume support, activity log.
-// @match        http://116.0.52.52:82/Property/SearchPropertyETI*
+// @description  One panel, two modes: generate bulk bills page by page, or run PT5 Challan PIN by PIN with adaptive waits, Kendo pagination, and verified real-click row menus.
+// @match        http://116.0.52.52:82/Property/SearchProperty*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -26,16 +26,16 @@
         pins: 'SF_ETI_PT5_PINS_V1'
     };
 
-    // input id -> default value
+    // input id -> default value (milliseconds unless noted)
     const FIELDS = {
-        bCount: 10, bTimeout: 45000, bClose: 3000, bLoad: 10000, bSearch: 25000, // Bulk bill
-        tSearch: 25000, tMenu: 8000, tPT5: 2500, tGap: 1500      // PT5
+        bCount: 10,         // Bulk bill: pages to generate (not ms)
+        tBaseWait: 8000,    // normal wait for any portal step; moves on immediately when ready
+        tMaxWait: 45000,    // hard ceiling while portal stays busy (extends in 5s steps)
+        tSettle: 250,       // short settle after a step completes
+        tGap: 600           // pause between PINs
     };
 
-    // fixed PT5 pacing that rarely needs tuning
-    const PT5_FIXED = { afterSearch: 1500, afterMenu: 700, afterClear: 2000 };
-    const PREP = { afterSelect: 500, afterSearch: 1500 }; // bulk mode: auto “UnIssued” search
-    const MODAL_POLL = 500;
+    const POLL = 120;
     const LOG_LIMIT = 200;
 
     const STEPS = {
@@ -107,7 +107,7 @@
             position: fixed;
             left: 20px;
             bottom: 20px;
-            width: 272px;
+            width: 206px;
             max-width: calc(100vw - 24px);
             background: var(--surface);
             color: var(--ink);
@@ -117,7 +117,14 @@
             font: 12.5px/1.4 var(--sans);
             z-index: 2147483647;
             overflow: hidden;
+            transition: width .26s cubic-bezier(.22,1,.36,1);
         }
+        .panel.open { width: 272px; }
+        .panel:not(.open) header { height: 40px; padding: 0 5px 0 10px; }
+        .panel:not(.open) .ttl { gap: 5px; }
+        .panel:not(.open) .ttl strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+        .panel:not(.open) .modes { padding: 0 10px 10px; }
+        .panel:not(.open) .tab { height: 26px; font-size: 11.5px; }
 
         button, input, textarea, summary { font: inherit; color: inherit; }
         button { cursor: pointer; }
@@ -425,15 +432,6 @@
                         <span class="hint" id="lastNote"></span>
                         <button class="link" id="resetBulk" type="button">Reset progress</button>
                     </div>
-                    <details class="timing">
-                        <summary>Timing <span class="unit">(milliseconds)</span></summary>
-                        <div class="grid2">
-                            <div class="field"><label for="bTimeout">Modal timeout</label><input id="bTimeout" type="number" min="0" step="1000"></div>
-                            <div class="field"><label for="bClose">After closing</label><input id="bClose" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="bLoad">Page load</label><input id="bLoad" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="bSearch">Search wait</label><input id="bSearch" type="number" min="0" step="1000"></div>
-                        </div>
-                    </details>
                 </div>
 
                 <div class="view" data-view="pt5" hidden>
@@ -449,16 +447,17 @@
                             <button class="link" id="clearPins" type="button">Clear list</button>
                         </span>
                     </div>
-                    <details class="timing">
-                        <summary>Timing <span class="unit">(milliseconds)</span></summary>
-                        <div class="grid2">
-                            <div class="field"><label for="tSearch">Search timeout</label><input id="tSearch" type="number" min="0" step="1000"></div>
-                            <div class="field"><label for="tMenu">Menu timeout</label><input id="tMenu" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="tPT5">After PT5</label><input id="tPT5" type="number" min="0" step="500"></div>
-                            <div class="field"><label for="tGap">Between PINs</label><input id="tGap" type="number" min="0" step="500"></div>
-                        </div>
-                    </details>
                 </div>
+
+                <details class="timing">
+                    <summary>Adaptive timing <span class="unit">(milliseconds)</span></summary>
+                    <div class="grid2">
+                        <div class="field"><label for="tBaseWait">Base wait</label><input id="tBaseWait" type="number" min="1000" step="500"></div>
+                        <div class="field"><label for="tMaxWait">Max wait</label><input id="tMaxWait" type="number" min="2000" step="1000"></div>
+                        <div class="field"><label for="tSettle">Settle</label><input id="tSettle" type="number" min="0" step="50"></div>
+                        <div class="field"><label for="tGap">Between PINs</label><input id="tGap" type="number" min="0" step="100"></div>
+                    </div>
+                </details>
 
             </fieldset>
 
@@ -601,12 +600,18 @@
             const r = target.getBoundingClientRect();
             const w = r.width || 272;
             const h = r.height || 64;
-            const maxL = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
+            const maxX = Math.max(margin, vw() - Math.min(w, vw() - margin * 2) - margin);
             const maxE = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
-            const cl = Math.min(maxL, Math.max(margin, a.left));
-            target.style.left = Math.round(cl) + 'px';
-            target.style.right = 'auto';
             target.style.transform = 'none';
+            if (a.anchorX === 'right') {
+                const cr = Math.min(maxX, Math.max(margin, a.right != null ? a.right : margin));
+                target.style.right = Math.round(cr) + 'px';
+                target.style.left = 'auto';
+            } else {
+                const cl = Math.min(maxX, Math.max(margin, a.left != null ? a.left : margin));
+                target.style.left = Math.round(cl) + 'px';
+                target.style.right = 'auto';
+            }
             if (a.anchorY === 'bottom') {
                 const cb = Math.min(maxE, Math.max(margin, a.bottom != null ? a.bottom : margin));
                 target.style.bottom = Math.round(cb) + 'px';
@@ -627,33 +632,39 @@
             const maxT = Math.max(margin, vh() - Math.min(h, vh() - margin * 2) - margin);
             const cl = Math.round(Math.min(maxL, Math.max(margin, l)));
             const ct = Math.round(Math.min(maxT, Math.max(margin, t)));
+            const isRightHalf = cl + w / 2 >= vw() / 2;
+            const xPart = isRightHalf
+                ? { right: Math.round(Math.max(margin, vw() - (cl + w))), anchorX: 'right' }
+                : { left: cl, anchorX: 'left' };
             const bottom = Math.round(Math.max(margin, vh() - (ct + h)));
             const upwardRoom = vh() - bottom - chromeH() - margin - 4;
             anchor = upwardRoom >= 180
-                ? { left: cl, bottom: bottom, anchorY: 'bottom' }
-                : { left: cl, top: ct, anchorY: 'top' };
+                ? Object.assign({}, xPart, { bottom: bottom, anchorY: 'bottom' })
+                : Object.assign({}, xPart, { top: ct, anchorY: 'top' });
             applyAnchor(anchor);
             return anchor;
         }
 
         function restore() {
             const saved = store.get(storageKey, null);
-            if (!saved || typeof saved.left !== 'number') return;
+            if (!saved || (typeof saved.left !== 'number' && typeof saved.right !== 'number')) return;
+            const xPart = saved.anchorX === 'right' && typeof saved.right === 'number'
+                ? { right: saved.right, anchorX: 'right' }
+                : { left: typeof saved.left === 'number' ? saved.left : margin, anchorX: 'left' };
             if (saved.anchorY === 'bottom' && typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             } else if (typeof saved.top === 'number') {
-                anchor = { left: saved.left, top: saved.top, anchorY: 'top' };
+                anchor = Object.assign({}, xPart, { top: saved.top, anchorY: 'top' });
                 if (!saved.anchorY || saved.top >= vh() * 0.35) {
-                    // Legacy top-anchored save: migrate to a bottom anchor so expand grows upward.
                     const estH = (target.isConnected && target.getBoundingClientRect().height) || 88;
                     const estBottom = Math.round(Math.max(margin, vh() - (saved.top + estH)));
                     if (vh() - estBottom - 88 - margin - 4 >= 180) {
-                        anchor = { left: Math.round(saved.left), bottom: estBottom, anchorY: 'bottom' };
+                        anchor = Object.assign({}, xPart, { bottom: estBottom, anchorY: 'bottom' });
                         store.set(storageKey, anchor);
                     }
                 }
             } else if (typeof saved.bottom === 'number') {
-                anchor = { left: saved.left, bottom: saved.bottom, anchorY: 'bottom' };
+                anchor = Object.assign({}, xPart, { bottom: saved.bottom, anchorY: 'bottom' });
             }
             if (anchor) applyAnchor(anchor);
         }
@@ -789,7 +800,7 @@
     });
 
     // SPA soft-navigation auto-unmount / auto-remount (prevents stacked panels across routes)
-    const AB_ROUTE_RE = /^\/Property\/SearchPropertyETI/i;
+    const AB_ROUTE_RE = /^\/Property\/SearchProperty/i;
     let abClosedForUrl = '';
 
     function abUnmountForRoute() {
@@ -922,7 +933,6 @@
     function log(message, type) {
         const line = `[${new Date().toLocaleTimeString()}] ${message}`;
         if (type === 'success' || type === 'warning' || type === 'error') abEmitLog(type === 'warning' ? 'warn' : type === 'error' ? 'error' : 'info', message);
-        console.log('[ETI]', line);
         const box = $('log');
         const entry = document.createElement('div');
         if (type) entry.className = type;
@@ -1123,6 +1133,51 @@
         return null;
     }
 
+    // Detects active MVC/Kendo/lightbox_me requests so adaptive waits exit early or extend smoothly.
+    function isPortalBusy() {
+        if (document.readyState !== 'complete') return true;
+        try {
+            if (window.jQuery && window.jQuery.active > 0) return true;
+        } catch (e) { /* ignore */ }
+        const wrap = document.getElementById('wrap');
+        if (wrap && visible(wrap)) return true;
+        const masks = document.querySelectorAll('.k-loading-mask, .k-loading-image');
+        for (let i = 0; i < masks.length; i++) {
+            if (visible(masks[i])) return true;
+        }
+        return false;
+    }
+
+    // Polls fast and moves on the instant pollFn() succeeds; extends in 5s steps up to maxMs while busy.
+    async function waitAdaptive(id, idx, label, baseMs, maxMs, pollFn, isBusyFn) {
+        const start = Date.now();
+        step = { idx: idx, start: start, deadline: start + baseMs };
+        V.sub = label;
+        paint();
+        for (;;) {
+            chk(id);
+            let result = null;
+            try { result = pollFn(); } catch (e) { result = null; }
+            if (result) return result;
+            const now = Date.now();
+            if (now >= step.deadline) {
+                const busy = isBusyFn ? isBusyFn() : isPortalBusy();
+                if (busy && now - start < maxMs) {
+                    step.deadline = Math.min(start + maxMs, now + 5000);
+                    V.sub = label + ' (portal busy…)';
+                } else {
+                    return null;
+                }
+            }
+            await wait(POLL);
+        }
+    }
+
+    function timing() {
+        const base = num('tBaseWait');
+        return { base, max: Math.max(num('tMaxWait'), base), settle: num('tSettle'), gap: num('tGap') };
+    }
+
     function failRun(id, error, prefix) {
         if (error instanceof Aborted || activeRun !== id) return;
         console.error('[ETI]', error);
@@ -1177,6 +1232,11 @@
     }
 
     function goToPage(n) {
+        const grid = getGrid();
+        if (grid && grid.dataSource && typeof grid.dataSource.page === 'function') {
+            grid.dataSource.page(n);
+            return true;
+        }
         const input = findPagerInput();
         if (!input) return false;
         input.focus();
@@ -1187,6 +1247,42 @@
             }));
         });
         return true;
+    }
+
+    async function loadPageAndWait(id, pageNum, T) {
+        const grid = getGrid();
+        const ds = grid && grid.dataSource;
+        let finished = false;
+        const onDone = () => { finished = true; };
+        if (ds && typeof ds.bind === 'function') {
+            ds.bind('requestEnd', onDone);
+            ds.bind('dataBound', onDone);
+        }
+        if (grid && typeof grid.bind === 'function') {
+            grid.bind('dataBound', onDone);
+        }
+        try {
+            if (!goToPage(pageNum)) throw new Error('Page number box not found.');
+            const ready = await waitAdaptive(id, 2, 'Loading page ' + pageNum, T.base, T.max, () => {
+                if (isPortalBusy()) return false;
+                const curGrid = getGrid();
+                const curPage = curGrid && curGrid.dataSource && typeof curGrid.dataSource.page === 'function'
+                    ? curGrid.dataSource.page()
+                    : pageNum;
+                const settled = !ds || finished || (curPage === pageNum && !!getBulkButton());
+                return settled && curPage === pageNum && !!getBulkButton();
+            });
+            if (!ready) throw new Error(`Page ${pageNum} did not finish loading within ${Math.round(T.max / 1000)}s.`);
+            if (T.settle > 0) await pause(id, T.settle, 'Page ready', 2);
+        } finally {
+            if (ds && typeof ds.unbind === 'function') {
+                ds.unbind('requestEnd', onDone);
+                ds.unbind('dataBound', onDone);
+            }
+            if (grid && typeof grid.unbind === 'function') {
+                grid.unbind('dataBound', onDone);
+            }
+        }
     }
 
     function readBulk() {
@@ -1225,7 +1321,7 @@
         refreshStats();
         say('');
 
-        const T = { timeout: num('bTimeout'), close: num('bClose'), load: num('bLoad'), search: num('bSearch') };
+        const T = timing();
         log(`STARTED bulk bill: pages ${r.start}–${r.end}.`, 'success');
         runBulk(beginRun(), r, T);
     }
@@ -1260,20 +1356,20 @@
 
         setItem('Getting ready', 'Selecting UnIssued', -1);
         selectUnissued();
-        await pause(id, PREP.afterSelect, 'Selecting UnIssued', -1);
+        if (T.settle > 0) await pause(id, T.settle, 'Selecting UnIssued', -1);
 
         const search = document.querySelector('#btnSearch');
         if (!search) throw new Error('Search button (#btnSearch) not found.');
         search.click();
         log('Search started.');
-        await pause(id, PREP.afterSearch, 'Searching', -1);
 
-        const ready = await waitFor(id, T.search, 'Waiting for results', -1,
-            () => findPagerInput() && getBulkButton(), 300);
+        const ready = await waitAdaptive(id, -1, 'Waiting for UnIssued results', T.base, T.max,
+            () => !isPortalBusy() && findPagerInput() && getBulkButton());
 
         if (!ready) {
-            throw new Error(`No Bulk Bill button within ${Math.round(T.search / 1000)} seconds of searching UnIssued. There may be no unissued bills.`);
+            throw new Error(`No Bulk Bill button within ${Math.round(T.max / 1000)} seconds of searching UnIssued. There may be no unissued bills.`);
         }
+        if (T.settle > 0) await pause(id, T.settle, 'Results ready', -1);
         log('UnIssued results ready.', 'success');
         say('');
     }
@@ -1288,8 +1384,7 @@
 
             if (bulkPage !== 1) {
                 setItem(`Page ${bulkPage}`, 'Opening page', 2);
-                if (!goToPage(bulkPage)) throw new Error('Page number box not found.');
-                await pause(id, T.load, 'Opening page', 2);
+                await loadPageAndWait(id, bulkPage, T);
             }
 
             while (V.done < R.count) {
@@ -1302,12 +1397,14 @@
                 button.click();
                 log(`Page ${bulkPage}: bulk bill requested.`);
 
-                const closeBtn = await waitFor(id, T.timeout, 'Waiting for result modal', 0, getModalClose, MODAL_POLL);
-                if (!closeBtn) throw new Error(`Result modal didn’t appear within ${Math.round(T.timeout / 1000)} seconds.`);
+                const closeBtn = await waitAdaptive(id, 0, 'Waiting for result modal', T.base, T.max, getModalClose);
+                if (!closeBtn) throw new Error(`Result modal didn’t appear within ${Math.round(T.max / 1000)} seconds.`);
 
                 closeBtn.click();
                 log(`Page ${bulkPage}: modal closed.`);
-                await pause(id, T.close, 'Modal closed', 1);
+                await waitAdaptive(id, 1, 'Closing modal', Math.min(T.base, 5000), T.max,
+                    () => !getModalClose() && !isPortalBusy());
+                if (T.settle > 0) await pause(id, T.settle, 'Modal closed', 1);
 
                 store.setPage(bulkPage);
                 V.done++;
@@ -1319,8 +1416,7 @@
 
                 bulkPage++;
                 setItem(`Page ${bulkPage}`, 'Opening page', 2);
-                if (!goToPage(bulkPage)) throw new Error('Page number box not found.');
-                await pause(id, T.load, 'Loading page', 2);
+                await loadPageAndWait(id, bulkPage, T);
             }
 
             endRun('done', `${plural(V.done, 'bill')} generated (pages ${R.start}–${R.start + V.done - 1}). Progress is saved.`, 'ok');
@@ -1430,7 +1526,7 @@
 
         for (const [name, run] of steps) {
             try { run(); } catch (e) { /* try next */ }
-            await wait(300);
+            await wait(150);
             chk(id);
             if (!menuIsOpen()) {
                 log(`Menu closed via ${name}.`, 'success');
@@ -1440,12 +1536,26 @@
         return false;
     }
 
-    async function clearFilters(id, message, idx) {
+    function hasNonPinFiltersOrRows() {
+        const otherInputs = ['#txtOldReference', '#txtExSerialNo', '#txtStreetAddress', '#txtOwnername', '#txtOwnerCnic'];
+        if (otherInputs.some(sel => {
+            const el = document.querySelector(sel);
+            return el && String(el.value || '').trim() !== '';
+        })) return true;
+        const grid = getGrid();
+        return !!(grid && grid.tbody && grid.tbody.find('tr').length > 0);
+    }
+
+    async function clearFilters(id, message, idx, T) {
         const button = document.querySelector('#btnClear');
         if (!visible(button) || button.disabled) throw new Error('Clear Filters button unavailable.');
         log(message);
         button.click();
-        await pause(id, PT5_FIXED.afterClear, 'Clearing filters', idx);
+        await waitAdaptive(id, idx, 'Clearing filters', T.base, T.max, () => {
+            const txtPin = document.querySelector('#txtPin');
+            return !isPortalBusy() && (!txtPin || !String(txtPin.value || '').trim());
+        });
+        if (T.settle > 0) await pause(id, T.settle, 'Filters cleared', idx);
     }
 
     async function searchPin(id, pin, T) {
@@ -1472,18 +1582,17 @@
 
         try {
             search.click();
-            await pause(id, PT5_FIXED.afterSearch, 'Searching', 0);
 
-            const found = await waitFor(id, T.search, 'Verifying result', 0, () => {
+            const found = await waitAdaptive(id, 0, 'Verifying result', T.base, T.max, () => {
+                if (isPortalBusy()) return null;
                 const result = getExactRow(pin, true);
-                // No grid before the search means any exact match is fresh.
                 const fresh = changed || !oldGrid || (result && result.grid !== oldGrid);
                 return result && fresh ? result : null;
-            }, 250);
+            });
 
             if (!found) throw new Error(`Fresh search result not verified for PIN ${pin}.`);
 
-            await wait(400);
+            if (T.settle > 0) await pause(id, T.settle, 'Confirming row', 0);
             chk(id);
             const confirmation = getExactRow(pin);
             if (!confirmation) throw new Error(`Search result changed while verifying PIN ${pin}.`);
@@ -1496,6 +1605,11 @@
                 oldDataSource.unbind('requestEnd', handler);
             }
         }
+    }
+
+    function readHiddenPin() {
+        const el = document.getElementById('hdnPin');
+        return el ? pinValue(el.value) : '';
     }
 
     async function openMenu(id, pin, expectedRow, T) {
@@ -1513,15 +1627,22 @@
         log(`Opening action menu for PIN ${pin}.`);
         realClick(button);
 
-        const link = await waitFor(id, T.menu, 'Opening action menu', 1, () => {
+        const link = await waitAdaptive(id, 1, 'Opening action menu', Math.min(T.base, 6000), T.max, () => {
             const latest = getExactRow(pin);
             if (!latest || latest.row !== expectedRow) throw new Error('Grid row changed while opening context menu.');
             const a = document.querySelector('#contextMenu #li_pt10tax > a');
-            return menuIsOpen() && visible(a) ? a : null;
-        }, 150);
+            if (!menuIsOpen() || !visible(a)) return null;
+            const hdnPin = readHiddenPin();
+            if (hdnPin && hdnPin !== pin) return null;
+            return a;
+        });
 
         if (!link) {
+            const hdnPin = readHiddenPin();
             const menu = document.querySelector('#contextMenu');
+            if (menuIsOpen() && hdnPin && hdnPin !== pin) {
+                throw new Error(`Stale unit detected in hidden #hdnPin ("${hdnPin}" != "${pin}"). Refusing click.`);
+            }
             throw new Error(
                 menuIsOpen()
                     ? 'Menu opened but PT5 Challan is not offered for this property.'
@@ -1531,10 +1652,14 @@
 
         if (pinValue(link.textContent) !== 'PT5 Challan') throw new Error('Unexpected menu item.');
 
-        await pause(id, PT5_FIXED.afterMenu, 'Verifying menu', 1);
+        if (T.settle > 0) await pause(id, T.settle, 'Verifying menu', 1);
 
         const finalCheck = getExactRow(pin);
         if (!finalCheck || finalCheck.row !== expectedRow) throw new Error('PIN row changed before PT5 click.');
+        const finalHdnPin = readHiddenPin();
+        if (finalHdnPin && finalHdnPin !== pin) {
+            throw new Error(`Stale #hdnPin mismatch before PT5 click ("${finalHdnPin}" != "${pin}").`);
+        }
 
         log(`PT5 menu verified for PIN ${pin}.`, 'success');
         return link;
@@ -1543,6 +1668,10 @@
     async function clickPT5(id, pin, link, expectedRow, T) {
         const current = getExactRow(pin);
         if (!current || current.row !== expectedRow) throw new Error(`Refusing PT5 click: row mismatch for PIN ${pin}.`);
+        const hdnPin = readHiddenPin();
+        if (hdnPin && hdnPin !== pin) {
+            throw new Error(`Refusing PT5 click: #hdnPin mismatch ("${hdnPin}" != "${pin}").`);
+        }
 
         const item = link.closest('li');
         if (!visible(link) || !item || item.id !== 'li_pt10tax' || pinValue(link.textContent) !== 'PT5 Challan') {
@@ -1551,7 +1680,7 @@
 
         log(`Clicking PT5 Challan for PIN ${pin}.`);
         link.click();
-        await pause(id, T.pt5, 'Opening PT5 challan', 2);
+        if (T.settle > 0) await pause(id, T.settle, 'Opening PT5 challan', 2);
     }
 
     function startPT5() {
@@ -1568,17 +1697,18 @@
         syncPinList();
         say('');
 
-        const T = { search: num('tSearch'), menu: num('tMenu'), pt5: num('tPT5'), gap: num('tGap') };
+        const T = timing();
         log(`STARTED PT5: ${plural(queue.length, 'PIN')}.`, 'success');
         runPT5(beginRun(), T);
     }
 
     async function runPT5(id, T) {
         try {
-            // Start from a clean grid: clear any filters left from earlier searches.
-            setItem('Getting ready', 'Clearing filters', -1);
             await closeMenu(id, 'before first PIN');
-            await clearFilters(id, 'Clearing filters before the first PIN.', -1);
+            if (hasNonPinFiltersOrRows()) {
+                setItem('Getting ready', 'Clearing filters', -1);
+                await clearFilters(id, 'Clearing existing filters/rows once before first PIN.', -1, T);
+            }
 
             while (queue.length) {
                 chk(id);
@@ -1591,9 +1721,8 @@
                 const link = await openMenu(id, pin, result.row, T);
                 await clickPT5(id, pin, link, result.row, T);
 
-                setItem(`PIN ${pin}`, 'Clearing filters', 3);
+                setItem(`PIN ${pin}`, 'Closing menu', 3);
                 await closeMenu(id, 'after PT5 click');
-                await clearFilters(id, `Clearing filters after PIN ${pin}.`, 3);
 
                 queue.shift();
                 V.done++;
@@ -1602,7 +1731,7 @@
                 log(`PIN ${pin} completed.`, 'success');
                 say(`PIN ${pin} done. ${plural(queue.length, 'PIN')} left.`, 'ok');
 
-                if (queue.length) await pause(id, T.gap, 'Next PIN', 3);
+                if (queue.length && T.gap > 0) await pause(id, T.gap, 'Next PIN', 3);
             }
 
             endRun('done', `${V.done} of ${plural(V.total, 'PIN')} completed.`, 'ok');

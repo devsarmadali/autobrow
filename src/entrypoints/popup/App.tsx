@@ -53,6 +53,7 @@ import {
   Minus,
   X,
   Clock,
+  Power,
 } from 'lucide-react';
 
 interface SyncUserSummary {
@@ -100,6 +101,7 @@ export default function PopupApp() {
   const [recordedActionsCount, setRecordedActionsCount] = useState(0);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [enableStarterScripts, setEnableStarterScripts] = useState(false);
+  const [scriptsEnabled, setScriptsEnabled] = useState(true);
   const [excelUrlPatterns, setExcelUrlPatterns] = useState<string[] | undefined>(undefined);
   const [enableElementBlocker, setEnableElementBlocker] = useState(true);
   const [blockedRules, setBlockedRules] = useState<ElementBlockRule[]>([]);
@@ -152,6 +154,7 @@ export default function PopupApp() {
     setTheme(activeTheme);
     applyTheme(activeTheme);
     setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+    setScriptsEnabled(settings?.scriptsEnabled !== false);
     setExcelUrlPatterns(settings?.excelBatchUrlPatterns);
     setEnableElementBlocker(settings?.enableElementBlocker !== false);
     setBlockedRules(blockerRules);
@@ -266,8 +269,20 @@ export default function PopupApp() {
     }
   }
 
+  async function handleToggleGlobalScripts() {
+    const next = !scriptsEnabled;
+    setScriptsEnabled(next);
+    await storage.saveSettings({ scriptsEnabled: next });
+    sendRuntimeMessage({ type: 'BROADCAST_SCRIPTS_ENABLED', enabled: next });
+    flashMessage(next ? 'Scripts engine enabled' : 'Scripts engine paused');
+  }
+
   async function handleRunScriptNow(script: UserScript) {
     if (!currentTabId) return;
+    if (!scriptsEnabled) {
+      flashMessage('Scripts engine is turned off');
+      return;
+    }
 
     if (isExcelScript(script)) {
       handleLaunchExcelRunner();
@@ -277,6 +292,8 @@ export default function PopupApp() {
     const res = await sendTabMessage(currentTabId, { type: 'EXECUTE_SCRIPT_NOW', script });
     if (!res) {
       flashMessage('Cannot run on protected page');
+    } else if (res.error) {
+      flashMessage(res.error);
     } else {
       flashMessage(`Ran "${script.name}"`);
     }
@@ -666,13 +683,32 @@ export default function PopupApp() {
               </span>
               <span
                 className={`text-[11px] font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded-full leading-none ${
-                  activeCount > 0
+                  scriptsEnabled && activeCount > 0
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/30'
                     : 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600/80'
                 }`}
               >
-                {activeCount}/{matchingScripts.length}
+                {scriptsEnabled ? activeCount : 0}/{matchingScripts.length}
               </span>
+              <button
+                type="button"
+                onClick={handleToggleGlobalScripts}
+                aria-pressed={scriptsEnabled}
+                aria-label={scriptsEnabled ? 'Pause all scripts' : 'Enable scripts engine'}
+                title={
+                  scriptsEnabled
+                    ? 'Scripts Engine: ON — click to pause all scripts'
+                    : 'Scripts Engine: OFF — no scripts will run'
+                }
+                className={`h-[19px] inline-flex items-center gap-1 px-1.5 rounded-full text-[10px] font-semibold border transition-colors cursor-pointer ${
+                  scriptsEnabled
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/40 dark:hover:bg-emerald-500/30'
+                    : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40 dark:hover:bg-rose-500/30'
+                }`}
+              >
+                <Power className="w-2.5 h-2.5" />
+                {!scriptsEnabled && <span>Off</span>}
+              </button>
             </div>
 
             {currentHost && (
@@ -688,7 +724,11 @@ export default function PopupApp() {
             )}
           </div>
 
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden shadow-xs">
+          <div
+            className={`bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden shadow-xs transition-opacity ${
+              scriptsEnabled ? '' : 'opacity-60'
+            }`}
+          >
             {matchingScripts.length === 0 ? (
               <div className="px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300">
                 No scripts configured for this URL

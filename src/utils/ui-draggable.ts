@@ -31,9 +31,11 @@ export interface DraggableController {
 }
 
 interface SavedPosition {
-  left: number;
+  left?: number;
+  right?: number;
   top?: number;
   bottom?: number;
+  anchorX?: 'left' | 'right';
   anchorY?: 'top' | 'bottom';
 }
 
@@ -46,21 +48,30 @@ function readSavedPosition(key?: string): SavedPosition | null {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed.left !== 'number' || !Number.isFinite(parsed.left)) {
-      return null;
-    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    const hasLeft = typeof parsed.left === 'number' && Number.isFinite(parsed.left);
+    const hasRight = typeof parsed.right === 'number' && Number.isFinite(parsed.right);
+    if (!hasLeft && !hasRight) return null;
+
+    const xPart: Pick<SavedPosition, 'left' | 'right' | 'anchorX'> =
+      parsed.anchorX === 'right' && hasRight
+        ? { right: parsed.right, anchorX: 'right' }
+        : hasLeft
+        ? { left: parsed.left }
+        : { right: parsed.right, anchorX: 'right' };
+
     if (
       parsed.anchorY === 'bottom' &&
       typeof parsed.bottom === 'number' &&
       Number.isFinite(parsed.bottom)
     ) {
-      return { left: parsed.left, bottom: parsed.bottom, anchorY: 'bottom' };
+      return { ...xPart, bottom: parsed.bottom, anchorY: 'bottom' };
     }
     if (typeof parsed.top === 'number' && Number.isFinite(parsed.top)) {
-      return { left: parsed.left, top: parsed.top, anchorY: 'top' };
+      return { ...xPart, top: parsed.top, anchorY: 'top' };
     }
     if (typeof parsed.bottom === 'number' && Number.isFinite(parsed.bottom)) {
-      return { left: parsed.left, bottom: parsed.bottom, anchorY: 'bottom' };
+      return { ...xPart, bottom: parsed.bottom, anchorY: 'bottom' };
     }
   } catch {}
   return null;
@@ -69,15 +80,19 @@ function readSavedPosition(key?: string): SavedPosition | null {
 function savePosition(key: string | undefined, pos: SavedPosition): void {
   if (!key || typeof localStorage === 'undefined') return;
   try {
+    const xPart: Pick<SavedPosition, 'left' | 'right' | 'anchorX'> =
+      pos.anchorX === 'right'
+        ? { right: Math.round(pos.right ?? 0), anchorX: 'right' }
+        : { left: Math.round(pos.left ?? 0) };
     const payload: SavedPosition =
       pos.anchorY === 'bottom'
         ? {
-            left: Math.round(pos.left),
+            ...xPart,
             bottom: Math.round(pos.bottom ?? 0),
             anchorY: 'bottom',
           }
         : {
-            left: Math.round(pos.left),
+            ...xPart,
             top: Math.round(pos.top ?? 0),
             anchorY: 'top',
           };
@@ -225,14 +240,21 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
     const width = rect.width || 0;
     const height = rect.height || 0;
 
-    const maxLeft = Math.max(margin, vw - Math.min(width, vw - margin * 2) - margin);
+    const maxX = Math.max(margin, vw - Math.min(width, vw - margin * 2) - margin);
     const maxEdge = Math.max(margin, vh - Math.min(height, vh - margin * 2) - margin);
-    const clampedLeft = Math.min(maxLeft, Math.max(margin, anchor.left));
 
     if (!target.style) return;
-    target.style.left = `${Math.round(clampedLeft)}px`;
-    target.style.right = 'auto';
     target.style.transform = 'none';
+
+    if (anchor.anchorX === 'right') {
+      const clampedRight = Math.min(maxX, Math.max(margin, anchor.right ?? margin));
+      target.style.right = `${Math.round(clampedRight)}px`;
+      target.style.left = 'auto';
+    } else {
+      const clampedLeft = Math.min(maxX, Math.max(margin, anchor.left ?? margin));
+      target.style.left = `${Math.round(clampedLeft)}px`;
+      target.style.right = 'auto';
+    }
 
     if (anchor.anchorY === 'bottom') {
       const clampedBottom = Math.min(maxEdge, Math.max(margin, anchor.bottom ?? margin));
@@ -258,6 +280,11 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
     const clampedLeft = Math.round(Math.min(maxLeft, Math.max(margin, left)));
     const clampedTop = Math.round(Math.min(maxTop, Math.max(margin, top)));
 
+    const isRightHalf = clampedLeft + width / 2 >= vw / 2;
+    const xPart: Pick<SavedPosition, 'left' | 'right' | 'anchorX'> = isRightHalf
+      ? { right: Math.round(Math.max(margin, vw - (clampedLeft + width))), anchorX: 'right' }
+      : { left: clampedLeft };
+
     // Anchor to whichever vertical edge the panel sits closest to so expanding/collapsing
     // grows away from that edge and always returns to the exact dragged spot.
     const bottomGap = Math.round(Math.max(margin, vh - (clampedTop + height)));
@@ -266,12 +293,12 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
       : clampedTop + height / 2 >= vh / 2;
     const nextAnchor: SavedPosition = isBottomHalf
       ? {
-          left: clampedLeft,
+          ...xPart,
           bottom: Math.round(Math.max(margin, vh - (clampedTop + height))),
           anchorY: 'bottom',
         }
       : {
-          left: clampedLeft,
+          ...xPart,
           top: clampedTop,
           anchorY: 'top',
         };
@@ -325,7 +352,11 @@ export function makeElementDraggable(opts: DraggableOptions): DraggableControlle
     const { vh } = getViewportSize();
     const estBottom = Math.round(Math.max(margin, vh - (saved.top + (getTargetRect().height || 88))));
     if (vh - estBottom - 88 - margin - 4 >= 180) {
-      saved = { left: saved.left, bottom: estBottom, anchorY: 'bottom' };
+      saved = {
+        ...(saved.anchorX === 'right' ? { right: saved.right, anchorX: 'right' as const } : { left: saved.left }),
+        bottom: estBottom,
+        anchorY: 'bottom',
+      };
       savePosition(storageKey, saved);
     }
   }

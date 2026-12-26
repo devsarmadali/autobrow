@@ -120,7 +120,7 @@ const HUD_CSS = `
   position: fixed;
   right: 18px;
   bottom: 18px;
-  width: 344px;
+  width: 256px;
   max-width: calc(100vw - 24px);
   background: var(--surface);
   color: var(--ink);
@@ -130,7 +130,17 @@ const HUD_CSS = `
   font: 12px/1.4 var(--sans);
   z-index: 2147483647;
   overflow: hidden;
+  transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
+.panel.open {
+  width: 344px;
+}
+.panel:not(.open) .head { padding: 0 6px 0 9px; }
+.panel:not(.open) .ttl { gap: 5px; }
+.panel:not(.open) .ttl strong { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+.panel:not(.open) .top-bar { padding: 6px 8px 8px; }
+.panel:not(.open) .tab { font-size: 10.5px; padding: 0 4px; }
+.panel:not(.open) .btn { padding: 0 8px; font-size: 10.5px; }
 
 button, input, select, summary { font: inherit; color: inherit; }
 button { cursor: pointer; }
