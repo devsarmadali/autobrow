@@ -27,7 +27,7 @@ describe('v1.3.0 Behavior: On-Demand Excel HUD, Multi-Site Rules, 500-Row Limit,
   });
 
   it('keeps extension version unfrozen, synced with package.json, and caps changelog history to the 3 latest releases', () => {
-    expect(EXTENSION_VERSION).toBe('1.8.9');
+    expect(EXTENSION_VERSION).toBe('1.8.10');
     expect(pkg.version).toBe(EXTENSION_VERSION);
     expect(getExtensionVersion()).toBe(EXTENSION_VERSION);
     expect(MAX_VERSION_HISTORY_ENTRIES).toBe(3);

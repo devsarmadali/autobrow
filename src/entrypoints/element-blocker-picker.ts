@@ -48,8 +48,12 @@ const PICKER_POS_STORAGE_KEY = 'autobrow_pos_blocker_picker';
 const PICKER_BAR_CSS = `
 :host { all: initial; }
 * { box-sizing: border-box; font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif; }
+@keyframes ab-card-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
 .card {
-  --bg: #ffffff;
+  --bg: rgba(255, 255, 255, 0.96);
   --surface: #f8fafc;
   --surface-hover: #eef2f7;
   --border: #e2e8f0;
@@ -73,6 +77,7 @@ const PICKER_BAR_CSS = `
   width: 356px;
   max-width: calc(100vw - 24px);
   background: var(--bg);
+  backdrop-filter: blur(12px);
   color: var(--text);
   border: 1px solid var(--rose-border);
   border-radius: 14px;
@@ -82,9 +87,10 @@ const PICKER_BAR_CSS = `
   pointer-events: auto;
   font-size: 12.5px;
   line-height: 1.45;
+  animation: ab-card-in 180ms cubic-bezier(.22, 1, .36, 1);
 }
 .card[data-theme="dark"] {
-  --bg: #0f172a;
+  --bg: rgba(15, 23, 42, 0.94);
   --surface: #1e293b;
   --surface-hover: #334155;
   --border: #334155;
@@ -192,10 +198,16 @@ input:focus, select:focus {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
 }
 .btn:hover:not(:disabled) {
   background: var(--surface-hover);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+  .card, .btn { animation: none !important; transition: none !important; }
 }
 .btn:disabled {
   opacity: 0.45;

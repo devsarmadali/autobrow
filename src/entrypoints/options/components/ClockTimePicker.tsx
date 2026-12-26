@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Clock } from 'lucide-react';
 
 interface ClockTimePickerProps {
@@ -41,6 +41,11 @@ export function ClockTimePicker({
   showQuickChips = false,
 }: ClockTimePickerProps) {
   const { hour12, minute, period } = parse24h(value);
+  const [minuteDraft, setMinuteDraft] = useState<string>(String(minute).padStart(2, '0'));
+
+  useEffect(() => {
+    setMinuteDraft(String(minute).padStart(2, '0'));
+  }, [minute]);
 
   const commit = (nextH12: number, nextMin: number, nextPeriod: 'AM' | 'PM') => {
     onChange(format24h(nextH12, nextMin, nextPeriod));
@@ -69,7 +74,7 @@ export function ClockTimePicker({
             type="button"
             onClick={() => stepHour(1)}
             aria-label="Increase hour"
-            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none cursor-pointer"
+            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <ChevronUp className="w-3 h-3" />
           </button>
@@ -98,7 +103,7 @@ export function ClockTimePicker({
             type="button"
             onClick={() => stepHour(-1)}
             aria-label="Decrease hour"
-            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none cursor-pointer"
+            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <ChevronDown className="w-3 h-3" />
           </button>
@@ -114,7 +119,7 @@ export function ClockTimePicker({
             type="button"
             onClick={() => stepMinute(5)}
             aria-label="Increase minutes by 5"
-            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none cursor-pointer"
+            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <ChevronUp className="w-3 h-3" />
           </button>
@@ -123,14 +128,22 @@ export function ClockTimePicker({
             inputMode="numeric"
             aria-label="Minute"
             maxLength={2}
-            value={String(minute).padStart(2, '0')}
+            value={minuteDraft}
             onChange={(e) => {
-              const digits = e.target.value.replace(/\D/g, '');
-              if (digits === '') return;
-              const num = parseInt(digits, 10);
-              if (Number.isFinite(num) && num >= 0 && num <= 59) {
-                commit(hour12, num, period);
+              const digits = e.target.value.replace(/\D/g, '').slice(0, 2);
+              setMinuteDraft(digits);
+              if (digits.length === 2) {
+                const num = parseInt(digits, 10);
+                if (Number.isFinite(num) && num >= 0 && num <= 59) {
+                  commit(hour12, num, period);
+                }
               }
+            }}
+            onBlur={() => {
+              const parsed = parseInt(minuteDraft, 10);
+              const clamped = Number.isFinite(parsed) ? Math.min(59, Math.max(0, parsed)) : minute;
+              setMinuteDraft(String(clamped).padStart(2, '0'));
+              commit(hour12, clamped, period);
             }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowUp') {
@@ -147,7 +160,7 @@ export function ClockTimePicker({
             type="button"
             onClick={() => stepMinute(-5)}
             aria-label="Decrease minutes by 5"
-            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none cursor-pointer"
+            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 p-0.5 leading-none transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <ChevronDown className="w-3 h-3" />
           </button>
@@ -162,7 +175,7 @@ export function ClockTimePicker({
                 key={p}
                 type="button"
                 onClick={() => commit(hour12, minute, p)}
-                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold tracking-wide transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold tracking-wide transition-all duration-150 active:scale-95 cursor-pointer ${
                   active
                     ? 'bg-indigo-600 text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'

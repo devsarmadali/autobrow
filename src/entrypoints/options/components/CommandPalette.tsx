@@ -18,6 +18,7 @@ import {
   Plus,
   Download,
   ArrowRight,
+  EyeOff,
 } from 'lucide-react';
 
 export interface CommandPaletteProps {
@@ -139,6 +140,17 @@ export function CommandPalette({
         icon: Clock,
         action: () => {
           onNavigate('scheduler');
+          onClose();
+        },
+      },
+      {
+        id: 'tab-element-blocker',
+        title: 'Element Blocker',
+        subtitle: 'Visual element hiding rules and per-site CSS filters',
+        category: 'Tabs',
+        icon: EyeOff,
+        action: () => {
+          onNavigate('element-blocker');
           onClose();
         },
       },
@@ -313,11 +325,11 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-start justify-center pt-20 px-4"
+      className="ui-modal-backdrop fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-start justify-center pt-20 px-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
+        className="ui-modal-panel w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input Bar */}

@@ -462,16 +462,24 @@ export class PageUtilityWidgets {
         background: var(--surface); color: var(--text); cursor: pointer;
         display: inline-flex; align-items: center; justify-content: center; gap: 5px;
         font-size: 12px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
-        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
       }
       .icon-btn:hover { background: var(--accent); color: #ffffff; }
+      .icon-btn:active { transform: scale(0.96); }
       .icon-btn.active { background: var(--accent); color: #ffffff; }
+      @keyframes ab-pop-in {
+        from { opacity: 0; transform: translateY(6px) scale(0.98); }
+        to { opacity: 1; transform: none; }
+      }
       .pop {
         width: 300px; max-width: calc(100vw - 24px);
-        background: var(--bg); color: var(--text);
+        background: ${isDark ? 'rgba(15, 23, 42, 0.94)' : 'rgba(255, 255, 255, 0.96)'};
+        backdrop-filter: blur(12px);
+        color: var(--text);
         border: 1px solid var(--border-strong); border-radius: 14px; padding: 14px;
         box-shadow: var(--shadow); font-size: 12px; line-height: 1.45;
         display: flex; flex-direction: column; gap: 11px;
+        animation: ab-pop-in 180ms cubic-bezier(.22, 1, .36, 1);
       }
       .pop-head {
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -498,9 +506,10 @@ export class PageUtilityWidgets {
         width: 32px; height: 32px; border-radius: 8px; cursor: pointer;
         font-weight: 700; font-size: 16px; line-height: 1;
         display: inline-flex; align-items: center; justify-content: center;
-        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
       }
       .step-btn:hover { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+      .step-btn:active { transform: scale(0.94); }
       .zoom-input-wrap {
         display: inline-flex; align-items: center; gap: 2px;
         background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px;
@@ -517,6 +526,26 @@ export class PageUtilityWidgets {
         font-weight: 700; font-size: 13px; color: var(--muted);
       }
       .slider-wrap { display: flex; flex-direction: column; gap: 4px; }
+      input[type="range"] {
+        -webkit-appearance: none; appearance: none; width: 100%; height: 6px;
+        border-radius: 999px; background: var(--border-strong); outline: none; cursor: pointer;
+      }
+      input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none; appearance: none; width: 16px; height: 16px;
+        border-radius: 50%; background: var(--accent); border: 2px solid var(--bg);
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.3); cursor: pointer;
+        transition: transform 0.12s ease, box-shadow 0.12s ease;
+      }
+      input[type="range"]::-webkit-slider-thumb:hover {
+        transform: scale(1.1); box-shadow: 0 0 0 4px var(--accent-soft);
+      }
+      input[type="range"]::-moz-range-track {
+        height: 6px; border-radius: 999px; background: var(--border-strong);
+      }
+      input[type="range"]::-moz-range-thumb {
+        width: 16px; height: 16px; border-radius: 50%; background: var(--accent);
+        border: 2px solid var(--bg); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.3); cursor: pointer;
+      }
       .slider-ticks {
         display: flex; justify-content: space-between; font-size: 10.5px;
         color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-weight: 600;
@@ -543,16 +572,24 @@ export class PageUtilityWidgets {
       .primary-btn {
         flex: 1; background: var(--accent); color: #ffffff; border: 0; border-radius: 9px;
         height: 34px; padding: 0 12px; font-size: 12px; font-weight: 700; cursor: pointer;
-        transition: background 0.14s ease;
+        transition: background 0.14s ease, transform 0.1s ease;
       }
       .primary-btn:hover { background: var(--accent-hover); }
+      .primary-btn:active { transform: scale(0.97); }
       .sec-btn {
         background: var(--bg); color: var(--text-2); border: 1px solid var(--border-strong);
         border-radius: 8px; height: 32px; padding: 0 10px; font-size: 11.5px; font-weight: 600;
         cursor: pointer; white-space: nowrap;
+        transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
       }
       .sec-btn:hover { background: var(--surface-hover); color: var(--text); }
+      .sec-btn:active { transform: scale(0.96); }
       .sec-btn.sm { height: 24px; padding: 0 7px; font-size: 11px; border-radius: 6px; }
+      @media (prefers-reduced-motion: reduce) {
+        .pop, .dock, .icon-btn, .step-btn, .primary-btn, .sec-btn, input[type="range"]::-webkit-slider-thumb {
+          animation: none !important; transition: none !important;
+        }
+      }
       .section-lbl { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
       .rules-list { max-height: 118px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
       .rule-item {

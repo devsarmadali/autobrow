@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { UserScript } from '../../../types/script';
 import {
   ScheduleEngine,
@@ -50,6 +50,7 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Schedule form state
   const [formScriptId, setFormScriptId] = useState<string>(scripts[0]?.id || '');
@@ -66,6 +67,11 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
 
   useEffect(() => {
     loadSchedules();
+    const cleanupTimer = () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
       const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
         if (area === 'local' && changes.autobrow_schedules) {
@@ -73,9 +79,25 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
         }
       };
       chrome.storage.onChanged.addListener(onChange);
-      return () => chrome.storage.onChanged.removeListener(onChange);
+      return () => {
+        cleanupTimer();
+        chrome.storage.onChanged.removeListener(onChange);
+      };
     }
+    return cleanupTimer;
   }, []);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isModalOpen]);
 
   const selectedScript = useMemo(
     () => scripts.find((s) => s.id === formScriptId) || null,
@@ -108,8 +130,14 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
   }
 
   function showToast(msg: string) {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMessage(null);
+    }, 3000);
   }
 
   function openCreateModal() {
@@ -283,7 +311,7 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
 
       {/* Toast Alert */}
       {toastMessage && (
-        <div className="p-3 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs rounded-lg flex items-center gap-2 font-medium">
+        <div className="ui-fade-in p-3 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs rounded-lg flex items-center gap-2 font-medium shadow-xs">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>{toastMessage}</span>
         </div>
@@ -450,8 +478,14 @@ export function TaskScheduler({ scripts }: TaskSchedulerProps) {
 
       {/* Compact, Responsive Create / Edit Schedule Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-xl max-h-[86vh] flex flex-col overflow-hidden shadow-2xl">
+        <div
+          className="ui-modal-backdrop fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setIsModalOpen(false)}
+        >
+          <div
+            className="ui-modal-panel bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-xl max-h-[86vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700/80 flex items-center justify-between bg-slate-50 dark:bg-slate-950 flex-shrink-0">
               <span className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                 <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-300" />

@@ -145,6 +145,7 @@ const HUD_CSS = `
 button, input, select, summary { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity: 0.55; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #2f6feb; outline-offset: 2px; }
 
 .head {
   display: flex;
@@ -226,7 +227,9 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   font-weight: 600;
   font-size: 11.5px;
   color: var(--ink-2);
+  transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
+.tab:active:not(:disabled) { transform: scale(0.97); }
 .tab.active {
   background: var(--ink);
   color: #ffffff;
@@ -244,7 +247,9 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   justify-content: center;
   gap: 5px;
   white-space: nowrap;
+  transition: background 0.14s ease, filter 0.14s ease, transform 0.12s ease, border-color 0.14s ease;
 }
+.btn:active:not(:disabled) { transform: scale(0.97); }
 .btn.primary { background: var(--teal); color: #ffffff; }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.07); }
 .btn.secondary { background: var(--wash); color: var(--ink); border: 1px solid var(--line); }
@@ -273,9 +278,16 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   padding: 12px;
   max-height: var(--ab-body-max, calc(100vh - 170px));
   overflow-y: auto;
+  scrollbar-width: thin;
 }
+.body::-webkit-scrollbar,
+.log::-webkit-scrollbar { width: 5px; height: 5px; }
+.body::-webkit-scrollbar-thumb,
+.log::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.35); border-radius: 999px; }
+.body::-webkit-scrollbar-track,
+.log::-webkit-scrollbar-track { background: transparent; }
 @media (prefers-reduced-motion: reduce) {
-  .collapse, .collapse-in, .icon-btn.chev { transition: none !important; }
+  .panel, .collapse, .collapse-in, .icon-btn.chev, .btn, .tab { transition: none !important; animation: none !important; }
 }
 
 .desc { margin: 0 0 10px; font-size: 11.5px; color: var(--ink-2); }

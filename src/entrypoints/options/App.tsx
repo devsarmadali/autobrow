@@ -53,6 +53,7 @@ import {
   X,
   Cloud,
   EyeOff,
+  Power,
 } from 'lucide-react';
 
 // Code-split heavy views and command palette for optimal initial paint performance
@@ -169,6 +170,7 @@ export default function OptionsApp() {
   const [isPaletteOpen, setIsPaletteOpen] = useState<boolean>(false);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState<boolean>(false);
   const [enableStarterScripts, setEnableStarterScripts] = useState<boolean>(false);
+  const [scriptsEnabled, setScriptsEnabled] = useState<boolean>(true);
   const [blockedRulesCount, setBlockedRulesCount] = useState<number>(0);
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [userScriptsStatus, setUserScriptsStatus] = useState<UserScriptsSyncStatus | null>(null);
@@ -192,6 +194,7 @@ export default function OptionsApp() {
     ]).then(([loadedScripts, settings, gCfg, usStatus, blockerRules]) => {
       setScripts(loadedScripts);
       setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+      setScriptsEnabled(settings?.scriptsEnabled !== false);
       setBlockedRulesCount(blockerRules.length);
       setGoogleUser(gCfg?.signedIn && gCfg.user ? gCfg.user : null);
       if (usStatus) {
@@ -212,6 +215,13 @@ export default function OptionsApp() {
         }
         if (changes.autobrow_scripts) {
           storage.getScripts().then((fresh) => setScripts(fresh));
+        }
+        if (changes.autobrow_settings) {
+          const nextSettings = changes.autobrow_settings.newValue;
+          if (nextSettings && typeof nextSettings === 'object') {
+            setScriptsEnabled(nextSettings.scriptsEnabled !== false);
+            setEnableStarterScripts(Boolean(nextSettings.enableStarterScripts));
+          }
         }
         if (
           changes.autobrow_open_script_id?.newValue ||
@@ -278,6 +288,13 @@ export default function OptionsApp() {
     await storage.saveSettings({ theme: next });
   }
 
+  async function handleToggleGlobalScripts() {
+    const next = !scriptsEnabled;
+    setScriptsEnabled(next);
+    await storage.saveSettings({ scriptsEnabled: next });
+    sendRuntimeMessage({ type: 'BROADCAST_SCRIPTS_ENABLED', enabled: next });
+  }
+
   // Keyboard shortcuts (Ctrl+S to save, Ctrl+Enter to test run, Ctrl+K for command menu)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -327,6 +344,7 @@ export default function OptionsApp() {
     ]);
     setScripts(loadedScripts);
     setEnableStarterScripts(Boolean(settings?.enableStarterScripts));
+    setScriptsEnabled(settings?.scriptsEnabled !== false);
     setBlockedRulesCount(blockerRules.length);
     setGoogleUser(gCfg?.signedIn && gCfg.user ? gCfg.user : null);
     if (usStatus) setUserScriptsStatus(usStatus);
@@ -888,12 +906,18 @@ export default function OptionsApp() {
         key={item.id}
         type="button"
         onClick={() => navigateTo(item.id)}
-        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer group ${
+        className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-all duration-150 cursor-pointer group ${
           isSelected
-            ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-semibold'
+            ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200 font-semibold'
             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-900 font-medium'
         }`}
       >
+        {isSelected && (
+          <span
+            aria-hidden="true"
+            className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-indigo-600 dark:bg-indigo-400"
+          />
+        )}
         <div className="flex items-center gap-2.5 truncate min-w-0">
           <Icon className={`w-3.5 h-3.5 flex-shrink-0 ${item.iconColor}`} />
           <span className="truncate">{item.label}</span>
@@ -960,6 +984,26 @@ export default function OptionsApp() {
               </button>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={handleToggleGlobalScripts}
+            aria-pressed={scriptsEnabled}
+            aria-label={scriptsEnabled ? 'Pause all scripts' : 'Enable scripts engine'}
+            title={
+              scriptsEnabled
+                ? 'Scripts Engine: ON — click to pause all scripts'
+                : 'Scripts Engine: OFF — no scripts will run'
+            }
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold border transition-all duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 cursor-pointer flex-shrink-0 ${
+              scriptsEnabled
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/40 dark:hover:bg-emerald-500/30'
+                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40 dark:hover:bg-rose-500/30'
+            }`}
+          >
+            <Power className="w-2.5 h-2.5" />
+            <span>{scriptsEnabled ? 'On' : 'Off'}</span>
+          </button>
         </div>
 
         {/* Compact Search / Command Menu Trigger */}
@@ -998,16 +1042,19 @@ export default function OptionsApp() {
             <button
               type="button"
               onClick={() => setIsAdvancedOpen((prev) => !prev)}
+              aria-expanded={isAdvancedOpen}
               className="w-full px-2.5 pb-1 flex items-center justify-between ui-section-label hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer"
             >
               <span>Advanced</span>
-              {isAdvancedOpen ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
-              )}
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${isAdvancedOpen ? 'rotate-180' : ''}`}
+              />
             </button>
-            {isAdvancedOpen && <div className="space-y-0.5">{advancedNavItems.map(renderNavButton)}</div>}
+            <div className="ui-accordion" data-open={isAdvancedOpen ? 'true' : 'false'}>
+              <div className="ui-accordion-inner space-y-0.5">
+                {advancedNavItems.map(renderNavButton)}
+              </div>
+            </div>
           </div>
         </nav>
 
@@ -1097,6 +1144,7 @@ export default function OptionsApp() {
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col h-full bg-slate-50 dark:bg-slate-925 overflow-hidden min-w-0">
         <Suspense fallback={<TabLoading />}>
+          <div key={activeTab} className="flex-1 h-full min-h-0 flex flex-col ui-fade-in">
           {activeTab === 'scripts' && (
             <div className="flex-1 h-full overflow-hidden p-5 md:p-6 min-w-0">
               <ScriptList
@@ -1327,6 +1375,7 @@ export default function OptionsApp() {
               />
             </div>
           )}
+          </div>
         </Suspense>
       </main>
 

@@ -85,15 +85,15 @@
   }
 
   .ui-btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-colors disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 disabled:opacity-50 cursor-pointer;
   }
 
   .ui-btn-secondary {
-    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-100 dark:border-slate-600/80 shadow-xs transition-colors disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-100 dark:border-slate-600/80 shadow-xs transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 disabled:opacity-50 cursor-pointer;
   }
 
   .ui-btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-200 dark:hover:text-white dark:hover:bg-slate-800 transition-colors disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-200 dark:hover:text-white dark:hover:bg-slate-800 transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 disabled:opacity-50 cursor-pointer;
   }
 
   .ui-badge-indigo {
@@ -156,4 +156,83 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
 
 .cm-scroller {
   overflow: auto !important;
+}
+
+/* =========================================================================
+   GPU-Accelerated Motion, Modal & Smooth Accordion Primitives
+   ========================================================================= */
+@keyframes uiFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes uiBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes uiModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ui-fade-in {
+  animation: uiFadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ui-modal-backdrop {
+  animation: uiBackdropIn 150ms ease-out;
+}
+
+.ui-modal-panel {
+  animation: uiModalIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ui-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ui-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.ui-accordion-inner {
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  transition: visibility 0s linear 220ms;
+}
+
+.ui-accordion[data-open="true"] > .ui-accordion-inner {
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-fade-in,
+  .ui-modal-backdrop,
+  .ui-modal-panel,
+  .ui-accordion,
+  .ui-accordion-inner {
+    animation: none !important;
+    transition: none !important;
+  }
 }
