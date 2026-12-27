@@ -1208,3 +1208,86 @@ export function preserveUiptSheetProgressByPin(
     rows: mergedRows,
   };
 }
+
+export interface UiptSerialRangeBatch {
+  index: number;
+  startSerial: number;
+  endSerial: number;
+  count: number;
+  oversized: boolean;
+  status: 'pending' | 'done' | 'error';
+  note?: string;
+}
+
+export interface UiptSerialRangePlanResult {
+  batches: UiptSerialRangeBatch[];
+  totalRecords: number;
+  totalNumbered: number;
+  unnumberedCount: number;
+  maxBatchSize: number;
+}
+
+/**
+ * Groups records by numeric Existing_serial, sorts ascending, and greedily packs
+ * consecutive serial groups into strictly disjoint <= maxBatchSize (clamped 1..50)
+ * ranges so duplicate serials are never split across batches or exceed the cap.
+ */
+export function computeUiptSerialRangeBatches(
+  records: Array<Record<string, unknown>>,
+  maxBatchSize = 50
+): UiptSerialRangePlanResult {
+  const limit = Math.max(1, Math.min(50, Math.floor(Number(maxBatchSize) || 50)));
+  const list = Array.isArray(records) ? records : [];
+  const countsBySerial = new Map<number, number>();
+  let totalNumbered = 0;
+  let unnumberedCount = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    const raw = String(
+      r?.Existing_serial ?? r?.ExistingSerial ?? r?.['Existing Serial'] ?? ''
+    ).trim();
+    if (!/^\d+$/.test(raw)) {
+      unnumberedCount++;
+      continue;
+    }
+    const serial = parseInt(raw, 10);
+    if (!Number.isSafeInteger(serial)) {
+      unnumberedCount++;
+      continue;
+    }
+    countsBySerial.set(serial, (countsBySerial.get(serial) || 0) + 1);
+    totalNumbered++;
+  }
+
+  const sortedSerials = Array.from(countsBySerial.keys()).sort((a, b) => a - b);
+  const batches: UiptSerialRangeBatch[] = [];
+  let current: UiptSerialRangeBatch | null = null;
+
+  for (let i = 0; i < sortedSerials.length; i++) {
+    const serial = sortedSerials[i];
+    const cnt = countsBySerial.get(serial) || 0;
+    if (current && !current.oversized && current.count + cnt <= limit) {
+      current.endSerial = serial;
+      current.count += cnt;
+    } else {
+      current = {
+        index: batches.length + 1,
+        startSerial: serial,
+        endSerial: serial,
+        count: cnt,
+        oversized: cnt > limit,
+        status: 'pending',
+      };
+      batches.push(current);
+    }
+  }
+
+  return {
+    batches,
+    totalRecords: list.length,
+    totalNumbered,
+    unnumberedCount,
+    maxBatchSize: limit,
+  };
+}

@@ -292,6 +292,15 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(printCode).toContain('kendoDatePicker');
     expect(printCode).toContain('if (customDue) applyModalDueDate(customDue)');
     expect(printCode).not.toContain('picker.value(null)');
+    expect(printCode).toContain('bulk50');
+    expect(printCode).toContain('bulkScanBtn');
+    expect(printCode).toContain('btnPrintData');
+    expect(printCode).toContain('modal_DueDateBulk');
+    expect(printCode).toContain('PrintDueDatePT10Bulk');
+    expect(printCode).toContain('txtDueDateBulk');
+    expect(printCode).toContain('txtStart');
+    expect(printCode).toContain('txtEnd');
+    expect(printCode).toContain('if (customDue) applyBulkModalDueDate(customDue)');
 
     const autoAdjCode = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
     expect(autoAdjCode).toContain('width:236px');
@@ -642,7 +651,8 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     }
 
     const uiptPrint = getBuiltinPortalEntry('builtin-uipt-print-challan')!.code;
-    expect(uiptPrint.indexOf('id="tab-page"')).toBeLessThan(uiptPrint.indexOf('id="tab-pin"'));
+    expect(uiptPrint.indexOf('id="tab-bulk50"')).toBeLessThan(uiptPrint.indexOf('id="tab-pin"'));
+    expect(uiptPrint).not.toContain('id="tab-page"');
     expect(uiptPrint).toContain('.panel[data-mode="pin"] .thumb');
 
     const autoAdjust = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;

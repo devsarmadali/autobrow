@@ -7,6 +7,7 @@ import {
   buildTableFromPortalIssuedRecords,
   buildTableFromPortalPropertyRecords,
   buildUiptSharedSheetFromTable,
+  computeUiptSerialRangeBatches,
   getEligibleUiptCalcTaxRows,
   getEligibleUiptChallanRows,
   getEligibleUiptPrintRows,
@@ -437,5 +438,74 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
     expect(newMonthSheet.rows[0].challanIssuedStatus).toBe('');
     expect(newMonthSheet.rows[0].challanPrintedStatus).toBe('');
     expect(newMonthSheet.rows[0].calculateTaxStatus).toBe('Done');
+  });
+
+  it('splits numeric Existing_serial records into strictly disjoint <=50 batches without splitting duplicates', () => {
+    // 1. Single batch when <= 50 rows
+    const small = Array.from({ length: 12 }, (_, i) => ({ Existing_serial: 100 + i }));
+    const smallPlan = computeUiptSerialRangeBatches(small, 50);
+    expect(smallPlan.batches).toHaveLength(1);
+    expect(smallPlan.batches[0]).toMatchObject({
+      index: 1,
+      startSerial: 100,
+      endSerial: 111,
+      count: 12,
+      oversized: false,
+      status: 'pending',
+    });
+    expect(smallPlan.totalRecords).toBe(12);
+    expect(smallPlan.totalNumbered).toBe(12);
+    expect(smallPlan.unnumberedCount).toBe(0);
+
+    // 2. Multi-batch (>120 rows) unsorted input -> sorted & strictly disjoint
+    const many = Array.from({ length: 125 }, (_, i) => ({
+      Existing_serial: 2000 + (124 - i),
+    }));
+    const manyPlan = computeUiptSerialRangeBatches(many, 50);
+    expect(manyPlan.batches).toHaveLength(3);
+    expect(manyPlan.batches.map((b) => b.count)).toEqual([50, 50, 25]);
+    for (let i = 0; i < manyPlan.batches.length - 1; i++) {
+      expect(manyPlan.batches[i].endSerial).toBeLessThan(manyPlan.batches[i + 1].startSerial);
+    }
+
+    // 3. Duplicate serials at the 50-row boundary are kept together in the next batch
+    const boundary: Array<Record<string, unknown>> = [];
+    for (let s = 1; s <= 48; s++) boundary.push({ Existing_serial: s });
+    // Serial 49 has 5 rows -> 48 + 5 = 53 > 50, so serial 49 must start batch 2
+    for (let j = 0; j < 5; j++) boundary.push({ Existing_serial: 49 });
+    boundary.push({ Existing_serial: 50 });
+    const dupPlan = computeUiptSerialRangeBatches(boundary, 50);
+    expect(dupPlan.batches).toHaveLength(2);
+    expect(dupPlan.batches[0]).toMatchObject({ startSerial: 1, endSerial: 48, count: 48, oversized: false });
+    expect(dupPlan.batches[1]).toMatchObject({ startSerial: 49, endSerial: 50, count: 6, oversized: false });
+
+    // 4. Non-numeric / blank serials excluded cleanly & counted in unnumberedCount
+    const mixed: Array<Record<string, unknown>> = [
+      { Existing_serial: '10' },
+      { ExistingSerial: '20' },
+      { 'Existing Serial': '30' },
+      { Existing_serial: '12-A' },
+      { Existing_serial: '' },
+      { Existing_serial: null },
+    ];
+    const mixedPlan = computeUiptSerialRangeBatches(mixed, 50);
+    expect(mixedPlan.totalRecords).toBe(6);
+    expect(mixedPlan.totalNumbered).toBe(3);
+    expect(mixedPlan.unnumberedCount).toBe(3);
+    expect(mixedPlan.batches).toHaveLength(1);
+    expect(mixedPlan.batches[0]).toMatchObject({ startSerial: 10, endSerial: 30, count: 3 });
+
+    // 5. Single serial exceeding cap sets oversized: true without splitting or looping
+    const huge = Array.from({ length: 55 }, () => ({ Existing_serial: 777 }));
+    huge.push({ Existing_serial: 778 });
+    const hugePlan = computeUiptSerialRangeBatches(huge, 50);
+    expect(hugePlan.batches).toHaveLength(2);
+    expect(hugePlan.batches[0]).toMatchObject({ startSerial: 777, endSerial: 777, count: 55, oversized: true });
+    expect(hugePlan.batches[1]).toMatchObject({ startSerial: 778, endSerial: 778, count: 1, oversized: false });
+
+    // 6. Clamps maxBatchSize to 50
+    const clamped = computeUiptSerialRangeBatches(many, 999);
+    expect(clamped.maxBatchSize).toBe(50);
+    expect(clamped.batches.every((b) => b.count <= 50)).toBe(true);
   });
 });

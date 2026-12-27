@@ -197,6 +197,17 @@ export function normalizeScriptName(name: string | undefined): string {
 const ENTRY_BY_LEGACY_NAME = new Map<string, BuiltinPortalScriptEntry>(
   BUILTIN_PORTAL_ENTRIES.map((entry) => [normalizeScriptName(entry.script.name), entry])
 );
+const printChallanEntry = ENTRY_BY_ID.get('builtin-uipt-print-challan');
+if (printChallanEntry) {
+  ENTRY_BY_LEGACY_NAME.set(
+    'uipt: print issued pt5 challan (by page + by pin)',
+    printChallanEntry
+  );
+  ENTRY_BY_LEGACY_NAME.set(
+    'uipt: print issued pt5 challan (by page + by pin + bulk 50)',
+    printChallanEntry
+  );
+}
 
 export function getBuiltinPortalEntry(id: string): BuiltinPortalScriptEntry | undefined {
   return ENTRY_BY_ID.get(id);

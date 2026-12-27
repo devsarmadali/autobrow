@@ -1,9 +1,9 @@
 // ==UserScript==
-// @name         UIPT: Print Issued PT5 Challan (By page + By PIN)
+// @name         UIPT: Print Issued PT5 Challan (Bulk 50 + By PIN)
 // @namespace    autobrow
-// @version      1.4.4
+// @version      1.5.0
 // @author       Autobrow
-// @description  On UIPT Issued PT5 Challans: print/view issued PT5 challans page by page or from the shared Excel/CSV sheet (auto-confirms the due-date modal with optional custom Due Date), with 1-click Auto Sync Portal and Issued + Current Month reconciliation.
+// @description  On UIPT Issued PT5 Challans: bulk-print via auto-split ≤50 serial ranges (Print Grid Data in Bulk) or print/view by PIN / shared Excel/CSV sheet, with optional custom Due Date and 1-click Auto Sync Portal.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
 // @run-at       document-idle
 // @grant        none
@@ -21,15 +21,16 @@
     // =====================================================
 
     const KEYS = {
-        page: 'UIPT_PRINT_LAST_PAGE',
         prefs: 'UIPT_PRINT_PREFS_V1',
-        pins: 'UIPT_PRINT_PINS_V1'
+        pins: 'UIPT_PRINT_PINS_V1',
+        bulkBatches: 'UIPT_PRINT_BULK50_BATCHES_V1'
     };
 
     const FIELDS = {
         actionType: 'print',
         printDueDate: '',
-        bCount: 5,
+        bulkBillType: 'Current Year Bill',
+        bulkMaxBatch: 50,
         tBaseWait: 8000,
         tMaxWait: 45000,
         tSettle: 250,
@@ -40,17 +41,17 @@
     const LOG_LIMIT = 200;
 
     const STEPS = {
-        page: ['Load', 'Menu', 'Action', 'Next'],
+        bulk50: ['Filter', 'Search', 'Bulk', 'Done'],
         pin: ['Search', 'Menu', 'Action', 'Next']
     };
 
     const STAT_LABELS = {
-        page: ['Done', 'Page', 'Left'],
+        bulk50: ['Batches', 'Challans', 'Left'],
         pin: ['Done', 'Skipped', 'Left']
     };
 
     const DESCRIPTIONS = {
-        page: 'Walk issued PT5 rows page by page and trigger Print (or View fallback) via each row action menu.',
+        bulk50: 'Scan active Locality + Issued + This Month, auto-split serials into ≤50 ranges, and download bulk PDFs via Print Grid Data in Bulk.',
         pin: 'Search each PIN directly, verify its row and hidden fields, then trigger Print or View PT5.'
     };
 
@@ -67,15 +68,6 @@
         },
         set(key, value) {
             try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ }
-        },
-        getPage() {
-            try { return parseInt(localStorage.getItem(KEYS.page), 10) || 0; } catch (e) { return 0; }
-        },
-        setPage(n) {
-            try { localStorage.setItem(KEYS.page, String(n)); } catch (e) { /* ignore */ }
-        },
-        clearPage() {
-            try { localStorage.removeItem(KEYS.page); } catch (e) { /* ignore */ }
         }
     };
 
@@ -244,9 +236,6 @@
         }
         .link:hover { color: var(--ink); }
 
-        .range { margin: 8px 0 0; font-size: 12px; color: var(--teal); font-weight: 600; min-height: 18px; }
-        .range.bad { color: var(--red); }
-
         details.timing { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
         details.timing summary { cursor: pointer; font-weight: 600; font-size: 12px; color: var(--ink-2); list-style: none; display: flex; align-items: center; gap: 6px; }
         details.timing summary::-webkit-details-marker { display: none; }
@@ -405,6 +394,19 @@
         .mini-stop { display: none; height: 24px; padding: 0 8px; border: 0; border-radius: 7px; background: var(--red); color: #fff; font-size: 11px; font-weight: 650; align-items: center; justify-content: center; flex-shrink: 0; }
         .mini-stop:hover { filter: brightness(1.08); }
         .panel[data-phase="running"]:not(.open) .mini-stop { display: inline-flex; }
+        .bulk-list { display: flex; flex-direction: column; gap: 4px; max-height: 148px; overflow-y: auto; margin-top: 7px; padding-right: 2px; }
+        .bulk-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-size: 11px; }
+        .bulk-row.done { border-color: rgba(11,122,102,.35); background: var(--teal-wash); }
+        .bulk-row.error { border-color: rgba(180,35,24,.35); background: var(--red-wash); }
+        .bulk-info { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+        .bulk-range { font-family: var(--mono); font-size: 11px; font-weight: 650; color: var(--ink); white-space: nowrap; }
+        .bulk-sub { font-size: 10px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .bulk-row.done .bulk-sub { color: var(--teal); font-weight: 600; }
+        .bulk-row.error .bulk-sub { color: var(--red); font-weight: 600; }
+        .bulk-btn { flex-shrink: 0; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--teal); background: var(--teal); color: #fff; font-size: 10.5px; font-weight: 650; }
+        .bulk-btn:hover:not(:disabled) { filter: brightness(1.07); }
+        .bulk-btn.reprint { background: var(--surface); color: var(--teal); }
+        .bulk-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 7px; }
     `;
 
     const mountPanelTemplate = (targetRoot) => {
@@ -412,7 +414,7 @@
         styleEl.textContent = STYLE;
         const tpl = document.createElement('template');
         tpl.innerHTML = `
-<div class="panel" id="panel" data-phase="idle" data-mode="page">
+<div class="panel" id="panel" data-phase="idle" data-mode="bulk50">
         <header id="head" title="Drag to move · Click to expand · Double-click to reset position">
             <div class="ttl">
                 <span class="grip" aria-hidden="true">⋮⋮</span>
@@ -433,7 +435,7 @@
         <div class="modes">
             <div class="tabs" role="tablist" aria-label="Print mode" id="tabs">
                 <span class="thumb"></span>
-                <button class="tab" role="tab" id="tab-page" data-mode="page" aria-selected="true" type="button">By page</button>
+                <button class="tab" role="tab" id="tab-bulk50" data-mode="bulk50" aria-selected="true" type="button">Bulk 50</button>
                 <button class="tab" role="tab" id="tab-pin" data-mode="pin" aria-selected="false" type="button">By PIN</button>
             </div>
         </div>
@@ -444,7 +446,7 @@
 
             <fieldset class="setup" id="setup">
 
-                <div class="field">
+                <div class="field" id="actionTypeField" hidden>
                     <label for="actionType">Row action</label>
                     <select id="actionType">
                         <option value="print">Print PT5 (fallback View)</option>
@@ -460,15 +462,31 @@
                     <input id="printDueDate" type="date" title="Optional custom due date applied in the Print dialog for each challan (leave blank for default)">
                 </div>
 
-                <div class="view" data-view="page">
-                    <div class="grid2">
-                        <div class="field"><label for="bStart">Start page</label><input id="bStart" type="number" min="1"></div>
-                        <div class="field"><label for="bCount">Pages</label><input id="bCount" type="number" min="1"></div>
-                    </div>
-                    <p class="range" id="rangeNote"></p>
-                    <div class="row-between">
-                        <span class="hint" id="lastNote"></span>
-                        <button class="link" id="resetPage" type="button">Reset progress</button>
+                <div class="view" data-view="bulk50">
+                    <div class="sheet-box">
+                        <div class="sheet-scope" id="bulkScopeBadge">All Localities</div>
+                        <div class="grid2" style="margin-bottom:6px;">
+                            <div class="field" style="margin-bottom:0;">
+                                <label for="bulkBillType">Challan type</label>
+                                <select id="bulkBillType">
+                                    <option value="Current Year Bill">Current Year Bill</option>
+                                    <option value="Combined Bill">Combined Bill</option>
+                                    <option value="Arrears Bill">Arrears Bill</option>
+                                </select>
+                            </div>
+                            <div class="field" style="margin-bottom:0;">
+                                <label for="bulkMaxBatch">Max / PDF</label>
+                                <input id="bulkMaxBatch" type="number" min="5" max="50" value="50">
+                            </div>
+                        </div>
+                        <button class="sbtn pri sync" id="bulkScanBtn" type="button" title="Scan active Locality + Issued + This Month and split serials into ≤50 bulk PDF batches">Scan Serial Ranges</button>
+                        <div class="sheet-sync-status" id="bulkScanStatus" hidden></div>
+                        <div class="sheet-meta empty" id="bulkPlanMeta">No serial ranges scanned yet. Apply Locality filter (optional) and click Scan Serial Ranges.</div>
+                        <div class="bulk-list" id="bulkBatchList" hidden></div>
+                        <div class="bulk-foot" id="bulkFoot" hidden>
+                            <button class="link" id="bulkResetDone" type="button">Mark all pending</button>
+                            <button class="link" id="bulkClearPlan" type="button">Clear batches</button>
+                        </div>
                     </div>
                 </div>
 
@@ -991,7 +1009,7 @@
     // STATE
     // =====================================================
 
-    let mode = 'page';
+    let mode = 'bulk50';
     let phase = 'idle';
 
     let runSeq = 0;
@@ -1005,8 +1023,12 @@
 
     let queue = [];
     let skipped = [];
-    let curPage = 0;
-    let pageCount = 0;
+
+    let bulkPlan = store.get(KEYS.bulkBatches, null);
+    let bulkScanning = false;
+    let bulkScanCancelled = false;
+    let bulkPrintedChallans = 0;
+    let bulkBatchesLeft = 0;
 
     const V = { title: 'Ready', sub: '', done: 0, total: 0, stats: ['0', '0', '0'] };
 
@@ -1173,8 +1195,8 @@
     }
 
     function refreshStats() {
-        V.stats = mode === 'page'
-            ? [String(V.done), String(curPage), String(Math.max(0, pageCount - V.done))]
+        V.stats = mode === 'bulk50'
+            ? [String(V.done), String(bulkPrintedChallans), String(bulkBatchesLeft)]
             : [String(V.done), String(skipped.length), String(queue.length)];
     }
 
@@ -1184,11 +1206,14 @@
         $('startBtn').textContent = next === 'idle' ? 'Start' : 'Start again';
         $('tabs').querySelectorAll('.tab').forEach(t => { t.disabled = next === 'running'; });
         $('setup').disabled = next === 'running';
+        const bulkScanBtn = $('bulkScanBtn');
+        if (bulkScanBtn && !bulkScanning) bulkScanBtn.disabled = next === 'running';
         if (next !== 'running') {
             panel.classList.remove('show-settings');
             $('toggleBtn').setAttribute('aria-expanded', 'false');
             $('toggleBtn').textContent = 'Settings';
         }
+        if (typeof renderBulk50Ui === 'function') renderBulk50Ui();
     }
 
     function beginRun() {
@@ -1219,7 +1244,6 @@
         say(message, kind);
         log(message, kind === 'error' ? 'error' : kind === 'warn' ? 'warning' : 'success');
         paint();
-        refreshPageNotes(true);
     }
 
     function setItem(title, sub, idx) {
@@ -1288,8 +1312,8 @@
 
     function stopByUser() {
         if (!activeRun) return;
-        const message = mode === 'page'
-            ? `Stopped after ${plural(V.done, 'page')}. Progress is saved.`
+        const message = mode === 'bulk50'
+            ? `Stopped after ${plural(V.done, 'batch')} (${bulkPrintedChallans} challans). ${plural(bulkBatchesLeft, 'batch')} left.`
             : `Stopped. ${V.done} done, ${skipped.length} skipped, ${plural(queue.length, 'PIN')} left.`;
         endRun('stopped', message, 'warn');
     }
@@ -1368,63 +1392,6 @@
         return false;
     }
 
-    function findPagerInput() {
-        return document.querySelector('.k-pager-input input.k-textbox');
-    }
-
-    function goToPage(n) {
-        const grid = getGrid();
-        if (grid && grid.dataSource && typeof grid.dataSource.page === 'function') {
-            grid.dataSource.page(n);
-            return true;
-        }
-        const input = findPagerInput();
-        if (!input) return false;
-        input.focus();
-        setNativeValue(input, String(n));
-        ['keydown', 'keyup'].forEach(type => {
-            input.dispatchEvent(new KeyboardEvent(type, {
-                key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
-            }));
-        });
-        return true;
-    }
-
-    async function loadPageAndWait(id, pageNum, T) {
-        const grid = getGrid();
-        const ds = grid && grid.dataSource;
-        let finished = false;
-        const onDone = () => { finished = true; };
-        if (ds && typeof ds.bind === 'function') {
-            ds.bind('requestEnd', onDone);
-            ds.bind('dataBound', onDone);
-        }
-        if (grid && typeof grid.bind === 'function') {
-            grid.bind('dataBound', onDone);
-        }
-        try {
-            if (!goToPage(pageNum)) throw new Error('Grid pager not found.');
-            const ready = await waitAdaptive(id, 0, 'Loading page ' + pageNum, T.base, T.max, () => {
-                if (isPortalBusy()) return false;
-                const cur = getGrid();
-                const atPage = cur && cur.dataSource && typeof cur.dataSource.page === 'function'
-                    ? cur.dataSource.page()
-                    : pageNum;
-                return atPage === pageNum && (finished || !ds) && gridRows().length > 0;
-            });
-            if (!ready) throw new Error(`Page ${pageNum} did not load within ${Math.round(T.max / 1000)}s.`);
-            if (T.settle > 0) await pause(id, T.settle, 'Page ready', 0);
-        } finally {
-            if (ds && typeof ds.unbind === 'function') {
-                ds.unbind('requestEnd', onDone);
-                ds.unbind('dataBound', onDone);
-            }
-            if (grid && typeof grid.unbind === 'function') {
-                grid.unbind('dataBound', onDone);
-            }
-        }
-    }
-
     function pickMenuActionLink(actionType) {
         const menu = document.querySelector('#contextMenu');
         if (!menu || !menuIsOpen()) return null;
@@ -1470,10 +1437,44 @@
         }
     }
 
+    function findBulkDueDateOkButton() {
+        const modal = document.getElementById('modal_DueDateBulk');
+        if (!modal || !visible(modal)) return null;
+        const direct = modal.querySelector('button[onclick*="PrintDueDatePT10Bulk"]');
+        if (direct && visible(direct)) return direct;
+        const btns = modal.querySelectorAll('button');
+        for (let i = 0; i < btns.length; i++) {
+            if (visible(btns[i]) && normStr(btns[i].textContent).toLowerCase() === 'ok') return btns[i];
+        }
+        return null;
+    }
+
+    function applyBulkModalDueDate(isoDate) {
+        const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return;
+        const modal = document.getElementById('modal_DueDateBulk');
+        const dueInput = (modal && modal.querySelector('#txtDueDateBulk')) || document.getElementById('txtDueDateBulk');
+        if (!dueInput) return;
+        let picker = null;
+        try {
+            picker = window.jQuery && window.jQuery(dueInput).data('kendoDatePicker');
+        } catch (e) { picker = null; }
+        const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        if (picker && typeof picker.value === 'function') {
+            picker.value(dt);
+            if (typeof picker.trigger === 'function') picker.trigger('change');
+        }
+        if (!normStr(dueInput.value)) {
+            setNativeValue(dueInput, `${m[3]}/${m[2]}/${m[1]}`);
+        }
+    }
+
     function syncDueDateFieldUi() {
+        const actionField = $('actionTypeField');
         const field = $('dueDateField');
         const clearBtn = $('clearDueDate');
-        if (field) field.hidden = $('actionType').value === 'view';
+        if (actionField) actionField.hidden = mode === 'bulk50';
+        if (field) field.hidden = mode !== 'bulk50' && $('actionType').value === 'view';
         if (clearBtn) clearBtn.hidden = !normStr($('printDueDate').value);
     }
 
@@ -1542,118 +1543,6 @@
 
         if (T.settle > 0) await pause(id, T.settle, 'Action triggered', 2);
         return { ok: true, label: picked.label };
-    }
-
-    // =====================================================
-    // MODE: BY PAGE
-    // =====================================================
-
-    function readPageRange() {
-        const start = parseInt($('bStart').value, 10);
-        const count = parseInt($('bCount').value, 10);
-        if (!Number.isInteger(start) || start < 1) return { err: 'Start page must be 1 or higher.' };
-        if (!Number.isInteger(count) || count < 1) return { err: 'Pages must be 1 or more.' };
-        return { start, count, end: start + count - 1 };
-    }
-
-    function refreshPageNotes(suggestStart) {
-        const last = store.getPage();
-        $('lastNote').textContent = `Last printed page: ${last || 'none'}`;
-        if (suggestStart && phase !== 'running') $('bStart').value = String(last + 1);
-        const note = $('rangeNote');
-        const r = readPageRange();
-        if (r.err) {
-            note.textContent = r.err;
-            note.classList.add('bad');
-        } else {
-            note.textContent = `Processes pages ${r.start}–${r.end} (${plural(r.count, 'page')}).`;
-            note.classList.remove('bad');
-        }
-    }
-
-    async function ensureInitialResults(id, T) {
-        if (gridRows().length > 0) return true;
-        const search = document.querySelector('#btnSearch');
-        if (!search) throw new Error('Search button (#btnSearch) not found.');
-        setItem('Getting ready', 'Loading issued PT5 rows', 0);
-        search.click();
-        const ready = await waitAdaptive(id, 0, 'Waiting for results', T.base, T.max,
-            () => !isPortalBusy() && gridRows().length > 0);
-        if (!ready) throw new Error('No issued PT5 rows loaded after Search.');
-        if (T.settle > 0) await pause(id, T.settle, 'Results ready', 0);
-        return true;
-    }
-
-    function startByPage() {
-        const r = readPageRange();
-        if (r.err) { say(r.err, 'error'); return; }
-        curPage = r.start;
-        pageCount = r.count;
-        V.done = 0;
-        V.total = r.count;
-        refreshStats();
-        say('');
-        const T = timing();
-        const actionType = $('actionType').value;
-        log(`STARTED By page: pages ${r.start}–${r.end} (${actionType}).`, 'success');
-        runByPage(beginRun(), r, actionType, T);
-    }
-
-    async function runByPage(id, R, actionType, T) {
-        try {
-            await ensureInitialResults(id, T);
-
-            const startGrid = getGrid();
-            const currentP = startGrid && startGrid.dataSource && typeof startGrid.dataSource.page === 'function'
-                ? startGrid.dataSource.page()
-                : 1;
-            if (curPage !== currentP) {
-                setItem(`Page ${curPage}`, 'Opening page', 0);
-                await loadPageAndWait(id, curPage, T);
-            }
-
-            while (V.done < R.count) {
-                chk(id);
-                refreshStats();
-                const rows = gridRows();
-                if (!rows.length) {
-                    log(`Page ${curPage}: no rows found; stopping.`, 'warning');
-                    break;
-                }
-                log(`Page ${curPage}: processing ${plural(rows.length, 'row')}.`);
-
-                for (let i = 0; i < rows.length; i++) {
-                    chk(id);
-                    const freshRows = gridRows();
-                    const row = freshRows[i];
-                    if (!row) break;
-                    const meta = getRowMeta(row);
-                    const label = meta.pin ? `P${curPage} · ${meta.pin}` : `P${curPage} · Row ${i + 1}`;
-                    setItem(label, 'Opening row menu', 1);
-                    const res = await triggerRowAction(id, row, meta, actionType, T, label);
-                    if (!res.ok) log(`${label}: ${res.reason}.`, 'warning');
-                    if (i < rows.length - 1 && T.gap > 0) {
-                        await pause(id, T.gap, 'Next row', 3);
-                    }
-                }
-
-                store.setPage(curPage);
-                V.done++;
-                refreshStats();
-                refreshPageNotes(false);
-                log(`Page ${curPage} done.`, 'success');
-
-                if (V.done >= R.count) break;
-
-                curPage++;
-                setItem(`Page ${curPage}`, 'Opening next page', 3);
-                await loadPageAndWait(id, curPage, T);
-            }
-
-            endRun('done', `${plural(V.done, 'page')} processed (pages ${R.start}–${R.start + Math.max(0, V.done - 1)}).`, 'ok');
-        } catch (error) {
-            failRun(id, error, `Page ${curPage}: `);
-        }
     }
 
     // =====================================================
@@ -1996,14 +1885,23 @@
             onProgress(`Applying filter (${opts.filterScope.summary || 'Locality'})…`);
             await applyCascadeFilterScope(opts.filterScope);
         }
+        if (opts.clearSerialRange) {
+            ['#txtStart', '#txtEnd', '#txtPin', '#txtSerial', '#txtExSerial'].forEach(sel => {
+                const inp = document.querySelector(sel);
+                if (inp && normStr(inp.value) !== '') setNativeValue(inp, '');
+            });
+        }
         const okStatus = applyKendoOrNativeSelect('#ddlStatus', 'PMTI');
         const okMonth = applyKendoOrNativeSelect('#ddlMonth', monthVal);
         if (!okStatus || !okMonth) {
             throw new Error('Could not locate Status or Issue Month filter on SearchIssuedPT10.');
         }
+        if (opts.billTypeText) {
+            applyKendoSelectByTextOrValue('#ddlType', opts.billTypeText);
+        }
         const searchBtn = document.querySelector('#btnSearch');
         if (!searchBtn) throw new Error('Search button (#btnSearch) not found.');
-        onProgress(`Filtering Issued + ${monthName}…`);
+        onProgress(`Filtering Issued + ${monthName}${opts.billTypeText ? ' · ' + opts.billTypeText : ''}…`);
         let gridBefore = getGrid();
         let dsBefore = gridBefore && gridBefore.dataSource;
         let searchDone = false;
@@ -2240,6 +2138,469 @@
         el.value = value;
         el.dispatchEvent(new Event('change', { bubbles: true }));
         return true;
+    }
+
+    function applyKendoSelectByTextOrValue(selector, target) {
+        const el = document.querySelector(selector);
+        if (!el || !target) return false;
+        const want = String(target).replace(/\s+/g, ' ').trim();
+        const wantLower = want.toLowerCase();
+        try {
+            const jq = window.jQuery && window.jQuery(el);
+            const w = jq && (jq.data('kendoDropDownList') || jq.data('kendoComboBox'));
+            if (w && w.dataSource && typeof w.dataSource.data === 'function') {
+                const items = w.dataSource.data();
+                const vf = (w.options && w.options.dataValueField) || 'value';
+                const tf = (w.options && w.options.dataTextField) || 'text';
+                for (let i = 0; i < items.length; i++) {
+                    const it = items[i];
+                    const iv = String(it[vf] ?? '').trim();
+                    const itxt = String(it[tf] ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    if (iv === want || itxt === wantLower) {
+                        w.value(iv);
+                        if (typeof w.trigger === 'function') w.trigger('change');
+                        return true;
+                    }
+                }
+            }
+        } catch (e) { /* fall back to native */ }
+        if (el.tagName === 'SELECT' && el.options) {
+            for (let i = 0; i < el.options.length; i++) {
+                const opt = el.options[i];
+                const ov = String(opt.value ?? '').trim();
+                const ot = String(opt.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+                if (ov === want || ot === wantLower) {
+                    el.value = ov;
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // =====================================================
+    // MODE: BULK 50 (RANGE OF SERIAL + PRINT GRID DATA)
+    // =====================================================
+
+    function computeSerialRangeBatches(records, maxBatchSize) {
+        const limit = Math.max(5, Math.min(50, Math.floor(Number(maxBatchSize) || 50)));
+        const list = Array.isArray(records) ? records : [];
+        const countsBySerial = new Map();
+        let totalNumbered = 0;
+        let unnumberedCount = 0;
+
+        for (let i = 0; i < list.length; i++) {
+            const r = list[i];
+            const raw = String(
+                (r && (r.Existing_serial != null ? r.Existing_serial : (r.ExistingSerial != null ? r.ExistingSerial : r['Existing Serial']))) ?? ''
+            ).trim();
+            if (!/^\d+$/.test(raw)) {
+                unnumberedCount++;
+                continue;
+            }
+            const serial = parseInt(raw, 10);
+            if (!Number.isSafeInteger(serial)) {
+                unnumberedCount++;
+                continue;
+            }
+            countsBySerial.set(serial, (countsBySerial.get(serial) || 0) + 1);
+            totalNumbered++;
+        }
+
+        const sortedSerials = Array.from(countsBySerial.keys()).sort((a, b) => a - b);
+        const batches = [];
+        let current = null;
+
+        for (let i = 0; i < sortedSerials.length; i++) {
+            const serial = sortedSerials[i];
+            const cnt = countsBySerial.get(serial) || 0;
+            if (current && !current.oversized && current.count + cnt <= limit) {
+                current.endSerial = serial;
+                current.count += cnt;
+            } else {
+                current = {
+                    index: batches.length + 1,
+                    startSerial: serial,
+                    endSerial: serial,
+                    count: cnt,
+                    oversized: cnt > limit,
+                    status: 'pending'
+                };
+                batches.push(current);
+            }
+        }
+
+        return {
+            batches,
+            totalRecords: list.length,
+            totalNumbered,
+            unnumberedCount,
+            maxBatchSize: limit
+        };
+    }
+
+    function saveBulkPlan() {
+        try {
+            if (bulkPlan) store.set(KEYS.bulkBatches, bulkPlan);
+            else localStorage.removeItem(KEYS.bulkBatches);
+        } catch (e) { /* ignore */ }
+    }
+
+    function setBulkScanStatus(text, kind) {
+        const el = $('bulkScanStatus');
+        if (!el) return;
+        if (!text) {
+            el.hidden = true;
+            el.textContent = '';
+            el.className = 'sheet-sync-status';
+            return;
+        }
+        el.hidden = false;
+        el.textContent = text;
+        el.className = 'sheet-sync-status' + (kind ? ' ' + kind : '');
+    }
+
+    function renderBulk50Ui() {
+        const badge = $('bulkScopeBadge');
+        const meta = $('bulkPlanMeta');
+        const listEl = $('bulkBatchList');
+        const foot = $('bulkFoot');
+        if (!badge || !meta || !listEl || !foot) return;
+
+        const liveScope = readPortalFilterScope();
+        badge.textContent = liveScope.summary !== 'All Localities'
+            ? liveScope.summary
+            : (bulkPlan && bulkPlan.localitySummary ? bulkPlan.localitySummary : 'All Localities');
+
+        if (!bulkPlan || !Array.isArray(bulkPlan.batches) || bulkPlan.batches.length === 0) {
+            meta.textContent = 'No serial ranges scanned yet. Apply Locality filter (optional) and click Scan Serial Ranges.';
+            meta.classList.add('empty');
+            listEl.hidden = true;
+            listEl.replaceChildren();
+            foot.hidden = true;
+            return;
+        }
+
+        const batches = bulkPlan.batches;
+        const doneCount = batches.filter(b => b.status === 'done').length;
+        const parts = [
+            `${bulkPlan.totalNumbered} challans`,
+            `${batches.length} batch${batches.length === 1 ? '' : 'es'} (≤${bulkPlan.maxBatch || 50})`,
+            `${doneCount}/${batches.length} done`,
+            bulkPlan.billType || 'Current Year Bill',
+            bulkPlan.localitySummary || 'All Localities'
+        ];
+        if (bulkPlan.unnumberedCount > 0) {
+            parts.push(`${bulkPlan.unnumberedCount} non-numeric skipped`);
+        }
+        if (bulkPlan.monthTag && bulkPlan.monthTag !== currentYearMonthTag()) {
+            parts.push(`scanned ${bulkPlan.monthTag} — rescan`);
+        }
+        meta.textContent = parts.join(' · ');
+        meta.classList.remove('empty');
+
+        listEl.replaceChildren();
+        const busy = phase === 'running' || bulkScanning;
+        batches.forEach((b, idx) => {
+            const row = document.createElement('div');
+            row.className = 'bulk-row' + (b.status === 'done' ? ' done' : b.status === 'error' ? ' error' : '');
+
+            const info = document.createElement('div');
+            info.className = 'bulk-info';
+
+            const rangeEl = document.createElement('span');
+            rangeEl.className = 'bulk-range';
+            rangeEl.textContent = `#${b.index} · ${b.startSerial}–${b.endSerial} (${b.count})`;
+
+            const subEl = document.createElement('span');
+            subEl.className = 'bulk-sub';
+            if (b.oversized) {
+                subEl.textContent = b.note || 'Exceeds 50 cap (same serial)';
+            } else if (b.status === 'done') {
+                subEl.textContent = b.note ? `Done · ${b.note}` : 'Done';
+            } else if (b.status === 'error') {
+                subEl.textContent = b.note ? `Error · ${b.note}` : 'Error';
+            } else {
+                subEl.textContent = 'Pending';
+            }
+
+            info.append(rangeEl, subEl);
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'bulk-btn' + (b.status === 'done' ? ' reprint' : '');
+            btn.dataset.batchIdx = String(idx);
+            btn.textContent = b.status === 'done' ? 'Reprint' : 'Print';
+            btn.disabled = busy;
+
+            row.append(info, btn);
+            listEl.appendChild(row);
+        });
+
+        listEl.hidden = false;
+        foot.hidden = false;
+    }
+
+    async function scanBulk50Ranges() {
+        if (activeRun) return;
+        if (bulkScanning) {
+            bulkScanCancelled = true;
+            setBulkScanStatus('Cancelling scan…', 'warn');
+            return;
+        }
+        const billType = $('bulkBillType').value || 'Current Year Bill';
+        const maxBatch = Math.max(5, Math.min(50, parseInt($('bulkMaxBatch').value, 10) || 50));
+        $('bulkMaxBatch').value = String(maxBatch);
+        const scope = readPortalFilterScope();
+
+        bulkScanning = true;
+        bulkScanCancelled = false;
+        const btn = $('bulkScanBtn');
+        btn.textContent = 'Cancel Scan';
+        btn.className = 'sbtn danger sync';
+        $('startBtn').disabled = true;
+        $('sheetAutoSyncBtn').disabled = true;
+        abEmitRunState(true);
+        renderBulk50Ui();
+        setBulkScanStatus(`Scanning Issued + This Month (${billType})…`, '');
+
+        try {
+            const records = await captureIssuedPt5Records({
+                clearSerialRange: true,
+                billTypeText: billType,
+                filterScope: scope,
+                isCancelled: () => bulkScanCancelled,
+                onProgress: txt => setBulkScanStatus(txt, '')
+            });
+            const planRes = computeSerialRangeBatches(records, maxBatch);
+            bulkPlan = {
+                scannedAt: Date.now(),
+                monthTag: currentYearMonthTag(),
+                localityValue: scope.localityValue || '',
+                localityText: scope.localityText || '',
+                localitySummary: scope.summary || 'All Localities',
+                billType,
+                maxBatch,
+                totalRecords: planRes.totalRecords,
+                totalNumbered: planRes.totalNumbered,
+                unnumberedCount: planRes.unnumberedCount,
+                batches: planRes.batches
+            };
+            saveBulkPlan();
+            const msg = planRes.batches.length
+                ? `Ready: ${planRes.totalNumbered} challans split into ${plural(planRes.batches.length, 'batch')} (≤${maxBatch})${planRes.unnumberedCount ? `, ${planRes.unnumberedCount} non-numeric skipped` : ''}.`
+                : `No numeric serials found (${planRes.totalRecords} rows scanned).`;
+            setBulkScanStatus(msg, planRes.batches.length ? '' : 'warn');
+            say(msg, planRes.batches.length ? 'ok' : 'warn');
+            log(msg, planRes.batches.length ? 'success' : 'warning');
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            setBulkScanStatus(msg, bulkScanCancelled ? 'warn' : 'err');
+            if (!bulkScanCancelled) {
+                say(`Bulk scan error: ${msg}`, 'error');
+                log(`Bulk scan error: ${msg}`, 'error');
+            }
+        } finally {
+            bulkScanning = false;
+            bulkScanCancelled = false;
+            btn.textContent = 'Scan Serial Ranges';
+            btn.className = 'sbtn pri sync';
+            btn.disabled = phase === 'running';
+            $('startBtn').disabled = false;
+            $('sheetAutoSyncBtn').disabled = false;
+            abEmitRunState(false);
+            renderBulk50Ui();
+        }
+    }
+
+    function startBulk50(singleIdx) {
+        if (!bulkPlan || !Array.isArray(bulkPlan.batches) || bulkPlan.batches.length === 0) {
+            say('Click Scan Serial Ranges first.', 'error');
+            return;
+        }
+        const indices = typeof singleIdx === 'number'
+            ? [singleIdx]
+            : bulkPlan.batches.map((b, i) => (b.status !== 'done' ? i : -1)).filter(i => i >= 0);
+
+        if (!indices.length) {
+            say('All scanned Bulk 50 batches are already printed.', 'ok');
+            return;
+        }
+        V.done = 0;
+        V.total = indices.length;
+        bulkPrintedChallans = 0;
+        bulkBatchesLeft = indices.length;
+        refreshStats();
+        say('');
+        const T = timing();
+        const label = typeof singleIdx === 'number'
+            ? `batch #${bulkPlan.batches[singleIdx].index}`
+            : plural(indices.length, 'pending batch');
+        log(`STARTED Bulk 50: ${label} (${bulkPlan.billType}, ${bulkPlan.localitySummary}).`, 'success');
+        runBulk50Batches(beginRun(), indices, T);
+    }
+
+    async function runBulk50Batches(id, indices, T) {
+        let errorCount = 0;
+        try {
+            setItem('Applying filters', bulkPlan.localitySummary || 'All Localities', 0);
+            if (bulkPlan.localityValue || bulkPlan.localityText) {
+                await applyCascadeFilterScope({
+                    localityValue: bulkPlan.localityValue,
+                    localityText: bulkPlan.localityText
+                });
+            }
+            const monthVal = String(new Date().getMonth() + 1);
+            if (!applyKendoOrNativeSelect('#ddlStatus', 'PMTI')) {
+                throw new Error('Could not set Status to Issued (#ddlStatus).');
+            }
+            if (!applyKendoOrNativeSelect('#ddlMonth', monthVal)) {
+                throw new Error('Could not set Issue Month (#ddlMonth).');
+            }
+            if (bulkPlan.billType) {
+                applyKendoSelectByTextOrValue('#ddlType', bulkPlan.billType);
+            }
+            ['#txtPin', '#txtSerial', '#txtExSerial'].forEach(sel => {
+                const inp = document.querySelector(sel);
+                if (inp && normStr(inp.value) !== '') setNativeValue(inp, '');
+            });
+
+            const startInput = document.getElementById('txtStart');
+            const endInput = document.getElementById('txtEnd');
+            const searchBtn = document.getElementById('btnSearch');
+            if (!startInput || !endInput || !searchBtn) {
+                throw new Error('Serial range inputs (#txtStart/#txtEnd) or #btnSearch not found.');
+            }
+
+            for (let k = 0; k < indices.length; k++) {
+                chk(id);
+                const bIdx = indices[k];
+                const batch = bulkPlan.batches[bIdx];
+                if (!batch) continue;
+                const label = `Batch #${batch.index} (${batch.startSerial}–${batch.endSerial})`;
+
+                setItem(label, 'Searching serial range', 1);
+                setNativeValue(startInput, String(batch.startSerial));
+                setNativeValue(endInput, String(batch.endSerial));
+
+                const oldGrid = getGrid();
+                const ds = oldGrid && oldGrid.dataSource;
+                let searchEnded = false;
+                const onReqEnd = () => { searchEnded = true; };
+                if (ds && typeof ds.bind === 'function') {
+                    try { ds.bind('requestEnd', onReqEnd); } catch (e) {}
+                }
+                try {
+                    searchBtn.click();
+                    await waitAdaptive(id, 1, 'Loading serial range', T.base, T.max, () => {
+                        if (isPortalBusy()) return false;
+                        return searchEnded || (Date.now() - step.start > 1500 && gridRows().length > 0);
+                    });
+                } finally {
+                    if (ds && typeof ds.unbind === 'function') {
+                        try { ds.unbind('requestEnd', onReqEnd); } catch (e) {}
+                    }
+                }
+
+                if (T.settle > 0) await pause(id, T.settle, 'Checking row count', 1);
+
+                const liveGrid = getGrid();
+                const liveTotal = Number(liveGrid && liveGrid.dataSource && typeof liveGrid.dataSource.total === 'function'
+                    ? liveGrid.dataSource.total()
+                    : 0) || gridRows().length;
+
+                if (liveTotal === 0) {
+                    batch.status = 'error';
+                    batch.note = '0 rows matched';
+                    errorCount++;
+                    bulkBatchesLeft = Math.max(0, bulkBatchesLeft - 1);
+                    saveBulkPlan();
+                    renderBulk50Ui();
+                    refreshStats();
+                    paint();
+                    log(`${label}: 0 rows matched. Marked error.`, 'warning');
+                    continue;
+                }
+                if (liveTotal > 50) {
+                    batch.status = 'error';
+                    batch.note = `${liveTotal} rows (>50 cap)`;
+                    errorCount++;
+                    bulkBatchesLeft = Math.max(0, bulkBatchesLeft - 1);
+                    saveBulkPlan();
+                    renderBulk50Ui();
+                    refreshStats();
+                    paint();
+                    log(`${label}: ${liveTotal} rows exceed the 50-challan bulk PDF cap. Marked error.`, 'warning');
+                    continue;
+                }
+
+                const printDataBtn = await waitAdaptive(id, 2, 'Waiting for Print Grid Data', Math.min(T.base, 6000), T.max, () => {
+                    const el = document.getElementById('btnPrintData');
+                    return el && visible(el) ? el : null;
+                });
+                if (!printDataBtn) {
+                    batch.status = 'error';
+                    batch.note = '#btnPrintData unavailable — check Challan Type';
+                    errorCount++;
+                    bulkBatchesLeft = Math.max(0, bulkBatchesLeft - 1);
+                    saveBulkPlan();
+                    renderBulk50Ui();
+                    refreshStats();
+                    paint();
+                    log(`${label}: #btnPrintData unavailable — check Challan Type.`, 'warning');
+                    continue;
+                }
+
+                setItem(label, `Opening bulk PDF (${liveTotal})`, 2);
+                printDataBtn.click();
+
+                const okBtn = await waitAdaptive(id, 2, 'Waiting for bulk due-date modal', Math.min(T.base, 8000), T.max, findBulkDueDateOkButton);
+                if (!okBtn) {
+                    batch.status = 'error';
+                    batch.note = 'Bulk due-date modal did not appear';
+                    errorCount++;
+                    bulkBatchesLeft = Math.max(0, bulkBatchesLeft - 1);
+                    saveBulkPlan();
+                    renderBulk50Ui();
+                    refreshStats();
+                    paint();
+                    log(`${label}: bulk due-date modal did not appear.`, 'warning');
+                    continue;
+                }
+
+                const customDue = normStr($('printDueDate').value);
+                if (customDue) applyBulkModalDueDate(customDue);
+                if (T.settle > 0) await pause(id, T.settle, customDue ? 'Setting due date' : 'Confirming Bulk Ok', 2);
+                okBtn.click();
+                await waitAdaptive(id, 2, 'Triggering bulk PDF download', Math.min(T.base, 8000), T.max, () => {
+                    const m = document.getElementById('modal_DueDateBulk');
+                    return (!m || !visible(m)) && !isPortalBusy();
+                });
+
+                batch.status = 'done';
+                batch.note = `${liveTotal} challans${customDue ? ' · due ' + customDue : ''}`;
+                V.done++;
+                bulkPrintedChallans += liveTotal;
+                bulkBatchesLeft = Math.max(0, bulkBatchesLeft - 1);
+                saveBulkPlan();
+                renderBulk50Ui();
+                refreshStats();
+                paint();
+                log(`${label}: bulk PDF triggered (${liveTotal} challans${customDue ? ', due ' + customDue : ''}).`, 'success');
+
+                if (k < indices.length - 1) {
+                    await pause(id, Math.max(T.gap, 1500), 'Next bulk PDF', 3);
+                }
+            }
+
+            const summary = errorCount === 0
+                ? `Bulk 50 finished: ${plural(V.done, 'batch')} (${bulkPrintedChallans} challans) triggered.`
+                : `Bulk 50 finished: ${V.done} done (${bulkPrintedChallans} challans), ${errorCount} error(s).`;
+            endRun('done', summary, errorCount ? 'warn' : 'ok');
+        } catch (error) {
+            failRun(id, error, 'Bulk 50: ');
+        }
     }
 
     async function filterIssuedCurrentMonth() {
@@ -2600,8 +2961,9 @@
         say('');
 
         buildRunLayout();
-        refreshPageNotes(true);
+        syncDueDateFieldUi();
         updatePinCount();
+        renderBulk50Ui();
         paint();
         savePrefs();
     }
@@ -2627,12 +2989,13 @@
     $('tabs').addEventListener('keydown', e => {
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
         e.preventDefault();
-        setMode(mode === 'page' ? 'pin' : 'page', true);
+        setMode(mode === 'bulk50' ? 'pin' : 'bulk50', true);
     });
 
     $('startBtn').addEventListener('click', () => {
         if (activeRun) return;
-        if (mode === 'page') startByPage(); else startByPin();
+        if (mode === 'bulk50') startBulk50();
+        else startByPin();
     });
 
     $('stopBtn').addEventListener('click', stopByUser);
@@ -2661,6 +3024,32 @@
 
     $('pinSrcManual').addEventListener('click', () => setPinSource('manual'));
     $('pinSrcSheet').addEventListener('click', () => setPinSource('sheet'));
+    $('bulkScanBtn').addEventListener('click', scanBulk50Ranges);
+    $('bulkBatchList').addEventListener('click', e => {
+        if (activeRun || bulkScanning) return;
+        const btn = e.target.closest('button[data-batch-idx]');
+        if (!btn) return;
+        const idx = parseInt(btn.dataset.batchIdx, 10);
+        if (Number.isInteger(idx) && idx >= 0) startBulk50(idx);
+    });
+    $('bulkResetDone').addEventListener('click', () => {
+        if (activeRun || bulkScanning || !bulkPlan || !Array.isArray(bulkPlan.batches)) return;
+        bulkPlan.batches.forEach(b => {
+            b.status = 'pending';
+            delete b.note;
+        });
+        saveBulkPlan();
+        renderBulk50Ui();
+        say('All Bulk 50 batches reset to Pending.', 'ok');
+    });
+    $('bulkClearPlan').addEventListener('click', () => {
+        if (activeRun || bulkScanning) return;
+        bulkPlan = null;
+        saveBulkPlan();
+        setBulkScanStatus('', '');
+        renderBulk50Ui();
+        say('Cleared Bulk 50 serial range batches.', 'ok');
+    });
     $('sheetAutoSyncBtn').addEventListener('click', startPortalAutoSync);
     $('sheetFilterIssuedMonthBtn').addEventListener('click', filterIssuedCurrentMonth);
     $('sheetOnlyIssued').addEventListener('change', () => { savePrefs(); renderSharedSheetUi(); });
@@ -2805,13 +3194,6 @@
         say(`Removed ${plural(removed, 'duplicate PIN')}.`, 'ok');
     });
 
-    $('resetPage').addEventListener('click', () => {
-        if (activeRun) return;
-        store.clearPage();
-        refreshPageNotes(true);
-        say('Progress reset. Next run starts at page 1.', 'ok');
-    });
-
     function copyText(text, okMsg, failMsg) {
         const done = () => say(okMsg, 'ok');
         const fallback = () => {
@@ -2837,7 +3219,6 @@
     Object.keys(FIELDS).forEach(id => {
         $(id).addEventListener('input', () => {
             savePrefs();
-            if (mode === 'page') refreshPageNotes(false);
             if (id === 'printDueDate' || id === 'actionType') syncDueDateFieldUi();
         });
         $(id).addEventListener('change', () => {
@@ -2852,7 +3233,6 @@
         savePrefs();
         say('Custom due date cleared (portal default will be used).', 'ok');
     });
-    $('bStart').addEventListener('input', () => refreshPageNotes(false));
 
     // =====================================================
     // INIT
@@ -2867,13 +3247,14 @@
     $('pins').value = store.get(KEYS.pins, '');
     setPinSource(prefs.pinSource === 'sheet' ? 'sheet' : 'manual', false);
     renderSharedSheetUi();
+    renderBulk50Ui();
     window.dispatchEvent(new CustomEvent('autobrow:uipt-sheet-request'));
     if (location.search.includes('ab_autosync=1')) {
         window.dispatchEvent(new CustomEvent('autobrow:uipt-autosync-query'));
     }
 
     setPhase('idle');
-    setMode(prefs.mode === 'pin' ? 'pin' : 'page', false);
+    setMode(prefs.mode === 'pin' ? 'pin' : 'bulk50', false);
     setOpen(false);
     log('Print PT5 automation ready.', 'success');
 
