@@ -8,6 +8,7 @@ import {
   buildTableFromPortalPropertyRecords,
   buildUiptSharedSheetFromTable,
   computeUiptSerialRangeBatches,
+  computeUiptTypeWiseSerialRangeBatches,
   getEligibleUiptCalcTaxRows,
   getEligibleUiptChallanRows,
   getEligibleUiptPrintRows,
@@ -507,5 +508,78 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
     const clamped = computeUiptSerialRangeBatches(many, 999);
     expect(clamped.maxBatchSize).toBe(50);
     expect(clamped.batches.every((b) => b.count <= 50)).toBe(true);
+  });
+
+  it('keeps overlapping serial ranges strictly separate per challan type with sequential global indices', () => {
+    const currentRecords = Array.from({ length: 62 }, (_, i) => ({ Existing_serial: 100 + i }));
+    currentRecords.push({ Existing_serial: 'N/A' as any });
+    const combinedRecords = Array.from({ length: 30 }, (_, i) => ({ Existing_serial: 100 + i }));
+    const arrearsRecords: Array<Record<string, unknown>> = [];
+
+    const plan = computeUiptTypeWiseSerialRangeBatches(
+      [
+        { billType: 'Current Year Bill', records: currentRecords },
+        { billType: 'Combined Bill', records: combinedRecords },
+        { billType: 'Arrears Bill', records: arrearsRecords },
+      ],
+      50
+    );
+
+    expect(plan.totalRecords).toBe(93);
+    expect(plan.totalNumbered).toBe(92);
+    expect(plan.unnumberedCount).toBe(1);
+    expect(plan.maxBatchSize).toBe(50);
+
+    expect(plan.byType).toEqual([
+      {
+        billType: 'Current Year Bill',
+        billTypeShort: 'Current',
+        totalRecords: 63,
+        totalNumbered: 62,
+        unnumberedCount: 1,
+        batchCount: 2,
+      },
+      {
+        billType: 'Combined Bill',
+        billTypeShort: 'Combined',
+        totalRecords: 30,
+        totalNumbered: 30,
+        unnumberedCount: 0,
+        batchCount: 1,
+      },
+      {
+        billType: 'Arrears Bill',
+        billTypeShort: 'Arrears',
+        totalRecords: 0,
+        totalNumbered: 0,
+        unnumberedCount: 0,
+        batchCount: 0,
+      },
+    ]);
+
+    expect(plan.batches).toHaveLength(3);
+    expect(plan.batches.map((b) => b.index)).toEqual([1, 2, 3]);
+    expect(plan.batches[0]).toMatchObject({
+      billType: 'Current Year Bill',
+      billTypeShort: 'Current',
+      startSerial: 100,
+      endSerial: 149,
+      count: 50,
+    });
+    expect(plan.batches[1]).toMatchObject({
+      billType: 'Current Year Bill',
+      billTypeShort: 'Current',
+      startSerial: 150,
+      endSerial: 161,
+      count: 12,
+    });
+    expect(plan.batches[2]).toMatchObject({
+      billType: 'Combined Bill',
+      billTypeShort: 'Combined',
+      startSerial: 100,
+      endSerial: 129,
+      count: 30,
+    });
+    expect(plan.batches.every((b) => b.count <= 50)).toBe(true);
   });
 });

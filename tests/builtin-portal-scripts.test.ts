@@ -294,6 +294,13 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(printCode).not.toContain('picker.value(null)');
     expect(printCode).toContain('bulk50');
     expect(printCode).toContain('bulkScanBtn');
+    expect(printCode).toContain('bulkTypePills');
+    expect(printCode).toContain('BULK_BILL_TYPES');
+    expect(printCode).toContain('Current Year Bill');
+    expect(printCode).toContain('Combined Bill');
+    expect(printCode).toContain('Arrears Bill');
+    expect(printCode).toContain('skipRestorePage');
+    expect(printCode).toContain('currentAppliedType');
     expect(printCode).toContain('btnPrintData');
     expect(printCode).toContain('modal_DueDateBulk');
     expect(printCode).toContain('PrintDueDatePT10Bulk');

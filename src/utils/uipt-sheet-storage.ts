@@ -1216,6 +1216,8 @@ export interface UiptSerialRangeBatch {
   count: number;
   oversized: boolean;
   status: 'pending' | 'done' | 'error';
+  billType?: string;
+  billTypeShort?: string;
   note?: string;
 }
 
@@ -1225,6 +1227,31 @@ export interface UiptSerialRangePlanResult {
   totalNumbered: number;
   unnumberedCount: number;
   maxBatchSize: number;
+}
+
+export interface UiptTypeWiseSerialRangeSummary {
+  billType: string;
+  billTypeShort: string;
+  totalRecords: number;
+  totalNumbered: number;
+  unnumberedCount: number;
+  batchCount: number;
+}
+
+export interface UiptTypeWiseSerialRangePlanResult {
+  batches: UiptSerialRangeBatch[];
+  byType: UiptTypeWiseSerialRangeSummary[];
+  totalRecords: number;
+  totalNumbered: number;
+  unnumberedCount: number;
+  maxBatchSize: number;
+}
+
+export function getUiptBillTypeShortLabel(billType: string): string {
+  const s = String(billType || '').trim().toLowerCase();
+  if (s.includes('combined')) return 'Combined';
+  if (s.includes('arrear')) return 'Arrears';
+  return 'Current';
 }
 
 /**
@@ -1286,6 +1313,60 @@ export function computeUiptSerialRangeBatches(
   return {
     batches,
     totalRecords: list.length,
+    totalNumbered,
+    unnumberedCount,
+    maxBatchSize: limit,
+  };
+}
+
+/**
+ * Computes strictly disjoint <= maxBatchSize serial ranges separately for each challan type
+ * so overlapping Existing_serial numbers across Current / Combined / Arrears never mix.
+ */
+export function computeUiptTypeWiseSerialRangeBatches(
+  groups: Array<{ billType: string; records: Array<Record<string, unknown>> }>,
+  maxBatchSize = 50
+): UiptTypeWiseSerialRangePlanResult {
+  const limit = Math.max(1, Math.min(50, Math.floor(Number(maxBatchSize) || 50)));
+  const list = Array.isArray(groups) ? groups : [];
+  const batches: UiptSerialRangeBatch[] = [];
+  const byType: UiptTypeWiseSerialRangeSummary[] = [];
+  let totalRecords = 0;
+  let totalNumbered = 0;
+  let unnumberedCount = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const group = list[i];
+    if (!group || !group.billType) continue;
+    const billTypeShort = getUiptBillTypeShortLabel(group.billType);
+    const res = computeUiptSerialRangeBatches(group.records, limit);
+    totalRecords += res.totalRecords;
+    totalNumbered += res.totalNumbered;
+    unnumberedCount += res.unnumberedCount;
+
+    for (let j = 0; j < res.batches.length; j++) {
+      batches.push({
+        ...res.batches[j],
+        index: batches.length + 1,
+        billType: group.billType,
+        billTypeShort,
+      });
+    }
+
+    byType.push({
+      billType: group.billType,
+      billTypeShort,
+      totalRecords: res.totalRecords,
+      totalNumbered: res.totalNumbered,
+      unnumberedCount: res.unnumberedCount,
+      batchCount: res.batches.length,
+    });
+  }
+
+  return {
+    batches,
+    byType,
+    totalRecords,
     totalNumbered,
     unnumberedCount,
     maxBatchSize: limit,

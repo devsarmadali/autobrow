@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (Bulk 50 + By PIN)
 // @namespace    autobrow
-// @version      1.5.0
+// @version      1.6.0
 // @author       Autobrow
-// @description  On UIPT Issued PT5 Challans: bulk-print via auto-split ≤50 serial ranges (Print Grid Data in Bulk) or print/view by PIN / shared Excel/CSV sheet, with optional custom Due Date and 1-click Auto Sync Portal.
+// @description  On UIPT Issued PT5 Challans: bulk-print type-wise (Current / Combined / Arrears) via auto-split ≤50 serial ranges (Print Grid Data in Bulk) or print/view by PIN / shared Excel/CSV sheet, with optional custom Due Date and 1-click Auto Sync Portal.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
 // @run-at       document-idle
 // @grant        none
@@ -26,10 +26,15 @@
         bulkBatches: 'UIPT_PRINT_BULK50_BATCHES_V1'
     };
 
+    const BULK_BILL_TYPES = [
+        { value: 'Current Year Bill', short: 'Current', cls: 'cur' },
+        { value: 'Combined Bill', short: 'Combined', cls: 'com' },
+        { value: 'Arrears Bill', short: 'Arrears', cls: 'arr' }
+    ];
+
     const FIELDS = {
         actionType: 'print',
         printDueDate: '',
-        bulkBillType: 'Current Year Bill',
         bulkMaxBatch: 50,
         tBaseWait: 8000,
         tMaxWait: 45000,
@@ -51,7 +56,7 @@
     };
 
     const DESCRIPTIONS = {
-        bulk50: 'Scan active Locality + Issued + This Month, auto-split serials into ≤50 ranges, and download bulk PDFs via Print Grid Data in Bulk.',
+        bulk50: 'Scan each selected challan type separately for the active Locality + Issued + This Month, auto-split serials into ≤50 ranges per type, and print bulk PDFs.',
         pin: 'Search each PIN directly, verify its row and hidden fields, then trigger Print or View PT5.'
     };
 
@@ -407,6 +412,21 @@
         .bulk-btn:hover:not(:disabled) { filter: brightness(1.07); }
         .bulk-btn.reprint { background: var(--surface); color: var(--teal); }
         .bulk-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 7px; }
+        .type-pills { display: grid; grid-template-columns: auto 1fr 1.15fr 1fr; gap: 3px; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
+        .tpill { height: 24px; padding: 0 5px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 10px; font-weight: 600; white-space: nowrap; transition: background .15s, color .15s; }
+        .tpill:hover:not(:disabled) { background: var(--wash); color: var(--ink); }
+        .tpill.active { background: var(--teal); color: #fff; }
+        .tpill[data-type="ALL"].active { background: var(--ink); color: #fff; }
+        .panel[data-theme="dark"] .tpill[data-type="ALL"].active { background: #4f46e5; color: #fff; }
+        .bulk-max-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+        .bulk-max-row label { font-size: 11px; font-weight: 600; color: var(--ink-2); margin: 0; }
+        .bulk-max-row input { width: 64px; height: 26px; padding: 2px 7px; font-size: 11.5px; text-align: center; }
+        .bulk-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
+        .btype { display: inline-flex; align-items: center; height: 15px; padding: 0 4px; border-radius: 4px; font-size: 9px; font-weight: 700; letter-spacing: .1px; flex-shrink: 0; }
+        .btype.cur { background: var(--teal-wash); color: var(--teal); }
+        .btype.com { background: #e0e7ff; color: #3730a3; }
+        .btype.arr { background: var(--amber-wash); color: var(--amber); }
+        .panel[data-theme="dark"] .btype.com { background: rgba(99,102,241,.22); color: #a5b4fc; }
     `;
 
     const mountPanelTemplate = (targetRoot) => {
@@ -465,23 +485,25 @@
                 <div class="view" data-view="bulk50">
                     <div class="sheet-box">
                         <div class="sheet-scope" id="bulkScopeBadge">All Localities</div>
-                        <div class="grid2" style="margin-bottom:6px;">
-                            <div class="field" style="margin-bottom:0;">
-                                <label for="bulkBillType">Challan type</label>
-                                <select id="bulkBillType">
-                                    <option value="Current Year Bill">Current Year Bill</option>
-                                    <option value="Combined Bill">Combined Bill</option>
-                                    <option value="Arrears Bill">Arrears Bill</option>
-                                </select>
+                        <div class="field" style="margin-bottom:6px;">
+                            <div class="field-head" style="margin-bottom:4px;">
+                                <label>Challan types</label>
+                                <span class="count" id="bulkTypeCount">All 3</span>
                             </div>
-                            <div class="field" style="margin-bottom:0;">
-                                <label for="bulkMaxBatch">Max / PDF</label>
-                                <input id="bulkMaxBatch" type="number" min="5" max="50" value="50">
+                            <div class="type-pills" id="bulkTypePills" role="group" aria-label="Challan types">
+                                <button class="tpill active" type="button" data-type="ALL" aria-pressed="true">All</button>
+                                <button class="tpill active" type="button" data-type="Current Year Bill" aria-pressed="true">Current</button>
+                                <button class="tpill active" type="button" data-type="Combined Bill" aria-pressed="true">Combined</button>
+                                <button class="tpill active" type="button" data-type="Arrears Bill" aria-pressed="true">Arrears</button>
                             </div>
                         </div>
-                        <button class="sbtn pri sync" id="bulkScanBtn" type="button" title="Scan active Locality + Issued + This Month and split serials into ≤50 bulk PDF batches">Scan Serial Ranges</button>
+                        <div class="bulk-max-row">
+                            <label for="bulkMaxBatch">Max challans / PDF</label>
+                            <input id="bulkMaxBatch" type="number" min="5" max="50" value="50">
+                        </div>
+                        <button class="sbtn pri sync" id="bulkScanBtn" type="button" title="Scan each selected challan type for active Locality + Issued + This Month and split serials into ≤50 batches">Scan Serial Ranges</button>
                         <div class="sheet-sync-status" id="bulkScanStatus" hidden></div>
-                        <div class="sheet-meta empty" id="bulkPlanMeta">No serial ranges scanned yet. Apply Locality filter (optional) and click Scan Serial Ranges.</div>
+                        <div class="sheet-meta empty" id="bulkPlanMeta">No serial ranges scanned yet. Select challan type(s), apply Locality filter (optional), and click Scan Serial Ranges.</div>
                         <div class="bulk-list" id="bulkBatchList" hidden></div>
                         <div class="bulk-foot" id="bulkFoot" hidden>
                             <button class="link" id="bulkResetDone" type="button">Mark all pending</button>
@@ -997,6 +1019,13 @@
                 const el = $(id);
                 if (incoming[id] !== undefined && el) el.value = incoming[id];
             });
+            if (Array.isArray(incoming.bulkBillTypes) && incoming.bulkBillTypes.length > 0) {
+                const valid = incoming.bulkBillTypes.filter(v => BULK_BILL_TYPES.some(t => t.value === v));
+                if (valid.length > 0) {
+                    selectedBulkTypes = valid;
+                    if (typeof renderBulkTypePills === 'function') renderBulkTypePills();
+                }
+            }
         } catch (e) { /* ignore */ }
     });
     try {
@@ -1025,6 +1054,7 @@
     let skipped = [];
 
     let bulkPlan = store.get(KEYS.bulkBatches, null);
+    let selectedBulkTypes = BULK_BILL_TYPES.map(t => t.value);
     let bulkScanning = false;
     let bulkScanCancelled = false;
     let bulkPrintedChallans = 0;
@@ -1901,11 +1931,23 @@
         }
         const searchBtn = document.querySelector('#btnSearch');
         if (!searchBtn) throw new Error('Search button (#btnSearch) not found.');
+        // Ensure no trailing request from a previous type scan overlaps this search
+        const waitIdleStart = Date.now();
+        while (isPortalBusy() && Date.now() - waitIdleStart < 8000) {
+            if (isCancelled()) throw new Error('Sync cancelled.');
+            await wait(120);
+        }
         onProgress(`Filtering Issued + ${monthName}${opts.billTypeText ? ' · ' + opts.billTypeText : ''}…`);
         let gridBefore = getGrid();
         let dsBefore = gridBefore && gridBefore.dataSource;
         let searchDone = false;
-        const onEnd = () => { searchDone = true; };
+        let respTotal = null;
+        const onEnd = e => {
+            searchDone = true;
+            if (e && e.response && typeof e.response.Total === 'number') {
+                respTotal = e.response.Total;
+            }
+        };
         if (dsBefore && dsBefore.bind) try { dsBefore.bind('requestEnd', onEnd); } catch (e) {}
         searchBtn.click();
         const startedSearch = Date.now();
@@ -1916,16 +1958,17 @@
             }
             const gNow = getGrid();
             const dNow = gNow && gNow.dataSource;
-            if (!isPortalBusy() && gNow && dNow && (searchDone || Date.now() - startedSearch > 2200)) {
+            if (!isPortalBusy() && gNow && dNow && (searchDone || gNow !== gridBefore || Date.now() - startedSearch > 4500)) {
                 break;
             }
             await wait(160);
         }
         if (dsBefore && dsBefore.unbind) try { dsBefore.unbind('requestEnd', onEnd); } catch (e) {}
+        if (searchDone) await wait(120);
 
         const grid = await waitForGridLoaded(20000, isCancelled);
         const ds = grid.dataSource;
-        const total = Number(ds.total()) || 0;
+        const total = respTotal !== null ? respTotal : (Number(ds.total()) || 0);
         if (total === 0) return [];
 
         const origPageSize = typeof ds.pageSize === 'function' ? (ds.pageSize() || 20) : 20;
@@ -1976,7 +2019,9 @@
             }
             return collected;
         } finally {
-            try { ds.query({ page: origPage, pageSize: origPageSize }); } catch (e) {}
+            if (!opts.skipRestorePage) {
+                try { ds.query({ page: origPage, pageSize: origPageSize }); } catch (e) {}
+            }
         }
     }
 
@@ -2240,6 +2285,33 @@
         };
     }
 
+    function billTypeMeta(billType) {
+        const s = String(billType || '').trim().toLowerCase();
+        if (s.includes('combined')) return BULK_BILL_TYPES[1];
+        if (s.includes('arrear')) return BULK_BILL_TYPES[2];
+        return BULK_BILL_TYPES[0];
+    }
+
+    function renderBulkTypePills() {
+        const wrap = $('bulkTypePills');
+        const countEl = $('bulkTypeCount');
+        if (!wrap) return;
+        const allSelected = BULK_BILL_TYPES.every(t => selectedBulkTypes.indexOf(t.value) !== -1);
+        const busy = phase === 'running' || bulkScanning;
+        wrap.querySelectorAll('button[data-type]').forEach(btn => {
+            const val = btn.dataset.type;
+            const active = val === 'ALL' ? allSelected : selectedBulkTypes.indexOf(val) !== -1;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+            btn.disabled = busy;
+        });
+        if (countEl) {
+            if (allSelected) countEl.textContent = 'All 3';
+            else if (selectedBulkTypes.length === 1) countEl.textContent = billTypeMeta(selectedBulkTypes[0]).short;
+            else countEl.textContent = `${selectedBulkTypes.length} types`;
+        }
+    }
+
     function saveBulkPlan() {
         try {
             if (bulkPlan) store.set(KEYS.bulkBatches, bulkPlan);
@@ -2262,6 +2334,7 @@
     }
 
     function renderBulk50Ui() {
+        renderBulkTypePills();
         const badge = $('bulkScopeBadge');
         const meta = $('bulkPlanMeta');
         const listEl = $('bulkBatchList');
@@ -2274,7 +2347,7 @@
             : (bulkPlan && bulkPlan.localitySummary ? bulkPlan.localitySummary : 'All Localities');
 
         if (!bulkPlan || !Array.isArray(bulkPlan.batches) || bulkPlan.batches.length === 0) {
-            meta.textContent = 'No serial ranges scanned yet. Apply Locality filter (optional) and click Scan Serial Ranges.';
+            meta.textContent = 'No serial ranges scanned yet. Select challan type(s), apply Locality filter (optional), and click Scan Serial Ranges.';
             meta.classList.add('empty');
             listEl.hidden = true;
             listEl.replaceChildren();
@@ -2287,10 +2360,17 @@
         const parts = [
             `${bulkPlan.totalNumbered} challans`,
             `${batches.length} batch${batches.length === 1 ? '' : 'es'} (≤${bulkPlan.maxBatch || 50})`,
-            `${doneCount}/${batches.length} done`,
-            bulkPlan.billType || 'Current Year Bill',
-            bulkPlan.localitySummary || 'All Localities'
+            `${doneCount}/${batches.length} done`
         ];
+        if (Array.isArray(bulkPlan.byType) && bulkPlan.byType.length > 0) {
+            const typeParts = bulkPlan.byType
+                .filter(t => t.totalNumbered > 0 || t.batchCount > 0)
+                .map(t => `${billTypeMeta(t.billType).short.slice(0, 3)}: ${t.totalNumbered} (${t.batchCount})`);
+            if (typeParts.length > 0) parts.push(typeParts.join(' · '));
+        } else if (bulkPlan.billType) {
+            parts.push(billTypeMeta(bulkPlan.billType).short);
+        }
+        parts.push(bulkPlan.localitySummary || 'All Localities');
         if (bulkPlan.unnumberedCount > 0) {
             parts.push(`${bulkPlan.unnumberedCount} non-numeric skipped`);
         }
@@ -2303,15 +2383,25 @@
         listEl.replaceChildren();
         const busy = phase === 'running' || bulkScanning;
         batches.forEach((b, idx) => {
+            const tMeta = billTypeMeta(b.billType || bulkPlan.billType);
             const row = document.createElement('div');
             row.className = 'bulk-row' + (b.status === 'done' ? ' done' : b.status === 'error' ? ' error' : '');
 
             const info = document.createElement('div');
             info.className = 'bulk-info';
 
+            const head = document.createElement('div');
+            head.className = 'bulk-head';
+
+            const typeBadge = document.createElement('span');
+            typeBadge.className = 'btype ' + (b.billTypeCls || tMeta.cls);
+            typeBadge.textContent = b.billTypeShort || tMeta.short;
+
             const rangeEl = document.createElement('span');
             rangeEl.className = 'bulk-range';
             rangeEl.textContent = `#${b.index} · ${b.startSerial}–${b.endSerial} (${b.count})`;
+
+            head.append(typeBadge, rangeEl);
 
             const subEl = document.createElement('span');
             subEl.className = 'bulk-sub';
@@ -2325,7 +2415,7 @@
                 subEl.textContent = 'Pending';
             }
 
-            info.append(rangeEl, subEl);
+            info.append(head, subEl);
 
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -2349,7 +2439,11 @@
             setBulkScanStatus('Cancelling scan…', 'warn');
             return;
         }
-        const billType = $('bulkBillType').value || 'Current Year Bill';
+        const typesToScan = BULK_BILL_TYPES.filter(t => selectedBulkTypes.indexOf(t.value) !== -1);
+        if (typesToScan.length === 0) {
+            say('Select at least one challan type first.', 'error');
+            return;
+        }
         const maxBatch = Math.max(5, Math.min(50, parseInt($('bulkMaxBatch').value, 10) || 50));
         $('bulkMaxBatch').value = String(maxBatch);
         const scope = readPortalFilterScope();
@@ -2363,37 +2457,77 @@
         $('sheetAutoSyncBtn').disabled = true;
         abEmitRunState(true);
         renderBulk50Ui();
-        setBulkScanStatus(`Scanning Issued + This Month (${billType})…`, '');
+        setBulkScanStatus(`Scanning ${plural(typesToScan.length, 'type')} (${typesToScan.map(t => t.short).join(', ')})…`, '');
 
         try {
-            const records = await captureIssuedPt5Records({
-                clearSerialRange: true,
-                billTypeText: billType,
-                filterScope: scope,
-                isCancelled: () => bulkScanCancelled,
-                onProgress: txt => setBulkScanStatus(txt, '')
-            });
-            const planRes = computeSerialRangeBatches(records, maxBatch);
+            const allBatches = [];
+            const byType = [];
+            let totalRecords = 0;
+            let totalNumbered = 0;
+            let unnumberedCount = 0;
+
+            for (let ti = 0; ti < typesToScan.length; ti++) {
+                if (bulkScanCancelled) throw new Error('Sync cancelled.');
+                const bt = typesToScan[ti];
+                setBulkScanStatus(`[${ti + 1}/${typesToScan.length} · ${bt.short}] Searching…`, '');
+                const records = await captureIssuedPt5Records({
+                    clearSerialRange: true,
+                    billTypeText: bt.value,
+                    skipRestorePage: true,
+                    filterScope: scope,
+                    isCancelled: () => bulkScanCancelled,
+                    onProgress: txt => setBulkScanStatus(`[${bt.short}] ${txt}`, '')
+                });
+                const res = computeSerialRangeBatches(records, maxBatch);
+                totalRecords += res.totalRecords;
+                totalNumbered += res.totalNumbered;
+                unnumberedCount += res.unnumberedCount;
+
+                for (let bi = 0; bi < res.batches.length; bi++) {
+                    const b = res.batches[bi];
+                    allBatches.push(Object.assign({}, b, {
+                        index: allBatches.length + 1,
+                        billType: bt.value,
+                        billTypeShort: bt.short,
+                        billTypeCls: bt.cls
+                    }));
+                }
+                byType.push({
+                    billType: bt.value,
+                    billTypeShort: bt.short,
+                    totalRecords: res.totalRecords,
+                    totalNumbered: res.totalNumbered,
+                    unnumberedCount: res.unnumberedCount,
+                    batchCount: res.batches.length
+                });
+            }
+
             bulkPlan = {
                 scannedAt: Date.now(),
                 monthTag: currentYearMonthTag(),
                 localityValue: scope.localityValue || '',
                 localityText: scope.localityText || '',
                 localitySummary: scope.summary || 'All Localities',
-                billType,
+                selectedTypes: typesToScan.map(t => t.value),
+                byType,
                 maxBatch,
-                totalRecords: planRes.totalRecords,
-                totalNumbered: planRes.totalNumbered,
-                unnumberedCount: planRes.unnumberedCount,
-                batches: planRes.batches
+                totalRecords,
+                totalNumbered,
+                unnumberedCount,
+                batches: allBatches
             };
             saveBulkPlan();
-            const msg = planRes.batches.length
-                ? `Ready: ${planRes.totalNumbered} challans split into ${plural(planRes.batches.length, 'batch')} (≤${maxBatch})${planRes.unnumberedCount ? `, ${planRes.unnumberedCount} non-numeric skipped` : ''}.`
-                : `No numeric serials found (${planRes.totalRecords} rows scanned).`;
-            setBulkScanStatus(msg, planRes.batches.length ? '' : 'warn');
-            say(msg, planRes.batches.length ? 'ok' : 'warn');
-            log(msg, planRes.batches.length ? 'success' : 'warning');
+
+            const breakdown = byType
+                .filter(t => t.totalNumbered > 0 || t.batchCount > 0)
+                .map(t => `${t.billTypeShort}: ${t.totalNumbered} (${t.batchCount})`)
+                .join(', ');
+            const msg = allBatches.length
+                ? `Ready: ${totalNumbered} challans in ${plural(allBatches.length, 'batch')} (≤${maxBatch})${breakdown ? ' — ' + breakdown : ''}${unnumberedCount ? `, ${unnumberedCount} non-numeric skipped` : ''}.`
+                : `No numeric serials found across ${plural(typesToScan.length, 'type')} (${totalRecords} rows scanned).`;
+            setBulkScanStatus(msg, allBatches.length ? '' : 'warn');
+            say(msg, allBatches.length ? 'ok' : 'warn');
+            log(msg, allBatches.length ? 'success' : 'warning');
         } catch (err) {
             const msg = err && err.message ? err.message : String(err);
             setBulkScanStatus(msg, bulkScanCancelled ? 'warn' : 'err');
@@ -2435,14 +2569,15 @@
         say('');
         const T = timing();
         const label = typeof singleIdx === 'number'
-            ? `batch #${bulkPlan.batches[singleIdx].index}`
+            ? `batch #${bulkPlan.batches[singleIdx].index} (${billTypeMeta(bulkPlan.batches[singleIdx].billType || bulkPlan.billType).short})`
             : plural(indices.length, 'pending batch');
-        log(`STARTED Bulk 50: ${label} (${bulkPlan.billType}, ${bulkPlan.localitySummary}).`, 'success');
+        log(`STARTED Bulk 50: ${label} (${bulkPlan.localitySummary || 'All Localities'}).`, 'success');
         runBulk50Batches(beginRun(), indices, T);
     }
 
     async function runBulk50Batches(id, indices, T) {
         let errorCount = 0;
+        let currentAppliedType = '';
         try {
             setItem('Applying filters', bulkPlan.localitySummary || 'All Localities', 0);
             if (bulkPlan.localityValue || bulkPlan.localityText) {
@@ -2457,9 +2592,6 @@
             }
             if (!applyKendoOrNativeSelect('#ddlMonth', monthVal)) {
                 throw new Error('Could not set Issue Month (#ddlMonth).');
-            }
-            if (bulkPlan.billType) {
-                applyKendoSelectByTextOrValue('#ddlType', bulkPlan.billType);
             }
             ['#txtPin', '#txtSerial', '#txtExSerial'].forEach(sel => {
                 const inp = document.querySelector(sel);
@@ -2478,7 +2610,22 @@
                 const bIdx = indices[k];
                 const batch = bulkPlan.batches[bIdx];
                 if (!batch) continue;
-                const label = `Batch #${batch.index} (${batch.startSerial}–${batch.endSerial})`;
+                const batchType = batch.billType || bulkPlan.billType || 'Current Year Bill';
+                const batchShort = batch.billTypeShort || billTypeMeta(batchType).short;
+                const label = `Batch #${batch.index} · ${batchShort} (${batch.startSerial}–${batch.endSerial})`;
+
+                if (batchType !== currentAppliedType) {
+                    setItem(label, `Selecting ${batchShort}`, 0);
+                    applyKendoSelectByTextOrValue('#ddlType', batchType);
+                    currentAppliedType = batchType;
+                    await pause(id, 150, `Selected ${batchShort}`, 0);
+                }
+
+                const waitIdleStart = Date.now();
+                while (isPortalBusy() && Date.now() - waitIdleStart < 8000) {
+                    chk(id);
+                    await wait(120);
+                }
 
                 setItem(label, 'Searching serial range', 1);
                 setNativeValue(startInput, String(batch.startSerial));
@@ -2495,7 +2642,7 @@
                     searchBtn.click();
                     await waitAdaptive(id, 1, 'Loading serial range', T.base, T.max, () => {
                         if (isPortalBusy()) return false;
-                        return searchEnded || (Date.now() - step.start > 1500 && gridRows().length > 0);
+                        return searchEnded || getGrid() !== oldGrid;
                     });
                 } finally {
                     if (ds && typeof ds.unbind === 'function') {
@@ -2503,7 +2650,7 @@
                     }
                 }
 
-                if (T.settle > 0) await pause(id, T.settle, 'Checking row count', 1);
+                await pause(id, Math.max(120, T.settle), 'Checking row count', 1);
 
                 const liveGrid = getGrid();
                 const liveTotal = Number(liveGrid && liveGrid.dataSource && typeof liveGrid.dataSource.total === 'function'
@@ -2933,7 +3080,12 @@
     const prefs = store.get(KEYS.prefs, {});
 
     function savePrefs() {
-        const out = { mode, pinSource, onlyIssued: $('sheetOnlyIssued').checked };
+        const out = {
+            mode,
+            pinSource,
+            onlyIssued: $('sheetOnlyIssued').checked,
+            bulkBillTypes: selectedBulkTypes.slice()
+        };
         Object.keys(FIELDS).forEach(id => { out[id] = $(id).value; });
         store.set(KEYS.prefs, out);
         abSaveRemotePrefs(out);
@@ -3024,6 +3176,31 @@
 
     $('pinSrcManual').addEventListener('click', () => setPinSource('manual'));
     $('pinSrcSheet').addEventListener('click', () => setPinSource('sheet'));
+    $('bulkTypePills').addEventListener('click', e => {
+        if (activeRun || bulkScanning) return;
+        const btn = e.target.closest('button[data-type]');
+        if (!btn) return;
+        const val = btn.dataset.type;
+        if (val === 'ALL') {
+            selectedBulkTypes = BULK_BILL_TYPES.map(t => t.value);
+        } else {
+            const idx = selectedBulkTypes.indexOf(val);
+            if (idx >= 0) {
+                if (selectedBulkTypes.length === 1) {
+                    say('Keep at least one challan type selected.', 'warn');
+                    return;
+                }
+                selectedBulkTypes.splice(idx, 1);
+            } else {
+                selectedBulkTypes.push(val);
+            }
+            selectedBulkTypes = BULK_BILL_TYPES
+                .filter(t => selectedBulkTypes.indexOf(t.value) !== -1)
+                .map(t => t.value);
+        }
+        renderBulkTypePills();
+        savePrefs();
+    });
     $('bulkScanBtn').addEventListener('click', scanBulk50Ranges);
     $('bulkBatchList').addEventListener('click', e => {
         if (activeRun || bulkScanning) return;
@@ -3242,6 +3419,12 @@
         const saved = prefs[id];
         $(id).value = saved !== undefined && saved !== '' ? saved : FIELDS[id];
     });
+    if (Array.isArray(prefs.bulkBillTypes) && prefs.bulkBillTypes.length > 0) {
+        const valid = prefs.bulkBillTypes.filter(v => BULK_BILL_TYPES.some(t => t.value === v));
+        if (valid.length > 0) selectedBulkTypes = valid;
+    } else if (typeof prefs.bulkBillType === 'string' && BULK_BILL_TYPES.some(t => t.value === prefs.bulkBillType)) {
+        selectedBulkTypes = [prefs.bulkBillType];
+    }
     syncDueDateFieldUi();
     $('sheetOnlyIssued').checked = prefs.onlyIssued !== false;
     $('pins').value = store.get(KEYS.pins, '');
