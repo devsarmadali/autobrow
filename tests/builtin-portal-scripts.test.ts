@@ -20,13 +20,13 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     await storage.remove('autobrow_migration_v13_done');
   });
 
-  it('registers all 12 built-in portal scripts with valid metadata and files on disk', () => {
-    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(12);
-    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(12);
+  it('registers all 13 built-in portal scripts with valid metadata and files on disk', () => {
+    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(13);
+    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(13);
 
     const enabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => s.enabled).length;
     const disabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => !s.enabled).length;
-    expect(enabledCount).toBe(8);
+    expect(enabledCount).toBe(9);
     expect(disabledCount).toBe(4);
 
     expect(getBuiltinPortalEntry('builtin-pt10-combined')?.defaultEnabled).toBe(false);
@@ -73,6 +73,25 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       doesScriptMatchUrl(
         byId('builtin-uipt-print-challan'),
         'http://116.0.52.52:9999/PT10/SearchIssuedPT10'
+      )
+    ).toBe(false);
+
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-calc-tax'),
+        'http://116.0.52.52:82/Property/SearchPropertyETI'
+      )
+    ).toBe(true);
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-calc-tax'),
+        'http://116.0.52.52:82/Property/SearchProperty'
+      )
+    ).toBe(true);
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-calc-tax'),
+        'http://116.0.52.52:9999/Property/SearchPropertyETI'
       )
     ).toBe(false);
 
@@ -159,6 +178,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     const panelIds = [
       'builtin-uipt-pt5-challan',
       'builtin-uipt-print-challan',
+      'builtin-uipt-calc-tax',
       'builtin-sf-print-challan',
       'builtin-sf-search-unissued',
       'builtin-uipt-add-property',
@@ -433,6 +453,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       ['builtin-sf-search-unissued', 206, 272],
       ['builtin-uipt-pt5-challan', 206, 272],
       ['builtin-uipt-print-challan', 206, 272],
+      ['builtin-uipt-calc-tax', 206, 272],
       ['builtin-newproperty-submit', 206, 284],
       ['builtin-uipt-dc-value', 206, 272],
       ['builtin-uipt-add-property', 218, 256],
@@ -507,6 +528,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     const adaptiveIds = [
       'builtin-uipt-pt5-challan',
       'builtin-uipt-print-challan',
+      'builtin-uipt-calc-tax',
       'builtin-newproperty-submit',
     ];
     for (const id of adaptiveIds) {
@@ -520,15 +542,56 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       expect(code).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
     }
 
+    const uiptTax = getBuiltinPortalEntry('builtin-uipt-calc-tax')!.code;
+    for (const marker of ['li_taxcal', 'CalculatePropertyTax', 'Runtransaction', 'btnBulkTaxCal', 'li_new_calculate']) {
+      expect(uiptTax).toContain(marker);
+    }
+
     const uiptPrint = getBuiltinPortalEntry('builtin-uipt-print-challan')!.code;
     expect(uiptPrint.indexOf('id="tab-page"')).toBeLessThan(uiptPrint.indexOf('id="tab-pin"'));
     expect(uiptPrint).toContain('.panel[data-mode="pin"] .thumb');
 
     const autoAdjust = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
     expect(autoAdjust).toContain('waitAdaptive');
+    expect(autoAdjust).toContain('waitForIssuanceCompletion');
+    expect(autoAdjust).toContain('getPortalMessage');
+    expect(autoAdjust).toContain('POST_ISSUE_CLOSE_MS');
+    expect(autoAdjust).toContain('width:292px');
+    expect(autoAdjust).toContain('autobrow:portal-download');
+    expect(autoAdjust).toContain('autobrow:portal-issue-state');
+    expect(autoAdjust).toContain('autobrow:close-current-tab');
+    expect(autoAdjust).toContain('autobrow:builtin-run-state');
+    expect(autoAdjust).toContain('autobrow:open-background-tab');
+    expect(autoAdjust).toContain('findRtypeRadio');
+    expect(autoAdjust).toContain('ajaxComplete');
+    expect(autoAdjust).toContain('issuept10_new');
+    expect(autoAdjust).toContain('JVBERi0');
+    expect(autoAdjust).toContain('alertify.ajs-in');
+    expect(autoAdjust).toContain('data:application/pdf');
     expect(autoAdjust).toContain("getElementById('wrap')");
+    expect(autoAdjust).not.toContain('hasNewIssuanceResource');
     expect(autoAdjust).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
     expect(autoAdjust).not.toContain('keepRevealing');
+
+    // Background tab opening & active run-state keep-alive across portal panel scripts
+    for (const id of [
+      'builtin-uipt-pt5-challan',
+      'builtin-uipt-print-challan',
+      'builtin-sf-print-challan',
+      'builtin-sf-search-unissued',
+    ]) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain('autobrow:open-background-tab');
+      expect(code).toContain('autobrow:builtin-run-state');
+    }
+    for (const id of [
+      'builtin-uipt-calc-tax',
+      'builtin-newproperty-submit',
+      'builtin-uipt-dc-value',
+    ]) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain('autobrow:builtin-run-state');
+    }
 
     const dcValue = getBuiltinPortalEntry('builtin-uipt-dc-value')!.code;
     expect(dcValue).toContain("getElementById('wrap')");

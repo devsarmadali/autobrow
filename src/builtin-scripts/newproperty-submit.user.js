@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NewProperty: Submit by PIN (Manual / Auto)
 // @namespace    autobrow
-// @version      1.3.0
+// @version      1.4.0
 // @author       Autobrow
 // @description  Newly Added Properties Search: extract PINs via Kendo pagination, then search each PIN with adaptive waits, real-click the row Action menu (verifying #hdnPin), and Submit. Manual or Auto with resume support.
 // @match        http://116.0.52.52:82/Property/NewProperty*
@@ -409,6 +409,14 @@
         } catch (e) { /* ignore */ }
     }
 
+    function abEmitRunState(running) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-run-state', {
+                detail: { scriptId: AB_SCRIPT_ID, running: Boolean(running) }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
     function abSaveRemotePrefs(prefsObj) {
         try {
             window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-save', {
@@ -686,6 +694,7 @@
         try {
             if (typeof activeRun !== 'undefined' && activeRun) {
                 activeRun = 0;
+                abEmitRunState(false);
                 if (typeof cancelSleep === 'function') cancelSleep();
             }
             if (typeof tick !== 'undefined' && tick) {
@@ -944,6 +953,7 @@
         runEnd = 0;
         step = { idx: -1, start: 0, deadline: 0 };
         setPhase('running');
+        abEmitRunState(true);
         clearInterval(tick);
         tick = setInterval(() => { if (!document.hidden) paint(); }, 200);
         return activeRun;
@@ -951,6 +961,7 @@
 
     function endRun(nextPhase, message, kind) {
         activeRun = 0;
+        abEmitRunState(false);
         runFlag = false;
         cancelSleep();
         clearInterval(tick);
@@ -1633,6 +1644,7 @@
             runFlag = false;
             persist();
             activeRun = 0;
+            abEmitRunState(false);
             cancelSleep();
         }
         abClosedForUrl = location.href;

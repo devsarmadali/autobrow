@@ -156,6 +156,120 @@ function attachBuiltinPortalBridge() {
       });
     } catch {}
   }) as EventListener);
+
+  // 4. Active built-in script keep-alive, background tab opening, and strict download tracking
+  const runningBuiltinScripts = new Set<string>();
+  let keepAlivePort: chrome.runtime.Port | null = null;
+  let keepAlivePingTimer: number | null = null;
+
+  const isPaymentDetailsPage = () =>
+    window.location.href.startsWith('http://116.0.52.52:82/TaxReports/PaymentDetails');
+
+  const isAllowedPortalOriginPage = () =>
+    window.location.host === '116.0.52.52:82' || window.location.host === '116.0.52.43:7925';
+
+  const disconnectKeepAlivePort = () => {
+    if (keepAlivePingTimer !== null) {
+      window.clearInterval(keepAlivePingTimer);
+      keepAlivePingTimer = null;
+    }
+    if (keepAlivePort) {
+      try {
+        keepAlivePort.disconnect();
+      } catch {}
+      keepAlivePort = null;
+    }
+  };
+
+  const ensureKeepAlivePort = () => {
+    if (keepAlivePort || typeof chrome === 'undefined' || !chrome.runtime?.connect) return;
+    try {
+      const port = chrome.runtime.connect({ name: 'autobrow-keepalive' });
+      keepAlivePort = port;
+      port.onDisconnect.addListener(() => {
+        if (keepAlivePort === port) {
+          keepAlivePort = null;
+        }
+        if (runningBuiltinScripts.size > 0) {
+          window.setTimeout(() => {
+            if (runningBuiltinScripts.size > 0) ensureKeepAlivePort();
+          }, 1000);
+        }
+      });
+      if (keepAlivePingTimer === null) {
+        keepAlivePingTimer = window.setInterval(() => {
+          if (runningBuiltinScripts.size === 0) {
+            disconnectKeepAlivePort();
+            return;
+          }
+          if (keepAlivePort) {
+            try {
+              keepAlivePort.postMessage({ type: 'PING', timestamp: Date.now() });
+            } catch {
+              disconnectKeepAlivePort();
+              ensureKeepAlivePort();
+            }
+          }
+        }, 20_000);
+      }
+    } catch {}
+  };
+
+  const syncKeepAliveForRunningScripts = () => {
+    if (runningBuiltinScripts.size > 0) {
+      sendRuntimeMessage({ type: 'PORTAL_AUTOMATION_STATE', running: true });
+      sendRuntimeMessage({ type: 'BACKGROUND_KEEP_ALIVE' });
+      ensureKeepAlivePort();
+    } else {
+      sendRuntimeMessage({ type: 'PORTAL_AUTOMATION_STATE', running: false });
+      disconnectKeepAlivePort();
+    }
+  };
+
+  window.addEventListener('autobrow:builtin-run-state', ((ev: Event) => {
+    const detail = (ev as CustomEvent)?.detail;
+    if (!detail || typeof detail.scriptId !== 'string') return;
+    if (!BUILTIN_PORTAL_SCRIPT_IDS.has(detail.scriptId)) return;
+    const prevSize = runningBuiltinScripts.size;
+    if (detail.running) {
+      runningBuiltinScripts.add(detail.scriptId);
+    } else {
+      runningBuiltinScripts.delete(detail.scriptId);
+    }
+    if ((prevSize === 0 && runningBuiltinScripts.size > 0) || (prevSize > 0 && runningBuiltinScripts.size === 0)) {
+      syncKeepAliveForRunningScripts();
+    }
+  }) as EventListener);
+
+  window.addEventListener('autobrow:portal-issue-state', ((ev: Event) => {
+    if (!isPaymentDetailsPage()) return;
+    const detail = (ev as CustomEvent)?.detail;
+    if (!detail || (detail.action !== 'arm' && detail.action !== 'pdf_ready' && detail.action !== 'clear')) {
+      return;
+    }
+    sendRuntimeMessage({
+      type: 'PORTAL_ISSUE_STATE',
+      action: detail.action,
+      pin: typeof detail.pin === 'string' ? detail.pin : undefined,
+      url: window.location.href,
+    });
+  }) as EventListener);
+
+  window.addEventListener('autobrow:open-background-tab', ((ev: Event) => {
+    if (!isAllowedPortalOriginPage()) return;
+    const rawUrl = (ev as CustomEvent)?.detail?.url;
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
+    try {
+      const parsed = new URL(rawUrl, window.location.href);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      sendRuntimeMessage({ type: 'OPEN_BACKGROUND_TAB', url: parsed.href });
+    } catch {}
+  }) as EventListener);
+
+  window.addEventListener('autobrow:close-current-tab', (() => {
+    if (!isPaymentDetailsPage()) return;
+    sendRuntimeMessage({ type: 'CLOSE_SENDER_TAB' });
+  }) as EventListener);
 }
 
 function applyElementBlockerForUrl(targetUrl?: string) {
@@ -665,6 +779,23 @@ function listenForExtensionEvents() {
 
     if (message.type === 'START_ELEMENT_BLOCKER_PICKER') {
       waitForBody(() => triggerElementBlockerPicker());
+      sendResponse({ success: true });
+      return false;
+    }
+
+    if (message.type === 'PORTAL_DOWNLOAD_EVENT') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent('autobrow:portal-download', {
+            detail: {
+              state: message.state,
+              downloadId: message.downloadId,
+              filename: message.filename || '',
+              url: message.url || '',
+            },
+          })
+        );
+      } catch {}
       sendResponse({ success: true });
       return false;
     }

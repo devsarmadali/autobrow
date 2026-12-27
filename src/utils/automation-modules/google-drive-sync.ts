@@ -29,6 +29,15 @@ import {
   findBuiltinPortalEntryByLegacyName,
   isBuiltinPortalScript,
 } from '../builtin-portal-scripts';
+import { buildScriptsZipBytes } from '../script-archive';
+
+export interface ScriptArchiveEntry {
+  id: string;
+  name: string;
+  createdTime?: string;
+  modifiedTime: string;
+  size?: string;
+}
 
 export interface GoogleUserProfile {
   sub: string;
@@ -48,6 +57,10 @@ export interface GoogleSyncConfig {
   processingDriveFileId?: string;
   processingRemoteModifiedTime?: string;
   syncProcessingFiles?: boolean;
+  autoScriptArchive?: boolean;
+  lastScriptArchiveSlot?: string;
+  lastScriptArchiveTimestamp?: number;
+  lastScriptArchiveFileName?: string;
   autoSync: boolean;
   lastSyncTimestamp?: number;
   lastSyncStatus?: string;
@@ -107,6 +120,7 @@ export const DEFAULT_GOOGLE_SYNC_CONFIG: GoogleSyncConfig = {
   clientId: '',
   autoSync: true,
   syncProcessingFiles: true,
+  autoScriptArchive: true,
 };
 
 const GOOGLE_OAUTH_SCOPES = [
@@ -120,8 +134,34 @@ export class GoogleDriveSyncEngine {
   public static readonly STORAGE_KEY = 'autobrow_google_sync_config';
   public static readonly DRIVE_FILE_NAME = 'autobrow-cloud-sync-v1.json';
   public static readonly PROCESSING_DRIVE_FILE_NAME = 'autobrow-processing-files-v1.json';
+  public static readonly SCRIPT_ARCHIVE_PREFIX = 'autobrow-scripts-archive-';
   public static readonly MAX_PROCESSING_BYTES = 8 * 1024 * 1024;
   public static readonly ALARM_NAME = 'autobrow_google_sync_poll';
+
+  /**
+   * Returns the semi-monthly archive slot ID in local time:
+   * days 1-14 -> YYYY-MM-01, days 15-31 -> YYYY-MM-15.
+   */
+  public static getSemiMonthlyArchiveSlot(date: Date = new Date()): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const slotDay = date.getDate() >= 15 ? '15' : '01';
+    return `${year}-${month}-${slotDay}`;
+  }
+
+  /**
+   * Returns the next scheduled semi-monthly archive date (15th of current month or 1st of next month).
+   */
+  public static getNextScriptArchiveDate(date: Date = new Date()): Date {
+    if (date.getDate() < 15) {
+      return new Date(date.getFullYear(), date.getMonth(), 15, 0, 0, 0, 0);
+    }
+    return new Date(date.getFullYear(), date.getMonth() + 1, 1, 0, 0, 0, 0);
+  }
+
+  public static getScriptArchiveFileName(slot: string): string {
+    return `${this.SCRIPT_ARCHIVE_PREFIX}${slot}.zip`;
+  }
 
   private static autoSyncTimer: any = null;
   private static syncInFlight = false;
@@ -1694,6 +1734,216 @@ export class GoogleDriveSyncEngine {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Uploads a brand-new accumulating binary file into Google Drive's private `appDataFolder`.
+   * Never overwrites previous archive versions.
+   */
+  private static async uploadAppDataBinaryFile(
+    fileName: string,
+    bytes: Uint8Array,
+    mimeType: string,
+    allowInteractive = false
+  ): Promise<ScriptArchiveEntry> {
+    const boundary = 'autobrow_archive_' + Date.now().toString(16);
+    const metadata = JSON.stringify({
+      name: fileName,
+      parents: ['appDataFolder'],
+      mimeType,
+    });
+    const headerPart =
+      `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `${metadata}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Type: ${mimeType}\r\n\r\n`;
+    const footerPart = `\r\n--${boundary}--`;
+    const payloadBytes = new Uint8Array(bytes.byteLength);
+    payloadBytes.set(bytes);
+    const body = new Blob([headerPart, payloadBytes, footerPart], {
+      type: `multipart/related; boundary=${boundary}`,
+    });
+
+    const response = await this.googleFetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,createdTime,modifiedTime,size',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body,
+      },
+      true,
+      allowInteractive
+    );
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Google Drive archive upload error (${response.status}): ${errText.slice(0, 150)}`);
+    }
+
+    return await response.json();
+  }
+
+  /**
+   * Creates an accumulating ZIP archive of scripts in Google Drive `appDataFolder`
+   * (runs on the 1st and 15th of each month even when scripts are unchanged).
+   */
+  public static async createScriptArchiveInDrive(options?: {
+    slot?: string;
+    forceManual?: boolean;
+    interactive?: boolean;
+  }): Promise<{
+    success: boolean;
+    skipped?: boolean;
+    file?: ScriptArchiveEntry;
+    scriptsCount?: number;
+    error?: string;
+  }> {
+    try {
+      const config = await this.getConfig();
+      if (!config.signedIn) {
+        return { success: false, skipped: true, error: 'Not signed in to a Google Account.' };
+      }
+
+      const allowInteractive = Boolean(options?.interactive);
+      const forceManual = Boolean(options?.forceManual);
+      const slot = options?.slot || this.getSemiMonthlyArchiveSlot();
+      let fileName = this.getScriptArchiveFileName(slot);
+
+      if (!forceManual) {
+        if (config.lastScriptArchiveSlot === slot) {
+          return { success: true, skipped: true };
+        }
+        const existingRemote = await this.findAppDataFileByName(fileName, allowInteractive);
+        if (existingRemote) {
+          await this.saveConfig({
+            lastScriptArchiveSlot: slot,
+            lastScriptArchiveFileName: existingRemote.name,
+            lastScriptArchiveTimestamp: Date.parse(existingRemote.modifiedTime) || Date.now(),
+          });
+          return { success: true, skipped: true, file: existingRemote };
+        }
+      } else {
+        const existingRemote = await this.findAppDataFileByName(fileName, allowInteractive);
+        if (existingRemote) {
+          const now = new Date();
+          const pad = (n: number) => String(n).padStart(2, '0');
+          const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+          fileName = `${this.SCRIPT_ARCHIVE_PREFIX}${stamp}.zip`;
+        }
+      }
+
+      const [allScripts, settings] = await Promise.all([
+        storage.getScripts(),
+        storage.getSettings(),
+      ]);
+      const scriptsToArchive = settings.enableStarterScripts
+        ? allScripts
+        : allScripts.filter((s) => !isStarterTemplateScript(s));
+
+      const zipBytes = buildScriptsZipBytes(scriptsToArchive, EXTENSION_VERSION);
+      const uploaded = await this.uploadAppDataBinaryFile(
+        fileName,
+        zipBytes,
+        'application/zip',
+        allowInteractive
+      );
+
+      await this.saveConfig({
+        ...(forceManual ? {} : { lastScriptArchiveSlot: slot }),
+        lastScriptArchiveTimestamp: Date.now(),
+        lastScriptArchiveFileName: uploaded.name || fileName,
+      });
+
+      return {
+        success: true,
+        skipped: false,
+        file: uploaded,
+        scriptsCount: scriptsToArchive.length,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Failed to create script archive in Google Drive',
+      };
+    }
+  }
+
+  /**
+   * Silent background check that guarantees a script archive ZIP exists for the current
+   * semi-monthly slot (1st or 15th of the month) without prompting the user.
+   */
+  public static async ensureScheduledScriptArchive(
+    now: Date = new Date()
+  ): Promise<{ archived: boolean; skipped?: boolean; fileName?: string }> {
+    try {
+      const config = await this.getConfig();
+      if (!config.signedIn || config.autoScriptArchive === false) {
+        return { archived: false, skipped: true };
+      }
+      const slot = this.getSemiMonthlyArchiveSlot(now);
+      if (config.lastScriptArchiveSlot === slot) {
+        return { archived: false, skipped: true };
+      }
+      const res = await this.createScriptArchiveInDrive({
+        slot,
+        forceManual: false,
+        interactive: false,
+      });
+      if (res.success && !res.skipped) {
+        return { archived: true, fileName: res.file?.name };
+      }
+      return { archived: false, skipped: Boolean(res.skipped) };
+    } catch {
+      return { archived: false, skipped: true };
+    }
+  }
+
+  /**
+   * Lists accumulated semi-monthly script archive ZIP files in Google Drive `appDataFolder`.
+   */
+  public static async listScriptArchives(allowInteractive = false): Promise<ScriptArchiveEntry[]> {
+    const query = encodeURIComponent(`name contains '${this.SCRIPT_ARCHIVE_PREFIX}' and trashed=false`);
+    const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&orderBy=modifiedTime desc&pageSize=50&fields=files(id,name,createdTime,modifiedTime,size)`;
+    const res = await this.googleFetch(url, {}, true, allowInteractive);
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Failed to list script archives (${res.status}): ${errText.slice(0, 140)}`);
+    }
+    const data = await res.json();
+    return Array.isArray(data.files) ? data.files : [];
+  }
+
+  /**
+   * Downloads raw ZIP bytes for a stored script archive.
+   */
+  public static async downloadScriptArchiveBytes(
+    fileId: string,
+    allowInteractive = false
+  ): Promise<ArrayBuffer> {
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+    const res = await this.googleFetch(url, {}, true, allowInteractive);
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Failed to download script archive (${res.status}): ${errText.slice(0, 140)}`);
+    }
+    return await res.arrayBuffer();
+  }
+
+  /**
+   * Deletes an accumulated script archive ZIP from Google Drive `appDataFolder`.
+   */
+  public static async deleteScriptArchive(
+    fileId: string,
+    allowInteractive = false
+  ): Promise<boolean> {
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`;
+    const res = await this.googleFetch(url, { method: 'DELETE' }, true, allowInteractive);
+    if (!res.ok && res.status !== 404) {
+      const errText = await res.text();
+      throw new Error(`Failed to delete script archive (${res.status}): ${errText.slice(0, 140)}`);
+    }
+    return true;
   }
 
   /**

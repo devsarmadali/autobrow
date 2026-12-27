@@ -39,8 +39,40 @@ import {
   setTabZoom,
   storageLocalSet,
 } from '../utils/webext';
+import {
+  BackgroundTabFocusGuard,
+  PortalDownloadTracker,
+  UIPT_PAYMENT_DETAILS_PREFIX,
+} from '../utils/portal-download-tracker';
 
 let activeRecordingCached: boolean | null = null;
+
+const ALLOWED_PORTAL_HOSTS = new Set(['116.0.52.52:82', '116.0.52.43:7925']);
+const portalDownloadTracker = new PortalDownloadTracker();
+const focusGuard = new BackgroundTabFocusGuard();
+
+function isAllowedPortalUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      ALLOWED_PORTAL_HOSTS.has(parsed.host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function restoreTabFocus(tabId: number): void {
+  try {
+    chrome.tabs.update(tabId, { active: true }, () => {
+      void chrome.runtime?.lastError;
+    });
+  } catch {
+    // Tab might have closed
+  }
+}
 
 const AUTO_SYNC_PROCESSING_KEYS = new Set<string>([
   'autobrow_hipt_bulk_state_v1',
@@ -59,6 +91,42 @@ const AUTO_SYNC_PROCESSING_KEYS = new Set<string>([
 
 export default defineBackground(() => {
   console.log('[Autobrow] Background Service Worker initialized.');
+
+  if (typeof chrome !== 'undefined' && chrome.downloads?.onCreated?.addListener) {
+    chrome.downloads.onCreated.addListener((item) => {
+      try {
+        const match = portalDownloadTracker.matchCreatedDownload(item);
+        if (!match) return;
+        sendTabMessage(match.tabId, {
+          type: 'PORTAL_DOWNLOAD_EVENT',
+          state: match.state,
+          downloadId: match.downloadId,
+          filename: match.filename,
+          url: match.url,
+        }).catch(() => {});
+      } catch {
+        // Never disrupt downloads listener
+      }
+    });
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.downloads?.onChanged?.addListener) {
+    chrome.downloads.onChanged.addListener((delta) => {
+      try {
+        const match = portalDownloadTracker.handleDownloadChanged(delta);
+        if (!match) return;
+        sendTabMessage(match.tabId, {
+          type: 'PORTAL_DOWNLOAD_EVENT',
+          state: match.state,
+          downloadId: match.downloadId,
+          filename: match.filename,
+          url: match.url,
+        }).catch(() => {});
+      } catch {
+        // Ignore listener errors
+      }
+    });
+  }
 
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -88,7 +156,9 @@ export default defineBackground(() => {
       if (chrome.alarms?.create) {
         chrome.alarms.create(GoogleDriveSyncEngine.ALARM_NAME, { periodInMinutes: 15 });
       }
-      GoogleDriveSyncEngine.checkAndPullIfNewer().catch(() => {});
+      GoogleDriveSyncEngine.checkAndPullIfNewer()
+        .then(() => GoogleDriveSyncEngine.ensureScheduledScriptArchive())
+        .catch(() => {});
     });
   }
 
@@ -99,7 +169,9 @@ export default defineBackground(() => {
       if (chrome.alarms?.create) {
         chrome.alarms.create(GoogleDriveSyncEngine.ALARM_NAME, { periodInMinutes: 15 });
       }
-      GoogleDriveSyncEngine.checkAndPullIfNewer().catch(() => {});
+      GoogleDriveSyncEngine.checkAndPullIfNewer()
+        .then(() => GoogleDriveSyncEngine.ensureScheduledScriptArchive())
+        .catch(() => {});
     });
   }
 
@@ -148,6 +220,7 @@ export default defineBackground(() => {
     chrome.alarms.onAlarm.addListener(async (alarm) => {
       if (alarm.name === GoogleDriveSyncEngine.ALARM_NAME) {
         await GoogleDriveSyncEngine.checkAndPullIfNewer();
+        await GoogleDriveSyncEngine.ensureScheduledScriptArchive();
         return;
       }
       if (alarm.name.startsWith('autobrow_alarm_')) {
@@ -188,9 +261,36 @@ export default defineBackground(() => {
     }
   });
 
-  // Update badge when switching active tabs
+  // Keep tabs opened by running portal automation scripts in the background
+  if (typeof chrome !== 'undefined' && chrome.tabs?.onCreated?.addListener) {
+    chrome.tabs.onCreated.addListener((tab) => {
+      try {
+        const res = focusGuard.onTabCreated(tab);
+        if (res?.restoreTabId !== undefined) {
+          restoreTabFocus(res.restoreTabId);
+        }
+      } catch {
+        // Ignore tab guard errors
+      }
+    });
+  }
+
+  // Clean up per-tab download & focus state when a tab closes
+  if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved?.addListener) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      portalDownloadTracker.clearTab(tabId);
+      focusGuard.onTabRemoved(tabId);
+    });
+  }
+
+  // Update badge when switching active tabs & preserve user focus from auto-opened tabs
   chrome.tabs.onActivated.addListener(async (activeInfo) => {
     try {
+      const res = focusGuard.onTabActivated(activeInfo.windowId, activeInfo.tabId);
+      if (res?.restoreTabId !== undefined) {
+        restoreTabFocus(res.restoreTabId);
+        return;
+      }
       const tab = await getTab(activeInfo.tabId);
       if (tab?.url) {
         debouncedUpdateBadge(activeInfo.tabId, tab.url);
@@ -705,6 +805,91 @@ async function handleMessage(
         }).catch(() => {});
       }
       return { success: true, timestamp: Date.now() };
+    }
+
+    case 'PORTAL_ISSUE_STATE': {
+      const tabId = sender.tab?.id;
+      const tabUrl = sender.tab?.url || '';
+      if (!tabId || !tabUrl.startsWith(UIPT_PAYMENT_DETAILS_PREFIX)) {
+        return { success: false, error: 'Unauthorized portal tab' };
+      }
+      if (message.action === 'arm') {
+        portalDownloadTracker.armTab({
+          tabId,
+          tabUrl: message.url || tabUrl,
+          pin: message.pin,
+        });
+      } else if (message.action === 'pdf_ready') {
+        portalDownloadTracker.markPdfReady(tabId);
+      } else if (message.action === 'clear') {
+        portalDownloadTracker.clearTab(tabId);
+      }
+      return { success: true };
+    }
+
+    case 'PORTAL_AUTOMATION_STATE': {
+      const tabId = sender.tab?.id;
+      if (!tabId) return { success: false };
+      const running = Boolean(message.running);
+      focusGuard.setAutomationRunning(tabId, running);
+      if (running) {
+        try {
+          const activeTabs = await queryTabs({ active: true });
+          for (const t of activeTabs) {
+            if (t.id !== undefined && t.windowId !== undefined) {
+              focusGuard.recordUserActiveTab(t.windowId, t.id);
+            }
+          }
+        } catch {
+          // Ignore tab query failure
+        }
+      }
+      return { success: true };
+    }
+
+    case 'OPEN_BACKGROUND_TAB': {
+      if (!isAllowedPortalUrl(sender.tab?.url)) {
+        return { success: false, error: 'Unauthorized sender origin' };
+      }
+      const urlValidation = validateUrl(message.url);
+      if (!urlValidation.valid) {
+        return { success: false, error: `Blocked invalid URL: ${urlValidation.error}` };
+      }
+      try {
+        chrome.tabs.create(
+          {
+            url: message.url,
+            active: false,
+            windowId: sender.tab?.windowId,
+            openerTabId: sender.tab?.id,
+            index: typeof sender.tab?.index === 'number' ? sender.tab.index + 1 : undefined,
+          },
+          () => {
+            void chrome.runtime?.lastError;
+          }
+        );
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Failed to open background tab' };
+      }
+      return { success: true };
+    }
+
+    case 'CLOSE_SENDER_TAB': {
+      const tabId = sender.tab?.id;
+      const tabUrl = sender.tab?.url || '';
+      if (!tabId || !tabUrl.startsWith(UIPT_PAYMENT_DETAILS_PREFIX)) {
+        return { success: false, error: 'Unauthorized sender tab' };
+      }
+      portalDownloadTracker.clearTab(tabId);
+      focusGuard.onTabRemoved(tabId);
+      try {
+        chrome.tabs.remove(tabId, () => {
+          void chrome.runtime?.lastError;
+        });
+      } catch {
+        // Tab may already be closed
+      }
+      return { success: true };
     }
 
     case 'PING': {

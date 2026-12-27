@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF: Print Challan (PIN + Page modes)
 // @namespace    autobrow
-// @version      3.1.0
+// @version      3.2.0
 // @author       Autobrow
 // @description  Print challans PIN by PIN or page by page. Adaptive waits, live last-page detection, resume support.
 // @match        http://116.0.52.43:7925/*
@@ -515,6 +515,37 @@
         } catch (e) { /* ignore */ }
     }
 
+    function abEmitRunState(running) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-run-state', {
+                detail: { scriptId: AB_SCRIPT_ID, running: Boolean(running) }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    (function abHookBackgroundWindowOpen() {
+        if (typeof window.open !== 'function' || window.__abSfPrintOpenHooked) return;
+        window.__abSfPrintOpenHooked = true;
+        const origOpen = window.open;
+        window.open = function (url) {
+            try {
+                if (typeof activeRun !== 'undefined' && activeRun !== 0) {
+                    const raw = String(url || '');
+                    if (raw && !/^about:blank/i.test(raw) && !/^javascript:/i.test(raw)) {
+                        const parsed = new URL(raw, location.href);
+                        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                            window.dispatchEvent(new CustomEvent('autobrow:open-background-tab', {
+                                detail: { url: parsed.href }
+                            }));
+                            return { closed: false, focus: function () {}, close: function () {} };
+                        }
+                    }
+                }
+            } catch (e) { /* fall through */ }
+            return origOpen.apply(this, arguments);
+        };
+    })();
+
     function abSaveRemotePrefs(prefsObj) {
         try {
             window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-save', {
@@ -792,6 +823,7 @@
         try {
             if (typeof activeRun !== 'undefined' && activeRun) {
                 activeRun = 0;
+                abEmitRunState(false);
                 if (typeof cancelSleep === 'function') cancelSleep();
             }
             if (typeof tick !== 'undefined' && tick) {
@@ -1040,6 +1072,7 @@
         runEnd = 0;
         step = { idx: -1, start: 0, deadline: 0 };
         setPhase('running');
+        abEmitRunState(true);
         clearInterval(tick);
         tick = setInterval(() => { if (!document.hidden) paint(); }, 200);
         return activeRun;
@@ -1047,6 +1080,7 @@
 
     function endRun(nextPhase, message, kind) {
         activeRun = 0;
+        abEmitRunState(false);
         cancelSleep();
         clearInterval(tick);
         tick = null;
@@ -1676,6 +1710,7 @@
         if (activeRun) {
             if (!abArmClose($('closeBtn'), 'Click Stop? again to stop and close.')) return;
             activeRun = 0;
+            abEmitRunState(false);
             cancelSleep();
         }
         abClosedForUrl = location.href;

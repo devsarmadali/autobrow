@@ -168,4 +168,24 @@ export type ExtensionMessage =
   | { type: 'GOOGLE_SYNC_PULL' }
   | { type: 'GOOGLE_SYNC_SIGN_OUT' }
   | { type: 'BACKGROUND_KEEP_ALIVE' }
+  | {
+      type: 'PORTAL_DOWNLOAD_EVENT';
+      state: 'started' | 'complete' | 'interrupted';
+      downloadId: number;
+      filename?: string;
+      url?: string;
+    }
+  | {
+      type: 'PORTAL_ISSUE_STATE';
+      action: 'arm' | 'pdf_ready' | 'clear';
+      pin?: string;
+      url?: string;
+    }
+  | {
+      type: 'PORTAL_AUTOMATION_STATE';
+      running: boolean;
+      scriptId?: string;
+    }
+  | { type: 'OPEN_BACKGROUND_TAB'; url: string }
+  | { type: 'CLOSE_SENDER_TAB' }
   | { type: 'PING' };

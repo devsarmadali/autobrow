@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: DC Value Section#1 Auto-Fill
 // @namespace    autobrow
-// @version      2.2.0
+// @version      2.3.0
 // @author       Autobrow
 // @description  Fills Property Revenue Information, Section#1 (Tehsil, Revenue Circle, Property Area, Square, Qila) on the DC Value page, clicks Submit after a short countdown, confirms the YES dialog, clicks OK on the success dialog, then (after the page refreshes) goes back 5 seconds later. Auto mode fills on every page load; Manual mode fills only on click (Residential / Commercial). Qila is required in both modes. Property Area gets an extra wait before it is picked, and after filling, both the dropdowns AND the rates table (road type) are re-verified; if the page changes them, the script goes back, re-inserts and checks again. Stop needs a second click to confirm. Live countdown, activity log.
 // @match        http://116.0.52.52:82/DCValue/ViewDCPropertyValueNew*
@@ -618,6 +618,14 @@
         } catch (e) { /* ignore */ }
     }
 
+    function abEmitRunState(running) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-run-state', {
+                detail: { scriptId: AB_SCRIPT_ID, running: Boolean(running) }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
     function abSaveRemotePrefs(prefsObj) {
         try {
             window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-save', {
@@ -895,6 +903,7 @@
         try {
             if (typeof activeRun !== 'undefined' && activeRun) {
                 activeRun = 0;
+                abEmitRunState(false);
                 if (typeof cancelSleep === 'function') cancelSleep();
             }
             if (typeof tick !== 'undefined' && tick) {
@@ -1183,6 +1192,7 @@
         runEnd = 0;
         step = { idx: -1, start: 0, deadline: 0 };
         setPhase('running');
+        abEmitRunState(true);
         clearInterval(tick);
         tick = setInterval(() => { if (!document.hidden) paint(); }, 200);
         return activeRun;
@@ -1191,6 +1201,7 @@
     // Never expands the panel: the pill shows the outcome, the user opens the panel when they want details.
     function endRun(nextPhase, message, kind, title) {
         activeRun = 0;
+        abEmitRunState(false);
         cancelSleep();
         clearInterval(tick);
         tick = null;
@@ -2007,6 +2018,7 @@
         if (activeRun) {
             if (!abArmClose($('closeBtn'), 'Click Stop? again to stop and close.')) return;
             activeRun = 0;
+            abEmitRunState(false);
             cancelSleep();
         }
         abClosedForUrl = location.href;

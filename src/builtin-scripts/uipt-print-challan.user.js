@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (By page + By PIN)
 // @namespace    autobrow
-// @version      1.0.0
+// @version      1.1.0
 // @author       Autobrow
 // @description  On UIPT Issued PT5 Search: print or view issued PT5 challans page by page or PIN by PIN using adaptive waits and verified real-click row menus.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
@@ -528,6 +528,37 @@
         } catch (e) { /* ignore */ }
     }
 
+    function abEmitRunState(running) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-run-state', {
+                detail: { scriptId: AB_SCRIPT_ID, running: Boolean(running) }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    (function abHookBackgroundWindowOpen() {
+        if (typeof window.open !== 'function' || window.__abPt5PrintOpenHooked) return;
+        window.__abPt5PrintOpenHooked = true;
+        const origOpen = window.open;
+        window.open = function (url) {
+            try {
+                if (typeof activeRun !== 'undefined' && activeRun !== 0) {
+                    const raw = String(url || '');
+                    if (raw && !/^about:blank/i.test(raw) && !/^javascript:/i.test(raw)) {
+                        const parsed = new URL(raw, location.href);
+                        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                            window.dispatchEvent(new CustomEvent('autobrow:open-background-tab', {
+                                detail: { url: parsed.href }
+                            }));
+                            return { closed: false, focus: function () {}, close: function () {} };
+                        }
+                    }
+                }
+            } catch (e) { /* fall through */ }
+            return origOpen.apply(this, arguments);
+        };
+    })();
+
     function abSaveRemotePrefs(prefsObj) {
         try {
             window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-save', {
@@ -803,6 +834,7 @@
         try {
             if (typeof activeRun !== 'undefined' && activeRun) {
                 activeRun = 0;
+                abEmitRunState(false);
                 if (typeof cancelSleep === 'function') cancelSleep();
             }
             if (typeof tick !== 'undefined' && tick) {
@@ -1096,6 +1128,7 @@
         runEnd = 0;
         step = { idx: -1, start: 0, deadline: 0 };
         setPhase('running');
+        abEmitRunState(true);
         clearInterval(tick);
         tick = setInterval(() => { if (!document.hidden) paint(); }, 200);
         return activeRun;
@@ -1103,6 +1136,7 @@
 
     function endRun(nextPhase, message, kind) {
         activeRun = 0;
+        abEmitRunState(false);
         cancelSleep();
         clearInterval(tick);
         tick = null;
@@ -1728,6 +1762,7 @@
         if (activeRun) {
             if (!abArmClose($('closeBtn'), 'Click Stop? again to stop and close.')) return;
             activeRun = 0;
+            abEmitRunState(false);
             cancelSleep();
         }
         abClosedForUrl = location.href;

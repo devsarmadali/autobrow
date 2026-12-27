@@ -5,6 +5,7 @@ import pt10CombinedCode from '../builtin-scripts/pt10-combined-auto.user.js?raw'
 import pt10CurrentCode from '../builtin-scripts/pt10-current-auto.user.js?raw';
 import uiptPt5ChallanCode from '../builtin-scripts/uipt-pt5-challan.user.js?raw';
 import uiptPrintChallanCode from '../builtin-scripts/uipt-print-challan.user.js?raw';
+import uiptCalcTaxCode from '../builtin-scripts/uipt-calc-tax.user.js?raw';
 import uiptAutoAdjustPt5Code from '../builtin-scripts/uipt-auto-adjust-pt5.user.js?raw';
 import sfPrintChallanCode from '../builtin-scripts/sf-print-challan.user.js?raw';
 import sfSearchUnissuedCode from '../builtin-scripts/sf-search-unissued.user.js?raw';
@@ -48,6 +49,13 @@ const SPECS: RawSpec[] = [
     defaultEnabled: true,
     tags: ['excise', 'uipt', 'pt5', 'print', 'challan'],
     rawCode: uiptPrintChallanCode,
+  },
+  {
+    id: 'builtin-uipt-calc-tax',
+    slug: 'uipt-calc-tax',
+    defaultEnabled: true,
+    tags: ['excise', 'uipt', 'tax', 'balance', 'bulk'],
+    rawCode: uiptCalcTaxCode,
   },
   {
     id: 'builtin-uipt-auto-adjust-pt5',

@@ -605,4 +605,107 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
     expect(pushRes.success).toBe(true);
     expect(interactiveFlags).toEqual([false, false, true]);
   });
+
+  it('creates accumulating semi-monthly ZIP script archives on the 1st and 15th even when unchanged', async () => {
+    expect(GoogleDriveSyncEngine.getSemiMonthlyArchiveSlot(new Date(2026, 11, 1))).toBe('2026-12-01');
+    expect(GoogleDriveSyncEngine.getSemiMonthlyArchiveSlot(new Date(2026, 11, 14))).toBe('2026-12-01');
+    expect(GoogleDriveSyncEngine.getSemiMonthlyArchiveSlot(new Date(2026, 11, 15))).toBe('2026-12-15');
+    expect(GoogleDriveSyncEngine.getSemiMonthlyArchiveSlot(new Date(2026, 11, 31))).toBe('2026-12-15');
+
+    const nextFrom10 = GoogleDriveSyncEngine.getNextScriptArchiveDate(new Date(2026, 11, 10));
+    expect(nextFrom10.getFullYear()).toBe(2026);
+    expect(nextFrom10.getMonth()).toBe(11);
+    expect(nextFrom10.getDate()).toBe(15);
+
+    const nextFrom20 = GoogleDriveSyncEngine.getNextScriptArchiveDate(new Date(2026, 11, 20));
+    expect(nextFrom20.getFullYear()).toBe(2027);
+    expect(nextFrom20.getMonth()).toBe(0);
+    expect(nextFrom20.getDate()).toBe(1);
+
+    await GoogleDriveSyncEngine.saveConfig({
+      signedIn: true,
+      clientId: 'client-123.apps.googleusercontent.com',
+      accessToken: 'ya29.valid_tok',
+      tokenExpiresAt: Date.now() + 3600_000,
+      user: { sub: 'u10', email: 'archive@example.com', name: 'Archive User' },
+      autoScriptArchive: true,
+    });
+
+    await storage.saveScript({
+      id: 'script_arch_1',
+      name: 'My Archive Test Script',
+      namespace: 'autobrow',
+      version: '1.0.0',
+      matches: ['https://example.com/*'],
+      includes: [],
+      excludes: [],
+      runAt: 'document-idle',
+      grants: ['none'],
+      code: '// ==UserScript==\n// @name My Archive Test Script\n// ==/UserScript==\nconsole.log(1);',
+      enabled: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+
+    const uploadedFiles: Array<{ id: string; name: string; modifiedTime: string; size: string; isZip: boolean }> = [];
+    globalThis.fetch = vi.fn(async (input: any, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/upload/drive/v3/files') && init?.method === 'POST') {
+        const blob = init.body as Blob;
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        const text = new TextDecoder().decode(buf);
+        const nameMatch = text.match(/"name":"([^"]+)"/);
+        const name = nameMatch ? nameMatch[1] : `unknown-${uploadedFiles.length}.zip`;
+        // Verify PKZIP local file header magic bytes (PK\x03\x04) appear in the multipart payload
+        let hasPk = false;
+        for (let i = 0; i < buf.length - 3; i++) {
+          if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x03 && buf[i + 3] === 0x04) {
+            hasPk = true;
+            break;
+          }
+        }
+        const entry = {
+          id: `arch_${uploadedFiles.length + 1}`,
+          name,
+          modifiedTime: '2026-12-01T00:00:00.000Z',
+          size: String(buf.length),
+          isZip: hasPk,
+        };
+        uploadedFiles.push(entry);
+        return new Response(JSON.stringify(entry), { status: 200 });
+      }
+      if (url.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) {
+        const decoded = decodeURIComponent(url);
+        const matched = uploadedFiles.filter((f) => decoded.includes(f.name) || decoded.includes("contains 'autobrow-scripts-archive-'"));
+        return new Response(JSON.stringify({ files: matched }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as any;
+
+    // 1st of month creates archive ZIP
+    const run1 = await GoogleDriveSyncEngine.ensureScheduledScriptArchive(new Date(2026, 11, 1));
+    expect(run1.archived).toBe(true);
+    expect(run1.fileName).toBe('autobrow-scripts-archive-2026-12-01.zip');
+    expect(uploadedFiles.length).toBe(1);
+    expect(uploadedFiles[0].isZip).toBe(true);
+
+    // Repeating inside same slot skips duplicate
+    const run1Dup = await GoogleDriveSyncEngine.ensureScheduledScriptArchive(new Date(2026, 11, 10));
+    expect(run1Dup.archived).toBe(false);
+    expect(run1Dup.skipped).toBe(true);
+    expect(uploadedFiles.length).toBe(1);
+
+    // 15th of month creates a NEW accumulating ZIP even though scripts are unchanged
+    const run2 = await GoogleDriveSyncEngine.ensureScheduledScriptArchive(new Date(2026, 11, 15));
+    expect(run2.archived).toBe(true);
+    expect(run2.fileName).toBe('autobrow-scripts-archive-2026-12-15.zip');
+    expect(uploadedFiles.length).toBe(2);
+    expect(uploadedFiles[1].isZip).toBe(true);
+
+    const listed = await GoogleDriveSyncEngine.listScriptArchives();
+    expect(listed.map((f) => f.name)).toEqual([
+      'autobrow-scripts-archive-2026-12-01.zip',
+      'autobrow-scripts-archive-2026-12-15.zip',
+    ]);
+  });
 });

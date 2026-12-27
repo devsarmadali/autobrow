@@ -3,9 +3,9 @@
 // @namespace    autobrow
 // @match        http://116.0.52.52:82/TaxReports/PaymentDetails?PropertyId*
 // @grant        none
-// @version      2.7.0
+// @version      2.9.0
 // @author       Autobrow
-// @description  Select Current Year or Combined based on previous FY closing balance using adaptive waits (#wrap/Kendo/jQuery idle), issue PT5, allow manual Current Year/Combined override & Stop before issuance, show draggable live status/cancel-close pill, and log outcomes to Autobrow.
+// @description  Select Current Year or Combined based on previous FY closing balance, strictly detect this tab's challan PDF generation / matched browser download / portal message without false-positive closes, open report popups in the background, provide manual Current Year/Combined override & Stop before issuance, and render a sleek 292px draggable panel.
 // ==/UserScript==
 
 (function () {
@@ -24,9 +24,10 @@
         MAX_WAIT_MS: 45000,          // hard ceiling while portal remains busy
         POLL_MS: 150,                // polling interval
         SETTLE_MS: 200,              // short pause after modal opens (Kendo animation)
-        CLOSE_ON_MESSAGE: true,      // close tab when blocked / already-issued / error message appears
-        CLOSE_DELAY_MS: 2000,        // delay before closing after a message
-        FINAL_CLOSE_MS: 75000,       // fallback close after clicking Issue
+        CLOSE_ON_MESSAGE: true,      // close tab when blocked / already-issued / no-pending-amount / error message appears
+        CLOSE_DELAY_MS: 3000,        // delay before closing after a message (e.g. no pending amount)
+        POST_ISSUE_CLOSE_MS: 4000,   // delay before closing after confirmed challan generation / download
+        FINAL_CLOSE_MS: 75000,       // hard ceiling only if portal stays busy after clicking Issue
         MAX_LOG_ENTRIES: 100,
 
         // ledger load / stability
@@ -60,6 +61,43 @@
     let pillCurrentBtn = null;
     let pillCombinedBtn = null;
     let pillDotEl = null;
+    let lastOpenedUrl = '';
+    let openedDataPdf = false;
+    let openedReportPopup = false;
+    let anchorDownloadClicked = false;
+    let anchorClickHooked = false;
+    let windowOpenHooked = false;
+    let ajaxHooked = false;
+    let downloadHooked = false;
+    let downloadState = 'idle'; // 'idle' | 'started' | 'complete' | 'interrupted'
+    let downloadedFilename = '';
+    let issueAjaxState = 'idle'; // 'idle' | 'pdf' | 'message' | 'error'
+    let issueAjaxMessage = '';
+
+    function emitRunState(running) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:builtin-run-state', {
+                detail: { scriptId: SCRIPT_ID, running: Boolean(running) }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    function emitIssueState(action) {
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:portal-issue-state', {
+                detail: { action: action, pin: getPin(), url: location.href }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    function closeTabNow() {
+        emitIssueState('clear');
+        emitRunState(false);
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:close-current-tab'));
+        } catch (e) { /* ignore */ }
+        try { window.close(); } catch (e) { /* ignore */ }
+    }
 
     function isRunActive(id) {
         return id !== 0 && activeRun === id && !halted;
@@ -90,15 +128,50 @@
         activeRun = 0;
         halted = true;
         clearCloseTimers();
+        emitIssueState('clear');
+        emitRunState(false);
         const msg = reason || 'Stopped by user';
         setPill('Stopped', challanIssued ? 'Challan already issued' : 'Choose Current Year or Combined', 'warn');
         syncOverrideButtons(getCheckedRadioValue());
         emitLog('warn', msg);
     }
 
+    function findRtypeRadio(value) {
+        const direct = document.querySelector('input[name="Rtype"][value="' + value + '"]');
+        if (direct) return direct;
+        const radios = [...document.querySelectorAll('input[name="Rtype"]')];
+        if (!radios.length) return null;
+        const labelRe = value === CONFIG.CURRENT_YEAR_VALUE ? /current\s*year/i : /combined/i;
+        for (let i = 0; i < radios.length; i++) {
+            const r = radios[i];
+            const next = r.nextElementSibling;
+            const lbl = (next && next.tagName === 'LABEL')
+                ? next
+                : (r.closest('label') || (r.parentElement && r.parentElement.querySelector('label')));
+            const txt = lbl ? String(lbl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+            if (txt && labelRe.test(txt)) return r;
+        }
+        if (radios.length === 2) {
+            return value === CONFIG.CURRENT_YEAR_VALUE ? radios[0] : radios[1];
+        }
+        return null;
+    }
+
     function getCheckedRadioValue() {
         const checked = document.querySelector('input[name="Rtype"]:checked');
-        return checked ? String(checked.value) : '';
+        if (!checked) return '';
+        const raw = String(checked.value || '').trim();
+        if (raw === CONFIG.CURRENT_YEAR_VALUE || raw === CONFIG.COMBINED_VALUE) return raw;
+        const next = checked.nextElementSibling;
+        const lbl = (next && next.tagName === 'LABEL') ? next : checked.closest('label');
+        const txt = lbl ? String(lbl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+        if (/current\s*year/i.test(txt)) return CONFIG.CURRENT_YEAR_VALUE;
+        if (/combined/i.test(txt)) return CONFIG.COMBINED_VALUE;
+        const radios = [...document.querySelectorAll('input[name="Rtype"]')];
+        const idx = radios.indexOf(checked);
+        if (radios.length === 2 && idx === 0) return CONFIG.CURRENT_YEAR_VALUE;
+        if (radios.length === 2 && idx === 1) return CONFIG.COMBINED_VALUE;
+        return raw;
     }
 
     function emitLog(level, message) {
@@ -138,26 +211,30 @@
         const style = document.createElement('style');
         style.textContent = [
             ':host{all:initial}',
-            '.pill{--bg:#fff;--ink:#0f172a;--ink2:#475569;--line:#cbd5e1;--mut:#64748b;--wash:#f1f5f9;--teal:#0d9488;--amb:#d97706;--red:#dc2626;position:fixed;right:18px;bottom:18px;z-index:2147483647;width:236px;max-width:calc(100vw - 24px);padding:9px 10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:11.5px/1.35 "Segoe UI",system-ui,sans-serif;box-shadow:0 16px 34px -10px rgba(15,23,42,.28);cursor:grab;user-select:none}',
-            '.pill[data-theme="dark"]{--bg:#0f172a;--ink:#f8fafc;--ink2:#cbd5e1;--line:#334155;--mut:#94a3b8;--wash:#1e293b}',
-            '.row{display:flex;align-items:center;justify-content:space-between;gap:6px}',
-            '.ttl{display:flex;align-items:center;gap:5px;min-width:0;font-weight:700;font-size:11.5px;flex:1}',
-            '.ttl-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-            '.grip{color:var(--mut);letter-spacing:-1px;font-size:11px;flex-shrink:0}',
-            '.dot{width:7px;height:7px;border-radius:50%;background:var(--teal);flex-shrink:0}',
+            '*{box-sizing:border-box}',
+            '.pill{--bg:rgba(255,255,255,.96);--ink:#0f172a;--ink2:#334155;--line:#cbd5e1;--mut:#64748b;--wash:#f1f5f9;--wash-h:#e2e8f0;--teal:#0b7a66;--teal-h:#096655;--amb:#b45309;--red:#dc2626;position:fixed;right:18px;bottom:18px;z-index:2147483647;width:292px;max-width:calc(100vw - 24px);border-radius:14px;border:1px solid var(--line);background:var(--bg);backdrop-filter:blur(12px);color:var(--ink);font:12px/1.4 "Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif;box-shadow:0 2px 6px rgba(15,23,42,.08),0 20px 42px -12px rgba(15,23,42,.3);cursor:grab;user-select:none;overflow:hidden}',
+            '.pill[data-theme="dark"]{--bg:rgba(15,23,42,.95);--ink:#f8fafc;--ink2:#cbd5e1;--line:#334155;--mut:#94a3b8;--wash:#1e293b;--wash-h:#334155;--teal:#14b8a6;--teal-h:#0d9488;--amb:#fbbf24;--red:#f87171;box-shadow:0 4px 12px rgba(0,0,0,.4),0 22px 44px -12px rgba(0,0,0,.7)}',
+            '.head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}',
+            '.ttl{display:flex;align-items:center;gap:6px;min-width:0;flex:1}',
+            '.ttl-text{font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+            '.grip{color:var(--mut);letter-spacing:-1px;font-size:12px;flex-shrink:0}',
+            '.dot{width:8px;height:8px;border-radius:50%;background:var(--teal);flex-shrink:0}',
             '.dot[data-state="warn"]{background:var(--amb)}',
             '.dot[data-state="error"]{background:var(--red)}',
-            '.detail{margin-top:3px;font-size:10.5px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-            '.actions{display:flex;align-items:center;gap:5px;margin-top:7px;flex-wrap:wrap}',
-            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:600 10.5px/1 system-ui,sans-serif;padding:5px 7px;border-radius:7px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}',
-            'button:hover:not(:disabled){border-color:var(--teal);color:var(--teal)}',
+            '.body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:9px}',
+            '.detail{font-size:11.5px;line-height:1.4;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:16px}',
+            '.mode-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}',
+            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:650 11.5px/1 "Segoe UI",system-ui,sans-serif;height:32px;padding:0 12px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,transform .1s}',
+            'button:hover:not(:disabled){background:var(--wash-h);border-color:var(--teal);color:var(--teal)}',
+            'button:active:not(:disabled){transform:scale(.97)}',
             'button:disabled{opacity:.45;cursor:not-allowed}',
-            'button.mode{flex:1;text-align:center}',
+            'button.mode{display:inline-flex;align-items:center;justify-content:center;width:100%}',
             'button.mode.active{background:var(--teal);border-color:var(--teal);color:#fff}',
-            'button.stop{background:transparent;color:var(--red);border-color:rgba(220,38,38,.35);padding:3px 6px;flex-shrink:0}',
+            'button.mode.active:hover:not(:disabled){background:var(--teal-h);border-color:var(--teal-h);color:#fff}',
+            'button.stop{height:26px;padding:0 10px;font-size:11px;background:transparent;color:var(--red);border-color:rgba(220,38,38,.4);flex-shrink:0}',
             'button.stop:hover:not(:disabled){background:rgba(220,38,38,.12);border-color:var(--red);color:var(--red)}',
-            'button.cancel-close{width:100%;background:transparent;color:var(--amb);border-color:rgba(217,119,6,.45)}',
-            'button.cancel-close:hover:not(:disabled){background:rgba(217,119,6,.12);border-color:var(--amb);color:var(--amb)}'
+            'button.cancel-close{width:100%;background:rgba(217,119,6,.1);color:var(--amb);border-color:rgba(217,119,6,.45)}',
+            'button.cancel-close:hover:not(:disabled){background:rgba(217,119,6,.18);border-color:var(--amb);color:var(--amb)}'
         ].join('');
 
         const pill = document.createElement('div');
@@ -167,7 +244,7 @@
         pillEl = pill;
 
         const top = document.createElement('div');
-        top.className = 'row';
+        top.className = 'head';
         const ttl = document.createElement('div');
         ttl.className = 'ttl';
         const grip = document.createElement('span');
@@ -178,7 +255,7 @@
         pillDotEl.dataset.state = 'ok';
         pillStatusEl = document.createElement('span');
         pillStatusEl.className = 'ttl-text';
-        pillStatusEl.textContent = 'PT5 Auto: starting…';
+        pillStatusEl.textContent = 'PT5 Auto';
         ttl.appendChild(grip);
         ttl.appendChild(pillDotEl);
         ttl.appendChild(pillStatusEl);
@@ -195,12 +272,15 @@
 
         top.appendChild(ttl);
         top.appendChild(pillStopBtn);
+
+        const body = document.createElement('div');
+        body.className = 'body';
         pillDetailEl = document.createElement('div');
         pillDetailEl.className = 'detail';
         pillDetailEl.textContent = 'Waiting for ledger tables…';
 
-        const actions = document.createElement('div');
-        actions.className = 'actions';
+        const modeGrid = document.createElement('div');
+        modeGrid.className = 'mode-grid';
 
         pillCurrentBtn = document.createElement('button');
         pillCurrentBtn.id = 'ab-btn-current';
@@ -222,6 +302,9 @@
             manualSelectAndComplete(CONFIG.COMBINED_VALUE);
         });
 
+        modeGrid.appendChild(pillCurrentBtn);
+        modeGrid.appendChild(pillCombinedBtn);
+
         pillCancelBtn = document.createElement('button');
         pillCancelBtn.id = 'ab-btn-cancel-close';
         pillCancelBtn.type = 'button';
@@ -230,13 +313,12 @@
         pillCancelBtn.hidden = true;
         pillCancelBtn.addEventListener('click', cancelClose);
 
-        actions.appendChild(pillCurrentBtn);
-        actions.appendChild(pillCombinedBtn);
-        actions.appendChild(pillCancelBtn);
+        body.appendChild(pillDetailEl);
+        body.appendChild(modeGrid);
+        body.appendChild(pillCancelBtn);
 
         pill.appendChild(top);
-        pill.appendChild(pillDetailEl);
-        pill.appendChild(actions);
+        pill.appendChild(body);
         shadow.appendChild(style);
         shadow.appendChild(pill);
         document.body.appendChild(host);
@@ -293,6 +375,8 @@
                 activeRun = 0;
                 halted = true;
                 clearCloseTimers();
+                emitIssueState('clear');
+                emitRunState(false);
                 if (pillHostEl && pillHostEl.isConnected) pillHostEl.remove();
             } else if (pillHostEl && !pillHostEl.isConnected && document.body && /^\/TaxReports\/PaymentDetails/i.test(location.pathname)) {
                 document.body.appendChild(pillHostEl);
@@ -436,7 +520,7 @@
             if (pillStatusEl) pillStatusEl.textContent = 'Closing in ' + left + 's';
             if (left <= 0 && closeCountdownTick) { clearInterval(closeCountdownTick); closeCountdownTick = null; }
         }, 500);
-        closeTimer = setTimeout(function () { window.close(); }, ms);
+        closeTimer = setTimeout(function () { closeTabNow(); }, ms);
     }
 
     // ===================== PROMPT / DIALOG HANDLING =====================
@@ -454,12 +538,205 @@
         };
     }
 
+    function hookWindowOpen() {
+        if (windowOpenHooked || typeof window.open !== 'function') return;
+        windowOpenHooked = true;
+        const origOpen = window.open;
+        window.open = function (url) {
+            try {
+                const rawUrl = String(url || '');
+                if (challanIssued) {
+                    if (/^data:application\/pdf/i.test(rawUrl)) {
+                        openedDataPdf = true;
+                        lastOpenedUrl = 'data:application/pdf';
+                        return origOpen.apply(this, arguments);
+                    }
+                    if (rawUrl && !/^about:blank/i.test(rawUrl) && !/^javascript:/i.test(rawUrl)) {
+                        let resolved = '';
+                        try {
+                            const parsed = new URL(rawUrl, location.href);
+                            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                                resolved = parsed.href;
+                            }
+                        } catch (err) { resolved = ''; }
+                        if (resolved && /pt10|pt5|challan|report/i.test(resolved)) {
+                            openedReportPopup = true;
+                            lastOpenedUrl = resolved;
+                            window.dispatchEvent(new CustomEvent('autobrow:open-background-tab', {
+                                detail: { url: resolved }
+                            }));
+                            return { closed: false, focus: function () {}, close: function () {} };
+                        }
+                    }
+                }
+            } catch (e) { /* ignore */ }
+            return origOpen.apply(this, arguments);
+        };
+    }
+
+    function hookAnchorDownloadClicks() {
+        if (anchorClickHooked) return;
+        anchorClickHooked = true;
+        function markIfChallanAnchor(el) {
+            if (!challanIssued || !el || !el.getAttribute) return;
+            if (!el.hasAttribute('download')) return;
+            const href = String(el.getAttribute('href') || '');
+            if (/^data:application\/pdf/i.test(href) || /^blob:/i.test(href) || /pt10|pt5|challan/i.test(href)) {
+                anchorDownloadClicked = true;
+            }
+        }
+        document.addEventListener('click', function (ev) {
+            try {
+                const target = ev && ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
+                markIfChallanAnchor(target);
+            } catch (e) { /* ignore */ }
+        }, true);
+        if (typeof HTMLAnchorElement !== 'undefined' && HTMLAnchorElement.prototype && typeof HTMLAnchorElement.prototype.click === 'function' && !window.__abPt5AnchorClickHooked) {
+            window.__abPt5AnchorClickHooked = true;
+            const origAnchorClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () {
+                try { markIfChallanAnchor(this); } catch (e) { /* ignore */ }
+                return origAnchorClick.apply(this, arguments);
+            };
+        }
+    }
+
+    function hookPortalDownloadEvents() {
+        if (downloadHooked) return;
+        downloadHooked = true;
+        window.addEventListener('autobrow:portal-download', function (ev) {
+            const d = ev && ev.detail;
+            if (!d || typeof d.state !== 'string') return;
+            downloadState = d.state;
+            if (d.filename) downloadedFilename = String(d.filename);
+            if (d.state === 'started' && challanIssued) {
+                setPill('Downloading…', downloadedFilename || 'Saving PT5 challan PDF', 'ok');
+            }
+        });
+    }
+
+    function decodeAjaxText(raw) {
+        const trimmed = String(raw || '').trim();
+        if (!trimmed) return '';
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (typeof parsed === 'string') return parsed.trim();
+        } catch (e) { /* plain text response */ }
+        return trimmed;
+    }
+
+    function hookIssueAjaxObserver() {
+        if (ajaxHooked) return;
+        if (!window.jQuery || typeof window.jQuery !== 'function') return;
+        ajaxHooked = true;
+        try {
+            window.jQuery(document).ajaxComplete(function (_evt, xhr, settings) {
+                try {
+                    if (!challanIssued) return;
+                    const url = String((settings && settings.url) || '');
+                    if (!/\/pt10\/issuept10_new/i.test(url)) return;
+                    const status = xhr && typeof xhr.status === 'number' ? xhr.status : 0;
+                    const text = decodeAjaxText(xhr && xhr.responseText);
+                    if (status >= 400 || /^<!doctype|^<html/i.test(text)) {
+                        issueAjaxState = 'error';
+                        issueAjaxMessage = status >= 400 ? 'Server error (HTTP ' + status + ')' : 'Unexpected HTML response from portal';
+                        return;
+                    }
+                    if (status === 200 && /^JVBERi0/.test(text)) {
+                        issueAjaxState = 'pdf';
+                        issueAjaxMessage = '';
+                        emitIssueState('pdf_ready');
+                    } else if (text) {
+                        issueAjaxState = 'message';
+                        issueAjaxMessage = text.slice(0, 300);
+                    }
+                } catch (e) { /* ignore observer errors */ }
+            });
+        } catch (e) { /* ignore */ }
+    }
+
+    function getPortalMessage() {
+        const simpleWrap = document.getElementById('simplemodal-container') || document.getElementById('basic-modal-content');
+        if (simpleWrap && isPortalVisible(simpleWrap)) {
+            const h3 = document.getElementById('msgH3');
+            const div = document.getElementById('msgDiv');
+            const text = [h3 ? h3.textContent.trim() : '', div ? div.textContent.trim() : ''].filter(Boolean).join(' — ');
+            if (text) return text;
+        }
+        const alertNodes = document.querySelectorAll('.alertify.ajs-in:not(.ajs-hidden) .ajs-content, .alertify:not(.ajs-hidden) .ajs-body, #alertify .alertify-message, .alertify-dialog .alertify-message, .alertify-logs .alertify-log');
+        for (let i = 0; i < alertNodes.length; i++) {
+            if (isPortalVisible(alertNodes[i])) {
+                const t = alertNodes[i].textContent.replace(/\s+/g, ' ').trim();
+                if (t) return t;
+            }
+        }
+        return '';
+    }
+
+    function waitForIssuanceCompletion(runId) {
+        return new Promise(function (resolve) {
+            const started = Date.now();
+            let readyAt = 0;
+            (function poll() {
+                if (halted) return resolve({ reason: 'halted' });
+                if (activeRun !== runId) return resolve({ reason: 'halted' });
+
+                const msg = getPortalMessage() || (issueAjaxState === 'message' ? issueAjaxMessage : '');
+                if (msg) {
+                    return resolve({ reason: 'message', message: msg });
+                }
+
+                if (issueAjaxState === 'error') {
+                    return resolve({ reason: 'error', message: issueAjaxMessage || 'Portal error during issuance' });
+                }
+
+                if (downloadState === 'complete') {
+                    return resolve({
+                        reason: 'downloaded',
+                        detail: downloadedFilename ? 'Downloaded ' + downloadedFilename : 'Challan downloaded'
+                    });
+                }
+                if (downloadState === 'interrupted') {
+                    return resolve({ reason: 'error', message: 'Download interrupted — tab kept open' });
+                }
+
+                const elapsed = Date.now() - started;
+
+                // Never close early while a matched browser download is actively in progress.
+                if (downloadState === 'started') {
+                    readyAt = 0;
+                    if (elapsed >= CONFIG.FINAL_CLOSE_MS) {
+                        return resolve({ reason: 'timeout' });
+                    }
+                    return setTimeout(poll, CONFIG.POLL_MS);
+                }
+
+                const deliveryTriggered = openedDataPdf || anchorDownloadClicked || openedReportPopup;
+                if (issueAjaxState === 'pdf' && !isPageBusy() && !isConfirmModalOpen()) {
+                    if (!readyAt) readyAt = Date.now();
+                    // Allow 1500ms grace after explicit delivery trigger, or 3500ms if triggered via location.href.
+                    const graceMs = deliveryTriggered ? 1500 : 3500;
+                    if (Date.now() - readyAt >= graceMs && downloadState === 'idle') {
+                        return resolve({ reason: 'downloaded', detail: 'Challan PDF generated' });
+                    }
+                } else {
+                    readyAt = 0;
+                }
+
+                if (elapsed >= CONFIG.FINAL_CLOSE_MS) {
+                    return resolve({ reason: 'timeout' });
+                }
+                setTimeout(poll, CONFIG.POLL_MS);
+            })();
+        });
+    }
+
     function hookAlertify() {
         if (!window.alertify) {
             console.warn('[PT5 auto] alertify not found; message hooks not installed');
             return;
         }
-        ['confirm', 'alert'].forEach(function (name) {
+        ['confirm', 'alert', 'error', 'warning', 'message', 'log', 'success'].forEach(function (name) {
             const original = window.alertify[name];
             if (typeof original !== 'function') return;
 
@@ -468,9 +745,13 @@
                     const text = [...arguments]
                         .filter(function (a) { return typeof a === 'string'; })
                         .join(' - ');
-                    halted = true;
-                    record('message', text);
-                    closeSoon();
+                    if (text) {
+                        record(name === 'success' ? 'success' : 'message', text);
+                        if (name !== 'success') {
+                            halted = true;
+                            closeSoon(CONFIG.CLOSE_DELAY_MS);
+                        }
+                    }
                 } catch (e) { /* never break the page's own dialog */ }
                 return original.apply(this, arguments);
             };
@@ -586,9 +867,9 @@
         const value = decision.value;
         const name = value === CONFIG.CURRENT_YEAR_VALUE ? 'Current Year' : 'Combined';
 
-        const radio = document.querySelector('input[name="Rtype"][value="' + value + '"]');
+        const radio = findRtypeRadio(value);
         if (!radio) {
-            record('error', 'Radio not found for value ' + value);
+            record('error', 'Radio not found for ' + name + ' (' + value + ')');
             return false;
         }
         if (radio.disabled) {
@@ -615,14 +896,14 @@
             return false;
         }
 
-        const checked = document.querySelector('input[name="Rtype"]:checked');
-        if (!checked || checked.value !== value) {
+        const checkedVal = getCheckedRadioValue();
+        if (checkedVal !== value) {
             record('error', 'Radio verification failed: expected ' + value + ' (' + name +
-                '), found ' + (checked ? checked.value : 'none'));
+                '), found ' + (checkedVal || 'none'));
             return false;
         }
 
-        syncOverrideButtons(checked.value);
+        syncOverrideButtons(checkedVal);
         return true;
     }
 
@@ -768,20 +1049,22 @@
         }
         issueButton.click();
 
-        // 3. Wait for the confirmation modal, a blocked message, or an error
+        // 3. Wait for the confirmation modal, blocked/no-pending-amount message, or alertify error
         const outcome = await waitAdaptive(function () {
             if (halted || !isRunActive(runId)) return 'halted';
             if (isBlocked()) return 'blocked';
             if (isConfirmModalOpen()) return 'modal';
+            if (getPortalMessage()) return 'message';
             return null;
         }, CONFIG.MODAL_TIMEOUT_MS, CONFIG.MAX_WAIT_MS, CONFIG.POLL_MS, runId);
 
         if (!isRunActive(runId) || outcome === 'halted') return;
 
-        if (outcome === 'blocked') {
-            const msg = (document.getElementById('msgDiv') || {}).textContent || '';
-            record('blocked', msg.trim());
-            return closeSoon();
+        if (outcome === 'blocked' || outcome === 'message') {
+            const msg = getPortalMessage() || ((document.getElementById('msgDiv') || {}).textContent || '').trim();
+            setPill('No action needed', msg || 'Blocked / no pending amount', 'warn');
+            record(outcome === 'blocked' ? 'blocked' : 'message', msg);
+            return closeSoon(CONFIG.CLOSE_DELAY_MS);
         }
 
         if (outcome !== 'modal') {
@@ -814,14 +1097,45 @@
         await sleep(150, runId);
         if (!isRunActive(runId) || challanIssued) return;
         overridePrompts();
+        hookIssueAjaxObserver();
+        openedDataPdf = false;
+        openedReportPopup = false;
+        anchorDownloadClicked = false;
+        downloadState = 'idle';
+        downloadedFilename = '';
+        issueAjaxState = 'idle';
+        issueAjaxMessage = '';
+        emitIssueState('arm');
         challanIssued = true;
         syncOverrideButtons(getCheckedRadioValue());
         btnNOC.click();
-        setPill('Challan issued', 'Auto-closing soon…', 'ok');
+        setPill('Issuing challan…', 'Waiting for portal confirmation or download', 'ok');
         record('submitted', 'Issue clicked');
 
-        // 6. Fallback close with live countdown & Cancel Close button.
-        closeSoon(CONFIG.FINAL_CLOSE_MS);
+        // 6. Strictly verify this tab's PDF generation, matched download, or portal message.
+        const done = await waitForIssuanceCompletion(runId);
+        if (done.reason === 'halted' || halted) return;
+        if (done.reason === 'message') {
+            setPill('Portal message', done.message || 'Closing soon', 'warn');
+            record('message', done.message || '');
+            return closeSoon(CONFIG.CLOSE_DELAY_MS);
+        }
+        if (done.reason === 'error') {
+            emitIssueState('clear');
+            emitRunState(false);
+            setPill('Server error', done.message || 'Tab kept open for review', 'error');
+            record('error', done.message || 'Issuance error');
+            return;
+        }
+        if (done.reason === 'downloaded') {
+            setPill('Challan ready', done.detail + ' — closing soon', 'ok');
+            record('completed', done.detail + (lastOpenedUrl ? ' (' + lastOpenedUrl + ')' : ''));
+            return closeSoon(CONFIG.POST_ISSUE_CLOSE_MS);
+        }
+        emitIssueState('clear');
+        emitRunState(false);
+        setPill('Needs review', 'No confirmed download — tab kept open', 'warn');
+        record('warning', 'Timed out without confirmed PDF or download; tab kept open');
     }
 
     async function manualSelectAndComplete(radioValue) {
@@ -835,6 +1149,7 @@
         activeRun = id;
         halted = false;
         clearCloseTimers();
+        emitRunState(true);
 
         syncOverrideButtons(radioValue);
         setPill('Switching…', 'Closing dialog & selecting ' + label, 'warn');
@@ -898,7 +1213,12 @@
     function start() {
         mountStatusPill();
         overridePrompts();
+        hookWindowOpen();
+        hookAnchorDownloadClicks();
+        hookPortalDownloadEvents();
+        hookIssueAjaxObserver();
         hookAlertify();
+        emitRunState(true);
         run().catch(function (e) {
             setPill('Script error', String(e), 'error');
             record('error', 'Script exception: ' + e);
