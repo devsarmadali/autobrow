@@ -3,7 +3,7 @@
  * Always retains only the 3 latest changelog entries.
  */
 
-export const EXTENSION_VERSION = '1.8.15';
+export const EXTENSION_VERSION = '1.8.16';
 export const MAX_VERSION_HISTORY_ENTRIES = 3;
 
 export interface VersionReleaseEntry {
@@ -16,10 +16,19 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.8.16',
+    date: '2026-12-27',
+    title: 'Leave PT5 Print Due Date Untouched When Optional Date Is Blank',
+    tag: 'Latest',
+    highlights: [
+      'Fixed Print Issued PT5 (v1.4.4) so when the optional Due Date field is cleared/blank, #txtDueDate and its Kendo DatePicker inside #modal_DueDate are never touched — preventing the "Inalid Due date formate i-e [dd/mm/yyyy]" validation error and printing cleanly with the portal default due date.',
+    ],
+  },
+  {
     version: '1.8.15',
     date: '2026-12-27',
     title: 'Full Multi-Page Kendo Capture, Locality Filter Sync & Collapsed Stop Button',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Fixed loadKendoGridPage across Issue PT5 (v2.7.3), Calc Tax (v1.3.3), and Print Issued PT5 (v1.4.3) to wait strictly for the server HTTP response (requestEnd) first, read e.response.Data.slice() directly (eliminating the 250/500 page-1 cap), and only fall back to change/dataBound fired strictly after requestEnd.',
       'Added a clean Locality badge inside the expanded Shared Sheet card and automatic cross-tab Locality filter sync (#ddllocalityeto) so your selected locality stays applied across both SearchProperty and Issued PT5.',
@@ -35,17 +44,6 @@ export const VERSION_HISTORY: VersionReleaseEntry[] = [
       'Fixed loadKendoGridPage across Issue PT5 (v2.7.2), Calc Tax (v1.3.2), and Print Issued PT5 (v1.4.2) to wait for Kendo dataSource change / grid dataBound (plus matching ds.page()) and snapshot Array.from(ds.data()) instead of resolving prematurely on requestEnd — capturing all 551/551+ Issued PT5 rows in one batch.',
       'Fixed PT5 Print not downloading PDFs by closing #contextMenu first, auto-confirming the #modal_DueDate dialog (PrintDueDatePT10() Ok button), and adding an optional custom Due Date picker (applied across By page, By PIN, and Excel/CSV modes).',
       'Polished UIPT Auto Adjust PT5 (v2.9.1) to a sleek compact 236px panel matching SearchProperty & SF styling, with bottom-anchored drag, ResizeObserver auto-positioning, and smooth grid-row reveal for Cancel Close.',
-    ],
-  },
-  {
-    version: '1.8.13',
-    date: '2026-12-27',
-    title: 'Firefox Cross-Compartment CustomEvent Bridge Fix for Auto Sync Portal',
-    tag: 'Release',
-    highlights: [
-      'Fixed Auto Sync Portal hanging at "Saving N properties…" on Firefox by routing all content-script-to-page CustomEvents through cloneInto() (dispatchToPage) and reading serialized JSON payloads across Gecko Xray compartments.',
-      'Hardened sendSheetOp in Issue PT5 (v2.7.1), Calc Tax (v1.3.1), and Print Issued PT5 (v1.4.1) with JSON-stringified event details and a 35s safety timeout so bridge operations never hang silently.',
-      'Coerced array-like Xray payloads safely in content.ts ingest listeners for both property records and Issued PT5 reconciliation.',
     ],
   },
 ];

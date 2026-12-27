@@ -290,6 +290,8 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(printCode).toContain('PrintDueDatePT10');
     expect(printCode).toContain('printDueDate');
     expect(printCode).toContain('kendoDatePicker');
+    expect(printCode).toContain('if (customDue) applyModalDueDate(customDue)');
+    expect(printCode).not.toContain('picker.value(null)');
 
     const autoAdjCode = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
     expect(autoAdjCode).toContain('width:236px');

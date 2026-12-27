@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (By page + By PIN)
 // @namespace    autobrow
-// @version      1.4.3
+// @version      1.4.4
 // @author       Autobrow
 // @description  On UIPT Issued PT5 Challans: print/view issued PT5 challans page by page or from the shared Excel/CSV sheet (auto-confirms the due-date modal with optional custom Due Date), with 1-click Auto Sync Portal and Issued + Current Month reconciliation.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
@@ -1451,6 +1451,8 @@
     }
 
     function applyModalDueDate(isoDate) {
+        const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return;
         const modal = document.getElementById('modal_DueDate');
         const dueInput = (modal && modal.querySelector('#txtDueDate')) || document.getElementById('txtDueDate');
         if (!dueInput) return;
@@ -1458,23 +1460,13 @@
         try {
             picker = window.jQuery && window.jQuery(dueInput).data('kendoDatePicker');
         } catch (e) { picker = null; }
-        const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        if (m) {
-            const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-            if (picker && typeof picker.value === 'function') {
-                picker.value(dt);
-                if (typeof picker.trigger === 'function') picker.trigger('change');
-            }
-            if (!normStr(dueInput.value)) {
-                setNativeValue(dueInput, `${m[3]}/${m[2]}/${m[1]}`);
-            }
-        } else {
-            if (picker && typeof picker.value === 'function') {
-                picker.value(null);
-                if (typeof picker.trigger === 'function') picker.trigger('change');
-            } else if (dueInput.value) {
-                setNativeValue(dueInput, '');
-            }
+        const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        if (picker && typeof picker.value === 'function') {
+            picker.value(dt);
+            if (typeof picker.trigger === 'function') picker.trigger('change');
+        }
+        if (!normStr(dueInput.value)) {
+            setNativeValue(dueInput, `${m[3]}/${m[2]}/${m[1]}`);
         }
     }
 
@@ -1535,7 +1527,7 @@
             const okBtn = await waitAdaptive(id, 2, 'Waiting for due-date modal', Math.min(T.base, 6000), T.max, findDueDateOkButton);
             if (okBtn) {
                 const customDue = normStr($('printDueDate').value);
-                applyModalDueDate(customDue);
+                if (customDue) applyModalDueDate(customDue);
                 if (T.settle > 0) await pause(id, T.settle, customDue ? 'Setting due date' : 'Confirming Print Ok', 2);
                 okBtn.click();
                 await waitAdaptive(id, 2, 'Starting PDF download', Math.min(T.base, 6000), T.max, () => {
