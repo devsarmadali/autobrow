@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (By page + By PIN)
 // @namespace    autobrow
-// @version      1.4.2
+// @version      1.4.3
 // @author       Autobrow
 // @description  On UIPT Issued PT5 Challans: print/view issued PT5 challans page by page or from the shared Excel/CSV sheet (auto-confirms the due-date modal with optional custom Due Date), with 1-click Auto Sync Portal and Issued + Current Month reconciliation.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
@@ -401,6 +401,10 @@
         .sheet-sync-status.err { color: var(--red); background: var(--red-wash); }
         .sheet-sync-status.warn { color: var(--amber); background: var(--amber-wash); }
         .sbtn.sync { width: 100%; margin-bottom: 5px; }
+        .sheet-scope { font-size: 10.5px; font-weight: 600; color: var(--teal); background: var(--teal-wash); border-radius: 7px; padding: 4px 7px; margin-bottom: 6px; line-height: 1.35; overflow-wrap: anywhere; }
+        .mini-stop { display: none; height: 24px; padding: 0 8px; border: 0; border-radius: 7px; background: var(--red); color: #fff; font-size: 11px; font-weight: 650; align-items: center; justify-content: center; flex-shrink: 0; }
+        .mini-stop:hover { filter: brightness(1.08); }
+        .panel[data-phase="running"]:not(.open) .mini-stop { display: inline-flex; }
     `;
 
     const mountPanelTemplate = (targetRoot) => {
@@ -416,6 +420,7 @@
                 <span class="pill"><i></i><span id="pillText">Idle</span></span>
             </div>
             <div class="icons">
+                <button class="mini-stop" id="miniStopBtn" type="button" title="Stop running automation">Stop</button>
                 <button class="icon" id="toggleOpen" type="button" aria-expanded="false" aria-controls="collapse" aria-label="Expand panel" title="Expand">
                     <svg id="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
                 </button>
@@ -492,6 +497,7 @@
                         <div class="sheet-box">
                             <button class="sbtn pri sync" id="sheetAutoSyncBtn" type="button" title="Auto-capture Properties &amp; current-month Issued PT5 in one click">Auto Sync Portal</button>
                             <div class="sheet-sync-status" id="sheetSyncStatus" hidden></div>
+                            <div class="sheet-scope" id="sheetScopeBadge" hidden></div>
                             <button class="sbtn filter" id="sheetFilterIssuedMonthBtn" type="button" title="Select Status = Issued (PMTI) + Current Month and run Search">Filter: Issued + This Month</button>
                             <div class="sheet-meta empty" id="sheetMeta">No shared sheet loaded. Click Auto Sync Portal or upload SearchPropertyRecords.xlsx.</div>
                             <div class="sheet-month" id="sheetMonthNote" hidden></div>
@@ -1842,19 +1848,26 @@
     function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
         return new Promise((resolve, reject) => {
             let settled = false;
-            let gotDataUpdated = false;
+            let gotRequestEnd = false;
+            let gotPostChange = false;
+            let responseRows = null;
             const started = Date.now();
             let pollTimer = null;
             const cleanup = () => {
                 clearInterval(pollTimer);
-                try { if (ds.unbind) ds.unbind('change', onDataUpdated); } catch (e) {}
+                try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.unbind) ds.unbind('change', onPostChange); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
-                try { if (grid && grid.unbind) grid.unbind('dataBound', onDataUpdated); } catch (e) {}
+                try { if (grid && grid.unbind) grid.unbind('dataBound', onPostChange); } catch (e) {}
             };
             const finishOk = () => {
                 if (settled) return;
                 settled = true;
                 cleanup();
+                if (Array.isArray(responseRows)) {
+                    resolve(responseRows);
+                    return;
+                }
                 const d = ds.data();
                 resolve(d && typeof d.length === 'number' ? Array.from(d) : []);
             };
@@ -1864,26 +1877,111 @@
                 cleanup();
                 reject(err);
             };
-            const onDataUpdated = () => { gotDataUpdated = true; };
-            const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
-            try { if (ds.bind) ds.bind('change', onDataUpdated); } catch (e) {}
-            try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
-            try { if (grid && grid.bind) grid.bind('dataBound', onDataUpdated); } catch (e) {}
-            try {
-                const q = ds.query({ page, pageSize });
-                if (q && typeof q.then === 'function') {
-                    q.then(onDataUpdated, onErr);
+            const onReqEnd = e => {
+                gotRequestEnd = true;
+                const resp = e && e.response;
+                if (resp && Array.isArray(resp.Data)) {
+                    responseRows = resp.Data.slice();
+                } else if (Array.isArray(resp)) {
+                    responseRows = resp.slice();
                 }
+            };
+            const onPostChange = () => {
+                if (gotRequestEnd) gotPostChange = true;
+            };
+            const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
+            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+            try { if (ds.bind) ds.bind('change', onPostChange); } catch (e) {}
+            try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
+            try { if (grid && grid.bind) grid.bind('dataBound', onPostChange); } catch (e) {}
+            try {
+                ds.query({ page, pageSize });
             } catch (e) {
                 try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
             }
             pollTimer = setInterval(() => {
                 if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
-                const pageMatches = typeof ds.page !== 'function' || ds.page() === page;
-                if (gotDataUpdated && pageMatches && !isPortalBusy()) { finishOk(); return; }
+                const ready = gotRequestEnd && (responseRows !== null || gotPostChange) && !isPortalBusy();
+                if (ready) { finishOk(); return; }
                 if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
             }, 120);
         });
+    }
+
+    function readKendoFilter(selector) {
+        const el = document.querySelector(selector);
+        if (!el) return null;
+        try {
+            const jq = window.jQuery && window.jQuery(el);
+            const w = jq && (jq.data('kendoComboBox') || jq.data('kendoDropDownList'));
+            if (w) {
+                const val = String(typeof w.value === 'function' ? (w.value() ?? '') : '').trim();
+                const txt = String(typeof w.text === 'function' ? (w.text() ?? '') : '').replace(/\s+/g, ' ').trim();
+                if (!val || val === '0' || /^select/i.test(txt) || /^any$/i.test(txt)) return null;
+                return { value: val, text: txt || val };
+            }
+        } catch (e) { /* fall back to native */ }
+        const val = String(el.value ?? '').trim();
+        if (!val || val === '0') return null;
+        const opt = el.tagName === 'SELECT' && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+        const txt = opt ? String(opt.textContent || '').replace(/\s+/g, ' ').trim() : val;
+        if (/^select/i.test(txt) || /^any$/i.test(txt)) return null;
+        return { value: val, text: txt || val };
+    }
+
+    function readPortalFilterScope() {
+        const loc = readKendoFilter('#ddllocalityeto');
+        return loc
+            ? { localityValue: loc.value, localityText: loc.text, summary: `Locality: ${loc.text}` }
+            : { summary: 'All Localities' };
+    }
+
+    async function applySingleCascadeFilter(selector, targetVal, targetText) {
+        if (!targetVal && !targetText) return false;
+        const wantVal = String(targetVal || '').trim();
+        const wantTxt = String(targetText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const started = Date.now();
+        while (Date.now() - started < 3500) {
+            const el = document.querySelector(selector);
+            if (el) {
+                try {
+                    const jq = window.jQuery && window.jQuery(el);
+                    const w = jq && (jq.data('kendoComboBox') || jq.data('kendoDropDownList'));
+                    if (w && w.dataSource && typeof w.dataSource.data === 'function') {
+                        const items = w.dataSource.data();
+                        if (items && items.length > 0 && !el.disabled) {
+                            let matchVal = null;
+                            const vf = (w.options && w.options.dataValueField) || 'value';
+                            const tf = (w.options && w.options.dataTextField) || 'text';
+                            for (let i = 0; i < items.length; i++) {
+                                const it = items[i];
+                                const iv = String(it[vf] ?? '').trim();
+                                const itxt = String(it[tf] ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+                                if ((wantVal && iv === wantVal) || (wantTxt && itxt === wantTxt)) {
+                                    matchVal = iv;
+                                    break;
+                                }
+                            }
+                            if (matchVal !== null) {
+                                w.value(matchVal);
+                                if (typeof w.trigger === 'function') w.trigger('change');
+                                return true;
+                            }
+                        }
+                    }
+                } catch (e) { /* retry briefly */ }
+            }
+            await wait(160);
+        }
+        return false;
+    }
+
+    async function applyCascadeFilterScope(scope) {
+        if (!scope || typeof scope !== 'object') return false;
+        if (!scope.localityValue && !scope.localityText) return false;
+        const ok = await applySingleCascadeFilter('#ddllocalityeto', scope.localityValue, scope.localityText);
+        if (ok) await wait(300);
+        return ok;
     }
 
     async function captureIssuedPt5Records(opts) {
@@ -1901,6 +1999,10 @@
                 break;
             }
             await wait(160);
+        }
+        if (opts.filterScope && (opts.filterScope.localityValue || opts.filterScope.localityText)) {
+            onProgress(`Applying filter (${opts.filterScope.summary || 'Locality'})…`);
+            await applyCascadeFilterScope(opts.filterScope);
         }
         const okStatus = applyKendoOrNativeSelect('#ddlStatus', 'PMTI');
         const okMonth = applyKendoOrNativeSelect('#ddlMonth', monthVal);
@@ -1988,9 +2090,10 @@
         }
     }
 
-    async function runLocalIssuedReconcile(targetMonth) {
+    async function runLocalIssuedReconcile(targetMonth, filterScope) {
         const records = await captureIssuedPt5Records({
             isCancelled: () => autoSyncCancelled,
+            filterScope: filterScope || (sharedSheet && sharedSheet.filterScope) || readPortalFilterScope(),
             onProgress: label => setAutoSyncStatus(label, '')
         });
         setAutoSyncStatus(`Reconciling ${records.length} Issued PT5 rows…`, '');
@@ -2024,17 +2127,21 @@
         autoSyncCancelled = false;
         setAutoSyncUiBusy(true);
         abEmitRunState(true);
+        const filterScope = (sharedSheet && sharedSheet.filterScope && sharedSheet.filterScope.localityValue)
+            ? sharedSheet.filterScope
+            : readPortalFilterScope();
         try {
             if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
                 const jobId = `ab_sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
                 autoSyncActiveJobId = jobId;
-                setAutoSyncStatus('Opening SearchProperty in background…', '');
+                setAutoSyncStatus(`Opening SearchProperty (${filterScope.summary})…`, '');
                 await sendSheetOp('autobrow:uipt-autosync-start', {
                     jobId,
                     stage: 'sync_properties',
                     targetMonth: currentYearMonthTag(),
                     originUrl: location.href,
                     targetUrl: 'http://116.0.52.52:82/Property/SearchPropertyETI?ab_autosync=1',
+                    filterScope,
                     progressText: 'Opening SearchProperty in background…'
                 });
                 clearTimeout(autoSyncTimeout);
@@ -2045,7 +2152,7 @@
                 }, 180000);
                 return;
             }
-            await runLocalIssuedReconcile(currentYearMonthTag());
+            await runLocalIssuedReconcile(currentYearMonthTag(), filterScope);
         } catch (err) {
             const msg = err && err.message ? err.message : String(err);
             finishAutoSyncUi(msg, autoSyncCancelled ? 'warn' : 'err');
@@ -2068,6 +2175,7 @@
         };
         try {
             const records = await captureIssuedPt5Records({
+                filterScope: job.filterScope,
                 onProgress: label => emitUpd({ progressText: label })
             });
             emitUpd({ progressText: `Reconciling ${records.length} Issued PT5 rows…` });
@@ -2142,11 +2250,15 @@
         return true;
     }
 
-    function filterIssuedCurrentMonth() {
+    async function filterIssuedCurrentMonth() {
         if (activeRun) return;
         const now = new Date();
         const monthVal = String(now.getMonth() + 1);
         const monthName = now.toLocaleString('en-US', { month: 'long' });
+        const pageScope = readPortalFilterScope();
+        if (!pageScope.localityValue && sharedSheet && sharedSheet.filterScope && (sharedSheet.filterScope.localityValue || sharedSheet.filterScope.localityText)) {
+            await applyCascadeFilterScope(sharedSheet.filterScope);
+        }
         const okStatus = applyKendoOrNativeSelect('#ddlStatus', 'PMTI');
         const okMonth = applyKendoOrNativeSelect('#ddlMonth', monthVal);
         if (!okStatus || !okMonth) {
@@ -2159,13 +2271,16 @@
             return;
         }
         searchBtn.click();
-        const msg = `Filtered Issued + ${monthName}. After results load, click Export to Excel, then Sync Issued.`;
+        const activeScope = readPortalFilterScope();
+        const scopeNote = activeScope.summary !== 'All Localities' ? ` (${activeScope.summary})` : '';
+        const msg = `Filtered Issued + ${monthName}${scopeNote}.`;
         say(msg, 'ok');
         log(msg, 'success');
     }
 
     function renderSharedSheetUi() {
         const meta = $('sheetMeta');
+        const scopeBadge = $('sheetScopeBadge');
         const monthNote = $('sheetMonthNote');
         const stats = $('sheetStats');
         const uploadBtn = $('sheetUploadBtn');
@@ -2177,6 +2292,11 @@
         const retryWrap = $('sheetRetryWrap');
 
         if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
+            const liveScope = readPortalFilterScope();
+            if (scopeBadge) {
+                scopeBadge.hidden = liveScope.summary === 'All Localities';
+                scopeBadge.textContent = liveScope.summary === 'All Localities' ? '' : liveScope.summary;
+            }
             meta.textContent = 'No shared sheet loaded. Upload SearchPropertyRecords.xlsx or CSV.';
             meta.classList.add('empty');
             monthNote.hidden = true;
@@ -2191,6 +2311,14 @@
             issuedWrap.hidden = true;
             retryWrap.hidden = true;
             return;
+        }
+
+        if (scopeBadge) {
+            const scopeText = sharedSheet.filterScope && sharedSheet.filterScope.summary
+                ? sharedSheet.filterScope.summary
+                : readPortalFilterScope().summary;
+            scopeBadge.textContent = scopeText;
+            scopeBadge.hidden = false;
         }
 
         const rows = sharedSheet.rows;
@@ -2516,6 +2644,7 @@
     });
 
     $('stopBtn').addEventListener('click', stopByUser);
+    $('miniStopBtn').addEventListener('click', e => { e.stopPropagation(); stopByUser(); });
 
     $('toggleBtn').addEventListener('click', () => {
         const open = panel.classList.toggle('show-settings');

@@ -754,6 +754,9 @@ function attachBuiltinPortalBridge() {
         table,
       });
       const nextSheet = preserveUiptSheetProgressByPin(built, existingSheet);
+      if (detail.filterScope && typeof detail.filterScope === 'object') {
+        nextSheet.filterScope = detail.filterScope;
+      }
       await saveStoredUiptSheet(nextSheet);
       broadcastUiptSheetState(nextSheet);
       emitUiptSheetOpResult({
@@ -883,6 +886,9 @@ function attachBuiltinPortalBridge() {
             : 'Starting background portal sync…',
         ...(typeof detail?.propertiesCount === 'number'
           ? { propertiesCount: detail.propertiesCount }
+          : {}),
+        ...(detail?.filterScope && typeof detail.filterScope === 'object'
+          ? { filterScope: detail.filterScope }
           : {}),
       };
       await writeStoredAutoSyncJob(job);

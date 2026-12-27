@@ -274,10 +274,15 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       expect(code).toContain('JSON.stringify(Object.assign({ requestId }');
       expect(code).toContain('Extension bridge did not respond');
       expect(code).toContain('clearTimeout(p.timer)');
-      expect(code).toContain("ds.bind('change', onDataUpdated)");
-      expect(code).toContain("grid.bind('dataBound', onDataUpdated)");
-      expect(code).toContain('ds.page() === page');
+      expect(code).toContain("ds.bind('requestEnd', onReqEnd)");
+      expect(code).toContain('resp.Data.slice()');
+      expect(code).toContain('if (gotRequestEnd) gotPostChange = true;');
       expect(code).toContain('Array.from(d)');
+      expect(code).toContain('miniStopBtn');
+      expect(code).toContain('sheetScopeBadge');
+      expect(code).toContain('readPortalFilterScope');
+      expect(code).toContain('applyCascadeFilterScope');
+      expect(code).toContain('ddllocalityeto');
     }
 
     const printCode = getBuiltinPortalEntry('builtin-uipt-print-challan')!.code;

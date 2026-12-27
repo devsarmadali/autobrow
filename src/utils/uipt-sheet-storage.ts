@@ -7,6 +7,12 @@ export const UIPT_SHARED_SHEET_STORAGE_KEY = 'autobrow_uipt_shared_sheet_v1';
 export const UIPT_SHARED_SHEET_REMOVED_AT_KEY = 'autobrow_uipt_shared_sheet_removed_at_v1';
 export const UIPT_AUTOSYNC_JOB_STORAGE_KEY = 'autobrow_uipt_autosync_job_v1';
 
+export interface UiptPortalFilterScope {
+  localityValue?: string;
+  localityText?: string;
+  summary?: string;
+}
+
 export interface UiptAutoSyncJob {
   jobId: string;
   stage: 'sync_issued' | 'sync_properties' | 'done' | 'error' | 'cancelled';
@@ -18,6 +24,7 @@ export interface UiptAutoSyncJob {
   progressText?: string;
   propertiesCount?: number;
   issuedCount?: number;
+  filterScope?: UiptPortalFilterScope;
   stats?: UiptIssuedReconcileStats;
   error?: string;
 }
@@ -67,6 +74,7 @@ export interface UiptSharedSheetState {
   issuedSyncMatchedCount?: number;
   issuedSyncResetCount?: number;
   issuedSyncExternalPinsCount?: number;
+  filterScope?: UiptPortalFilterScope;
   rows: UiptSharedSheetRow[];
   rawRows?: Array<Array<string | number | boolean | null>>;
 }
