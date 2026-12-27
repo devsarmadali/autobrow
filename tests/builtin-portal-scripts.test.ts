@@ -253,6 +253,28 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(getBuiltinPortalEntry('builtin-uipt-print-challan')!.code).toContain(
       'autobrow:uipt-sheet-ingest-issued'
     );
+
+    const contentSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'entrypoints', 'content.ts'),
+      'utf8'
+    );
+    expect(contentSource).toContain('function dispatchToPage(');
+    expect(contentSource).toContain('cloneInto');
+    expect(contentSource).toContain('readPageEventDetail(');
+    const rawDispatches = contentSource.match(/window\.dispatchEvent\(\s*new CustomEvent\(/g) || [];
+    expect(rawDispatches).toHaveLength(1);
+    expect(contentSource).toContain('window.dispatchEvent(new CustomEvent(eventName, { detail: safeDetail }));');
+
+    for (const id of [
+      'builtin-uipt-pt5-challan',
+      'builtin-uipt-calc-tax',
+      'builtin-uipt-print-challan',
+    ]) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain('JSON.stringify(Object.assign({ requestId }');
+      expect(code).toContain('Extension bridge did not respond');
+      expect(code).toContain('clearTimeout(p.timer)');
+    }
   });
 
   it('preloads Sanitation Fee scripts on every portal route, rejects other ports, and uses adaptive waits', () => {

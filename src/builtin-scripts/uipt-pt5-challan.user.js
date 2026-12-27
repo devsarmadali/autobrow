@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Issue PT5 Challan Bulk + PIN-wise
 // @namespace    autobrow
-// @version      2.7.0
+// @version      2.7.1
 // @author       Autobrow
 // @description  On UIPT Property Search: generate bulk bills page by page, or run PT5 by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal, Balance > 0 minus current-month Issued PT5, persistent status with Drive sync).
 // @match        http://116.0.52.52:82/Property/SearchProperty*
@@ -2262,9 +2262,14 @@
     function sendSheetOp(eventName, payload) {
         return new Promise((resolve, reject) => {
             const requestId = `pt5_${++sheetOpSeq}_${Date.now()}`;
-            pendingSheetOps.set(requestId, { resolve, reject });
+            const timer = setTimeout(() => {
+                if (!pendingSheetOps.has(requestId)) return;
+                pendingSheetOps.delete(requestId);
+                reject(new Error('Extension bridge did not respond (reload page if Autobrow just updated).'));
+            }, 35000);
+            pendingSheetOps.set(requestId, { resolve, reject, timer });
             window.dispatchEvent(new CustomEvent(eventName, {
-                detail: Object.assign({ requestId }, payload || {})
+                detail: JSON.stringify(Object.assign({ requestId }, payload || {}))
             }));
         });
     }
@@ -2280,6 +2285,7 @@
         if (!d || !d.requestId) return;
         const p = pendingSheetOps.get(d.requestId);
         if (!p) return;
+        clearTimeout(p.timer);
         pendingSheetOps.delete(d.requestId);
         if (d.ok) p.resolve(d);
         else p.reject(new Error(d.error || 'Sheet operation failed.'));

@@ -61,6 +61,50 @@ const BUILTIN_PREFS_STORAGE_KEY = 'autobrow_builtin_prefs_v1';
 const MAX_BUILTIN_PREFS_BYTES = 32 * 1024;
 const builtinLogCounters = new Map<string, { windowStart: number; count: number }>();
 
+function dispatchToPage(eventName: string, detail?: unknown) {
+  try {
+    let safeDetail = detail;
+    if (detail !== undefined && detail !== null && typeof detail === 'object') {
+      const cloneFn = (globalThis as any).cloneInto;
+      if (typeof cloneFn === 'function') {
+        safeDetail = cloneFn(detail, window);
+      }
+    }
+    window.dispatchEvent(new CustomEvent(eventName, { detail: safeDetail }));
+  } catch {}
+}
+
+function readPageEventDetail(ev: Event): any {
+  const raw = (ev as CustomEvent)?.detail;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (raw && typeof raw === 'object') {
+    try {
+      return JSON.parse(JSON.stringify(raw));
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function toPlainArray<T = any>(raw: unknown): T[] | null {
+  if (Array.isArray(raw)) return raw as T[];
+  if (raw && typeof raw === 'object' && typeof (raw as any).length === 'number') {
+    try {
+      return Array.from(raw as ArrayLike<T>);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function attachBuiltinPortalBridge() {
   if (builtinBridgeAttached || typeof window === 'undefined' || typeof document === 'undefined') {
     return;
@@ -71,7 +115,7 @@ function attachBuiltinPortalBridge() {
   subscribeExtensionTheme((theme) => {
     try {
       document.documentElement.dataset.autobrowTheme = theme;
-      window.dispatchEvent(new CustomEvent('autobrow:theme-change', { detail: { theme } }));
+      dispatchToPage('autobrow:theme-change', { theme });
     } catch {}
   });
 
@@ -127,11 +171,10 @@ function attachBuiltinPortalBridge() {
         const scriptPrefs =
           allPrefs && typeof allPrefs === 'object' ? allPrefs[scriptId] : undefined;
         if (scriptPrefs && typeof scriptPrefs === 'object') {
-          window.dispatchEvent(
-            new CustomEvent('autobrow:builtin-prefs-hydrate', {
-              detail: { scriptId, prefs: scriptPrefs },
-            })
-          );
+          dispatchToPage('autobrow:builtin-prefs-hydrate', {
+            scriptId,
+            prefs: scriptPrefs,
+          });
         }
       });
     } catch {}
@@ -311,19 +354,13 @@ function attachBuiltinPortalBridge() {
   };
 
   const broadcastUiptSheetState = (sheet: UiptSharedSheetState | null | undefined) => {
-    try {
-      window.dispatchEvent(
-        new CustomEvent('autobrow:uipt-sheet-state', {
-          detail: { sheet: toUiptSharedSheetClientView(sheet) },
-        })
-      );
-    } catch {}
+    dispatchToPage('autobrow:uipt-sheet-state', {
+      sheet: toUiptSharedSheetClientView(sheet),
+    });
   };
 
   const emitUiptSheetOpResult = (detail: Record<string, any>) => {
-    try {
-      window.dispatchEvent(new CustomEvent('autobrow:uipt-sheet-op-result', { detail }));
-    } catch {}
+    dispatchToPage('autobrow:uipt-sheet-op-result', detail);
   };
 
   const triggerBlobDownload = (blob: Blob, filename: string) => {
@@ -361,14 +398,9 @@ function attachBuiltinPortalBridge() {
   };
 
   const broadcastUiptAutoSyncState = (job: UiptAutoSyncJob | null | undefined) => {
-    try {
-      const valid = job && typeof job === 'object' && (!job.expiresAt || Date.now() <= job.expiresAt) ? job : null;
-      window.dispatchEvent(
-        new CustomEvent('autobrow:uipt-autosync-state', {
-          detail: { job: valid },
-        })
-      );
-    } catch {}
+    const valid =
+      job && typeof job === 'object' && (!job.expiresAt || Date.now() <= job.expiresAt) ? job : null;
+    dispatchToPage('autobrow:uipt-autosync-state', { job: valid });
   };
 
   if (
@@ -497,7 +529,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-sheet-sync-issued', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     const requestId = detail?.requestId;
     if (!detail || typeof detail.base64 !== 'string' || typeof detail.fileName !== 'string') {
       emitUiptSheetOpResult({ requestId, ok: false, error: 'Invalid Issued PT5 payload.' });
@@ -522,7 +554,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-sheet-upload', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     const requestId = detail?.requestId;
     if (!detail || typeof detail.base64 !== 'string' || typeof detail.fileName !== 'string') {
       emitUiptSheetOpResult({ requestId, ok: false, error: 'Invalid upload payload.' });
@@ -590,7 +622,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-sheet-update-row', ((ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     if (!detail || typeof detail.pin !== 'string' || typeof detail.field !== 'string') return;
     if (
       detail.field !== 'challanIssuedStatus' &&
@@ -621,7 +653,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-sheet-remove', ((ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const requestId = (ev as CustomEvent)?.detail?.requestId;
+    const requestId = readPageEventDetail(ev)?.requestId;
     if (typeof chrome === 'undefined' || !chrome.storage?.local?.remove) {
       emitUiptSheetOpResult({ requestId, ok: false, error: 'Storage unavailable.' });
       return;
@@ -652,7 +684,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-sheet-export', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     const requestId = detail?.requestId;
     const format: 'xlsx' | 'csv' = detail?.format === 'csv' ? 'csv' : 'xlsx';
     if (typeof chrome === 'undefined' || !chrome.storage?.local?.get) {
@@ -699,9 +731,10 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-sheet-ingest-properties', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     const requestId = detail?.requestId;
-    if (!detail || !Array.isArray(detail.records) || detail.records.length === 0) {
+    const records = toPlainArray<Record<string, unknown>>(detail?.records);
+    if (!detail || !records || records.length === 0) {
       emitUiptSheetOpResult({
         requestId,
         ok: false,
@@ -711,7 +744,7 @@ function attachBuiltinPortalBridge() {
     }
     try {
       const existingSheet = await readStoredUiptSheet();
-      const table = buildTableFromPortalPropertyRecords(detail.records);
+      const table = buildTableFromPortalPropertyRecords(records);
       const built = buildUiptSharedSheetFromTable({
         fileName:
           typeof detail.fileName === 'string' && detail.fileName.trim()
@@ -740,9 +773,10 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-sheet-ingest-issued', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     const requestId = detail?.requestId;
-    if (!detail || !Array.isArray(detail.records)) {
+    const records = toPlainArray<Record<string, unknown>>(detail?.records);
+    if (!detail || !records) {
       emitUiptSheetOpResult({
         requestId,
         ok: false,
@@ -755,7 +789,7 @@ function attachBuiltinPortalBridge() {
       if (!existingSheet) {
         throw new Error('SearchProperty sheet not found. Sync Properties first.');
       }
-      const table = buildTableFromPortalIssuedRecords(detail.records);
+      const table = buildTableFromPortalIssuedRecords(records);
       const parsedIssued = parseUiptIssuedTable({
         fileName:
           typeof detail.fileName === 'string' && detail.fileName.trim()
@@ -817,7 +851,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-autosync-start', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     const requestId = detail?.requestId;
     const targetUrl = typeof detail?.targetUrl === 'string' ? detail.targetUrl.trim() : '';
     const stage =
@@ -873,7 +907,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-autosync-update', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     if (!detail || typeof detail.jobId !== 'string') return;
     try {
       const current = await readStoredAutoSyncJob();
@@ -904,7 +938,7 @@ function attachBuiltinPortalBridge() {
 
   window.addEventListener('autobrow:uipt-autosync-cancel', (async (ev: Event) => {
     if (!isUiptPortalPage()) return;
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     try {
       const current = await readStoredAutoSyncJob();
       if (!current) return;
@@ -1237,13 +1271,10 @@ function handleSpaRouteChange(nextUrl: string, force = false) {
       const matchedBuiltinIds = matched
         .filter((s) => BUILTIN_PORTAL_SCRIPT_IDS.has(s.id))
         .map((s) => s.id);
-      try {
-        window.dispatchEvent(
-          new CustomEvent('autobrow:builtin-route-sync', {
-            detail: { url: nextUrl, matchedIds: matchedBuiltinIds },
-          })
-        );
-      } catch {}
+      dispatchToPage('autobrow:builtin-route-sync', {
+        url: nextUrl,
+        matchedIds: matchedBuiltinIds,
+      });
       const isMatchedScript = matched.some((s) => isExcelUserScript(s));
       const isMatchedUrl = isExcelBatchTargetUrl(nextUrl, false, configuredExcelUrlPatterns);
       const isMatched = isMatchedScript || isMatchedUrl;
@@ -1444,18 +1475,12 @@ function listenForExtensionEvents() {
     }
 
     if (message.type === 'PORTAL_DOWNLOAD_EVENT') {
-      try {
-        window.dispatchEvent(
-          new CustomEvent('autobrow:portal-download', {
-            detail: {
-              state: message.state,
-              downloadId: message.downloadId,
-              filename: message.filename || '',
-              url: message.url || '',
-            },
-          })
-        );
-      } catch {}
+      dispatchToPage('autobrow:portal-download', {
+        state: message.state,
+        downloadId: message.downloadId,
+        filename: message.filename || '',
+        url: message.url || '',
+      });
       sendResponse({ success: true });
       return false;
     }
@@ -1469,13 +1494,10 @@ function listenForExtensionEvents() {
     if (message.type === 'SCRIPTS_ENGINE_TOGGLED') {
       scriptsEngineEnabled = Boolean(message.enabled);
       if (!scriptsEngineEnabled) {
-        try {
-          window.dispatchEvent(
-            new CustomEvent('autobrow:builtin-route-sync', {
-              detail: { url: window.location.href, matchedIds: [] },
-            })
-          );
-        } catch {}
+        dispatchToPage('autobrow:builtin-route-sync', {
+          url: window.location.href,
+          matchedIds: [],
+        });
       } else {
         handleSpaRouteChange(window.location.href, true);
       }
@@ -1668,13 +1690,10 @@ function injectBuiltinPortalScript(script: UserScript, manualRun: boolean = fals
   const entry = getBuiltinPortalEntry(script.id);
   if (!entry) return false;
   if (manualRun && injectedBuiltinPortalIds.has(script.id)) {
-    try {
-      window.dispatchEvent(
-        new CustomEvent('autobrow:builtin-command', {
-          detail: { scriptId: script.id, action: 'reopen' },
-        })
-      );
-    } catch {}
+    dispatchToPage('autobrow:builtin-command', {
+      scriptId: script.id,
+      action: 'reopen',
+    });
     return true;
   }
   if (!manualRun && injectedBuiltinPortalIds.has(script.id)) return true;

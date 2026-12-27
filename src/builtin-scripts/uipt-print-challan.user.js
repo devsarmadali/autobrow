@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (By page + By PIN)
 // @namespace    autobrow
-// @version      1.4.0
+// @version      1.4.1
 // @author       Autobrow
 // @description  On UIPT Issued PT5 Challans: print/view issued PT5 challans page by page or from the shared Excel/CSV sheet, with 1-click Auto Sync Portal, Issued + Current Month filter, and Sync Issued reconciliation into SearchPropertyRecords (Drive synced).
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
@@ -2184,9 +2184,14 @@
     function sendSheetOp(eventName, payload) {
         return new Promise((resolve, reject) => {
             const requestId = `prt_${++sheetOpSeq}_${Date.now()}`;
-            pendingSheetOps.set(requestId, { resolve, reject });
+            const timer = setTimeout(() => {
+                if (!pendingSheetOps.has(requestId)) return;
+                pendingSheetOps.delete(requestId);
+                reject(new Error('Extension bridge did not respond (reload page if Autobrow just updated).'));
+            }, 35000);
+            pendingSheetOps.set(requestId, { resolve, reject, timer });
             window.dispatchEvent(new CustomEvent(eventName, {
-                detail: Object.assign({ requestId }, payload || {})
+                detail: JSON.stringify(Object.assign({ requestId }, payload || {}))
             }));
         });
     }
@@ -2202,6 +2207,7 @@
         if (!d || !d.requestId) return;
         const p = pendingSheetOps.get(d.requestId);
         if (!p) return;
+        clearTimeout(p.timer);
         pendingSheetOps.delete(d.requestId);
         if (d.ok) p.resolve(d);
         else p.reject(new Error(d.error || 'Sheet operation failed.'));

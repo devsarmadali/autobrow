@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Calculate Bulk Tax + Unit Tax & Balance
 // @namespace    autobrow
-// @version      1.3.0
+// @version      1.3.1
 // @author       Autobrow
 // @description  On UIPT Property Search: run Calculate Bulk Tax page by page, or calculate Tax + Balance by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal, persistent Calculate Tax Status with Drive sync).
 // @match        http://116.0.52.52:82/Property/SearchProperty*
@@ -1989,9 +1989,14 @@
     function sendSheetOp(eventName, payload) {
         return new Promise((resolve, reject) => {
             const requestId = `tax_${++sheetOpSeq}_${Date.now()}`;
-            pendingSheetOps.set(requestId, { resolve, reject });
+            const timer = setTimeout(() => {
+                if (!pendingSheetOps.has(requestId)) return;
+                pendingSheetOps.delete(requestId);
+                reject(new Error('Extension bridge did not respond (reload page if Autobrow just updated).'));
+            }, 35000);
+            pendingSheetOps.set(requestId, { resolve, reject, timer });
             window.dispatchEvent(new CustomEvent(eventName, {
-                detail: Object.assign({ requestId }, payload || {})
+                detail: JSON.stringify(Object.assign({ requestId }, payload || {}))
             }));
         });
     }
@@ -2007,6 +2012,7 @@
         if (!d || !d.requestId) return;
         const p = pendingSheetOps.get(d.requestId);
         if (!p) return;
+        clearTimeout(p.timer);
         pendingSheetOps.delete(d.requestId);
         if (d.ok) p.resolve(d);
         else p.reject(new Error(d.error || 'Sheet operation failed.'));
