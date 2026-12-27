@@ -3,9 +3,9 @@
 // @namespace    autobrow
 // @match        http://116.0.52.52:82/TaxReports/PaymentDetails?PropertyId*
 // @grant        none
-// @version      2.9.0
+// @version      2.9.1
 // @author       Autobrow
-// @description  Select Current Year or Combined based on previous FY closing balance, strictly detect this tab's challan PDF generation / matched browser download / portal message without false-positive closes, open report popups in the background, provide manual Current Year/Combined override & Stop before issuance, and render a sleek 292px draggable panel.
+// @description  Select Current Year or Combined based on previous FY closing balance, strictly detect this tab's challan PDF generation / matched browser download / portal message without false-positive closes, open report popups in the background, provide manual Current Year/Combined override & Stop before issuance, and render a sleek 236px auto-positioning draggable panel.
 // ==/UserScript==
 
 (function () {
@@ -57,6 +57,7 @@
     let pillStatusEl = null;
     let pillDetailEl = null;
     let pillCancelBtn = null;
+    let pillCancelSlot = null;
     let pillStopBtn = null;
     let pillCurrentBtn = null;
     let pillCombinedBtn = null;
@@ -107,6 +108,7 @@
         if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
         if (closeCountdownTick) { clearInterval(closeCountdownTick); closeCountdownTick = null; }
         closeScheduled = false;
+        if (pillCancelSlot) pillCancelSlot.classList.remove('open');
         if (pillCancelBtn) pillCancelBtn.hidden = true;
     }
 
@@ -212,29 +214,36 @@
         style.textContent = [
             ':host{all:initial}',
             '*{box-sizing:border-box}',
-            '.pill{--bg:rgba(255,255,255,.96);--ink:#0f172a;--ink2:#334155;--line:#cbd5e1;--mut:#64748b;--wash:#f1f5f9;--wash-h:#e2e8f0;--teal:#0b7a66;--teal-h:#096655;--amb:#b45309;--red:#dc2626;position:fixed;right:18px;bottom:18px;z-index:2147483647;width:292px;max-width:calc(100vw - 24px);border-radius:14px;border:1px solid var(--line);background:var(--bg);backdrop-filter:blur(12px);color:var(--ink);font:12px/1.4 "Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif;box-shadow:0 2px 6px rgba(15,23,42,.08),0 20px 42px -12px rgba(15,23,42,.3);cursor:grab;user-select:none;overflow:hidden}',
-            '.pill[data-theme="dark"]{--bg:rgba(15,23,42,.95);--ink:#f8fafc;--ink2:#cbd5e1;--line:#334155;--mut:#94a3b8;--wash:#1e293b;--wash-h:#334155;--teal:#14b8a6;--teal-h:#0d9488;--amb:#fbbf24;--red:#f87171;box-shadow:0 4px 12px rgba(0,0,0,.4),0 22px 44px -12px rgba(0,0,0,.7)}',
-            '.head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}',
+            '[hidden]{display:none!important}',
+            '.pill{--bg:#ffffff;--ink:#17233a;--ink2:#44526b;--line:#e3e8ef;--mut:#6f7c91;--wash:#f3f5f9;--wash-h:#e6ebf3;--teal:#0b7a66;--teal-h:#096655;--teal-wash:#ddf2ec;--amb:#92570a;--amb-wash:#fcefd6;--red:#b42318;--red-wash:#fde7e4;--sans:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;position:fixed;right:18px;bottom:18px;z-index:2147483647;width:236px;max-width:calc(100vw - 24px);border-radius:16px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:12px/1.4 var(--sans);box-shadow:0 1px 2px rgba(16,24,40,.06),0 14px 34px -10px rgba(16,24,40,.28);cursor:grab;user-select:none;overflow:hidden;transition:box-shadow .22s ease,border-color .22s ease}',
+            '.pill.dragging{cursor:grabbing;box-shadow:0 8px 24px -6px rgba(16,24,40,.35)}',
+            '.pill[data-theme="dark"]{--bg:#0f172a;--ink:#f1f5f9;--ink2:#cbd5e1;--line:#334155;--mut:#94a3b8;--wash:#1e293b;--wash-h:#283548;--teal:#14b8a6;--teal-h:#0d9488;--teal-wash:rgba(20,184,166,.16);--amb:#fbbf24;--amb-wash:rgba(245,158,11,.18);--red:#f87171;--red-wash:rgba(239,68,68,.18);box-shadow:0 2px 6px rgba(0,0,0,.35),0 18px 38px -10px rgba(0,0,0,.68)}',
+            '.head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);touch-action:none}',
             '.ttl{display:flex;align-items:center;gap:6px;min-width:0;flex:1}',
-            '.ttl-text{font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-            '.grip{color:var(--mut);letter-spacing:-1px;font-size:12px;flex-shrink:0}',
-            '.dot{width:8px;height:8px;border-radius:50%;background:var(--teal);flex-shrink:0}',
-            '.dot[data-state="warn"]{background:var(--amb)}',
-            '.dot[data-state="error"]{background:var(--red)}',
-            '.body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:9px}',
-            '.detail{font-size:11.5px;line-height:1.4;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:16px}',
-            '.mode-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}',
-            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:650 11.5px/1 "Segoe UI",system-ui,sans-serif;height:32px;padding:0 12px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,transform .1s}',
+            '.ttl-text{font-weight:650;font-size:12px;letter-spacing:-.1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+            '.grip{color:var(--mut);letter-spacing:-1px;font-size:11.5px;flex-shrink:0}',
+            '.dot{width:7px;height:7px;border-radius:50%;background:var(--teal);flex-shrink:0;animation:abPulse 1.6s ease-in-out infinite}',
+            '.dot[data-state="warn"]{background:var(--amb);animation:none}',
+            '.dot[data-state="error"]{background:var(--red);animation:none}',
+            '@keyframes abPulse{50%{opacity:.35}}',
+            '.body{padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px}',
+            '.detail{font-size:11px;line-height:1.38;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:15px}',
+            '.mode-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}',
+            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:600 11px/1 var(--sans);height:28px;padding:0 9px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,transform .1s}',
             'button:hover:not(:disabled){background:var(--wash-h);border-color:var(--teal);color:var(--teal)}',
             'button:active:not(:disabled){transform:scale(.97)}',
-            'button:disabled{opacity:.45;cursor:not-allowed}',
+            'button:disabled{opacity:.48;cursor:not-allowed}',
             'button.mode{display:inline-flex;align-items:center;justify-content:center;width:100%}',
             'button.mode.active{background:var(--teal);border-color:var(--teal);color:#fff}',
             'button.mode.active:hover:not(:disabled){background:var(--teal-h);border-color:var(--teal-h);color:#fff}',
-            'button.stop{height:26px;padding:0 10px;font-size:11px;background:transparent;color:var(--red);border-color:rgba(220,38,38,.4);flex-shrink:0}',
-            'button.stop:hover:not(:disabled){background:rgba(220,38,38,.12);border-color:var(--red);color:var(--red)}',
-            'button.cancel-close{width:100%;background:rgba(217,119,6,.1);color:var(--amb);border-color:rgba(217,119,6,.45)}',
-            'button.cancel-close:hover:not(:disabled){background:rgba(217,119,6,.18);border-color:var(--amb);color:var(--amb)}'
+            'button.stop{height:24px;padding:0 8px;font-size:10.5px;background:var(--red-wash);color:var(--red);border-color:transparent;flex-shrink:0}',
+            'button.stop:hover:not(:disabled){background:var(--red);border-color:var(--red);color:#fff}',
+            '.sub-slot{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .24s cubic-bezier(.22,1,.36,1),opacity .2s ease,margin-top .24s cubic-bezier(.22,1,.36,1)}',
+            '.sub-slot.open{grid-template-rows:1fr;opacity:1;margin-top:2px}',
+            '.sub-slot-in{min-height:0;overflow:hidden}',
+            'button.cancel-close{width:100%;background:var(--amb-wash);color:var(--amb);border-color:transparent}',
+            'button.cancel-close:hover:not(:disabled){filter:brightness(.97);border-color:var(--amb);color:var(--amb)}',
+            '@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}'
         ].join('');
 
         const pill = document.createElement('div');
@@ -305,6 +314,11 @@
         modeGrid.appendChild(pillCurrentBtn);
         modeGrid.appendChild(pillCombinedBtn);
 
+        pillCancelSlot = document.createElement('div');
+        pillCancelSlot.className = 'sub-slot';
+        const pillCancelIn = document.createElement('div');
+        pillCancelIn.className = 'sub-slot-in';
+
         pillCancelBtn = document.createElement('button');
         pillCancelBtn.id = 'ab-btn-cancel-close';
         pillCancelBtn.type = 'button';
@@ -313,9 +327,12 @@
         pillCancelBtn.hidden = true;
         pillCancelBtn.addEventListener('click', cancelClose);
 
+        pillCancelIn.appendChild(pillCancelBtn);
+        pillCancelSlot.appendChild(pillCancelIn);
+
         body.appendChild(pillDetailEl);
         body.appendChild(modeGrid);
-        body.appendChild(pillCancelBtn);
+        body.appendChild(pillCancelSlot);
 
         pill.appendChild(top);
         pill.appendChild(body);
@@ -323,36 +340,117 @@
         shadow.appendChild(pill);
         document.body.appendChild(host);
 
+        const MARGIN = 8;
+        let anchor = null;
+
+        function applyAnchor(a) {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const r = pill.getBoundingClientRect();
+            const pw = r.width || 236;
+            const ph = r.height || 104;
+            const maxX = Math.max(MARGIN, vw - pw - MARGIN);
+            const maxY = Math.max(MARGIN, vh - ph - MARGIN);
+
+            if (a.anchorX === 'right' && typeof a.right === 'number') {
+                const rr = Math.round(Math.max(MARGIN, Math.min(maxX, a.right)));
+                pill.style.left = 'auto';
+                pill.style.right = rr + 'px';
+            } else {
+                const ll = Math.round(Math.max(MARGIN, Math.min(maxX, typeof a.left === 'number' ? a.left : MARGIN)));
+                pill.style.right = 'auto';
+                pill.style.left = ll + 'px';
+            }
+            if (a.anchorY === 'bottom' && typeof a.bottom === 'number') {
+                const bb = Math.round(Math.max(MARGIN, Math.min(maxY, a.bottom)));
+                pill.style.top = 'auto';
+                pill.style.bottom = bb + 'px';
+            } else {
+                const tt = Math.round(Math.max(MARGIN, Math.min(maxY, typeof a.top === 'number' ? a.top : MARGIN)));
+                pill.style.bottom = 'auto';
+                pill.style.top = tt + 'px';
+            }
+        }
+
+        function commitAnchor(leftPx, topPx) {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const r = pill.getBoundingClientRect();
+            const pw = r.width || 236;
+            const ph = r.height || 104;
+            const useRight = leftPx + pw / 2 >= vw / 2;
+            const useBottom = topPx >= vh * 0.35;
+            const next = useRight
+                ? { anchorX: 'right', right: Math.round(Math.max(MARGIN, vw - (leftPx + pw))) }
+                : { anchorX: 'left', left: Math.round(Math.max(MARGIN, leftPx)) };
+            if (useBottom) {
+                next.anchorY = 'bottom';
+                next.bottom = Math.round(Math.max(MARGIN, vh - (topPx + ph)));
+            } else {
+                next.anchorY = 'top';
+                next.top = Math.round(Math.max(MARGIN, topPx));
+            }
+            anchor = next;
+            applyAnchor(anchor);
+            return anchor;
+        }
+
+        function clampPosition() {
+            if (!pill.isConnected) return;
+            if (anchor) {
+                applyAnchor(anchor);
+                return;
+            }
+            const r = pill.getBoundingClientRect();
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            if (r.top < MARGIN || r.bottom > vh - MARGIN || r.left < MARGIN || r.right > vw - MARGIN) {
+                commitAnchor(r.left, r.top);
+            }
+        }
+
         try {
             const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
-            if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
-                pill.style.left = Math.max(8, Math.min(window.innerWidth - 244, saved.left)) + 'px';
-                pill.style.top = Math.max(8, Math.min(window.innerHeight - 96, saved.top)) + 'px';
-                pill.style.right = 'auto';
-                pill.style.bottom = 'auto';
+            if (saved && (typeof saved.left === 'number' || typeof saved.right === 'number')) {
+                if (saved.anchorX || saved.anchorY) {
+                    anchor = saved;
+                    applyAnchor(anchor);
+                } else if (typeof saved.left === 'number' && typeof saved.top === 'number') {
+                    commitAnchor(saved.left, saved.top);
+                    try { localStorage.setItem(POS_KEY, JSON.stringify(anchor)); } catch (err) { /* ignore */ }
+                }
             }
         } catch (e) { /* ignore */ }
+
+        if (typeof ResizeObserver === 'function') {
+            try {
+                const ro = new ResizeObserver(function () { clampPosition(); });
+                ro.observe(pill);
+            } catch (e) { /* ignore */ }
+        }
+        window.addEventListener('resize', clampPosition, { passive: true });
 
         pill.addEventListener('pointerdown', function (e) {
             if (e.target.closest('button')) return;
             const r = pill.getBoundingClientRect();
             const sx = e.clientX, sy = e.clientY, il = r.left, it = r.top;
-            pill.style.cursor = 'grabbing';
+            pill.classList.add('dragging');
             function move(me) {
-                const l = Math.max(8, Math.min(window.innerWidth - r.width - 8, il + me.clientX - sx));
-                const t = Math.max(8, Math.min(window.innerHeight - r.height - 8, it + me.clientY - sy));
+                const l = Math.max(MARGIN, Math.min(window.innerWidth - r.width - MARGIN, il + me.clientX - sx));
+                const t = Math.max(MARGIN, Math.min(window.innerHeight - r.height - MARGIN, it + me.clientY - sy));
                 pill.style.left = Math.round(l) + 'px';
                 pill.style.top = Math.round(t) + 'px';
                 pill.style.right = 'auto';
                 pill.style.bottom = 'auto';
             }
             function up() {
-                pill.style.cursor = 'grab';
+                pill.classList.remove('dragging');
                 window.removeEventListener('pointermove', move);
                 window.removeEventListener('pointerup', up);
                 try {
                     const pr = pill.getBoundingClientRect();
-                    localStorage.setItem(POS_KEY, JSON.stringify({ left: Math.round(pr.left), top: Math.round(pr.top) }));
+                    const savedAnchor = commitAnchor(pr.left, pr.top);
+                    localStorage.setItem(POS_KEY, JSON.stringify(savedAnchor));
                 } catch (err) { /* ignore */ }
             }
             window.addEventListener('pointermove', move);
@@ -360,11 +458,13 @@
         });
         pill.addEventListener('dblclick', function (e) {
             if (e.target.closest('button')) return;
+            anchor = null;
             pill.style.left = '';
             pill.style.top = '';
             pill.style.right = '';
             pill.style.bottom = '';
             try { localStorage.removeItem(POS_KEY); } catch (err) { /* ignore */ }
+            clampPosition();
         });
         window.addEventListener('autobrow:theme-change', function (ev) {
             if (ev && ev.detail && ev.detail.theme) pill.dataset.theme = ev.detail.theme;
@@ -514,6 +614,7 @@
         const ms = delay === undefined ? CONFIG.CLOSE_DELAY_MS : delay;
         const end = Date.now() + ms;
         if (pillCancelBtn) pillCancelBtn.hidden = false;
+        if (pillCancelSlot) pillCancelSlot.classList.add('open');
         setPill('Closing in ' + Math.ceil(ms / 1000) + 's', 'Click Cancel Close to keep open', 'warn');
         closeCountdownTick = setInterval(function () {
             const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));

@@ -274,7 +274,22 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       expect(code).toContain('JSON.stringify(Object.assign({ requestId }');
       expect(code).toContain('Extension bridge did not respond');
       expect(code).toContain('clearTimeout(p.timer)');
+      expect(code).toContain("ds.bind('change', onDataUpdated)");
+      expect(code).toContain("grid.bind('dataBound', onDataUpdated)");
+      expect(code).toContain('ds.page() === page');
+      expect(code).toContain('Array.from(d)');
     }
+
+    const printCode = getBuiltinPortalEntry('builtin-uipt-print-challan')!.code;
+    expect(printCode).toContain('modal_DueDate');
+    expect(printCode).toContain('PrintDueDatePT10');
+    expect(printCode).toContain('printDueDate');
+    expect(printCode).toContain('kendoDatePicker');
+
+    const autoAdjCode = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
+    expect(autoAdjCode).toContain('width:236px');
+    expect(autoAdjCode).toContain('ResizeObserver');
+    expect(autoAdjCode).toContain('sub-slot');
   });
 
   it('preloads Sanitation Fee scripts on every portal route, rejects other ports, and uses adaptive waits', () => {
@@ -628,7 +643,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(autoAdjust).toContain('waitForIssuanceCompletion');
     expect(autoAdjust).toContain('getPortalMessage');
     expect(autoAdjust).toContain('POST_ISSUE_CLOSE_MS');
-    expect(autoAdjust).toContain('width:292px');
+    expect(autoAdjust).toContain('width:236px');
     expect(autoAdjust).toContain('autobrow:portal-download');
     expect(autoAdjust).toContain('autobrow:portal-issue-state');
     expect(autoAdjust).toContain('autobrow:close-current-tab');

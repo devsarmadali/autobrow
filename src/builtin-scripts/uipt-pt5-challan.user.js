@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Issue PT5 Challan Bulk + PIN-wise
 // @namespace    autobrow
-// @version      2.7.1
+// @version      2.7.2
 // @author       Autobrow
 // @description  On UIPT Property Search: generate bulk bills page by page, or run PT5 by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal, Balance > 0 minus current-month Issued PT5, persistent status with Drive sync).
 // @match        http://116.0.52.52:82/Property/SearchProperty*
@@ -1864,21 +1864,22 @@
     function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
         return new Promise((resolve, reject) => {
             let settled = false;
-            let gotRequestEnd = false;
+            let gotDataUpdated = false;
             const started = Date.now();
             let pollTimer = null;
 
             const cleanup = () => {
                 clearInterval(pollTimer);
-                try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.unbind) ds.unbind('change', onDataUpdated); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
-                try { if (grid && grid.unbind) grid.unbind('dataBound', onReqEnd); } catch (e) {}
+                try { if (grid && grid.unbind) grid.unbind('dataBound', onDataUpdated); } catch (e) {}
             };
             const finishOk = () => {
                 if (settled) return;
                 settled = true;
                 cleanup();
-                resolve(ds.data());
+                const d = ds.data();
+                resolve(d && typeof d.length === 'number' ? Array.from(d) : []);
             };
             const finishErr = err => {
                 if (settled) return;
@@ -1886,15 +1887,18 @@
                 cleanup();
                 reject(err);
             };
-            const onReqEnd = () => { gotRequestEnd = true; };
+            const onDataUpdated = () => { gotDataUpdated = true; };
             const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
 
-            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+            try { if (ds.bind) ds.bind('change', onDataUpdated); } catch (e) {}
             try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
-            try { if (grid && grid.bind) grid.bind('dataBound', onReqEnd); } catch (e) {}
+            try { if (grid && grid.bind) grid.bind('dataBound', onDataUpdated); } catch (e) {}
 
             try {
-                ds.query({ page, pageSize });
+                const q = ds.query({ page, pageSize });
+                if (q && typeof q.then === 'function') {
+                    q.then(onDataUpdated, onErr);
+                }
             } catch (e) {
                 try {
                     ds.pageSize(pageSize);
@@ -1910,7 +1914,8 @@
                     finishErr(new Error('Sync cancelled.'));
                     return;
                 }
-                if (gotRequestEnd && !isPortalBusy()) {
+                const pageMatches = typeof ds.page !== 'function' || ds.page() === page;
+                if (gotDataUpdated && pageMatches && !isPortalBusy()) {
                     finishOk();
                     return;
                 }

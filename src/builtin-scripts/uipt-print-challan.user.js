@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (By page + By PIN)
 // @namespace    autobrow
-// @version      1.4.1
+// @version      1.4.2
 // @author       Autobrow
-// @description  On UIPT Issued PT5 Challans: print/view issued PT5 challans page by page or from the shared Excel/CSV sheet, with 1-click Auto Sync Portal, Issued + Current Month filter, and Sync Issued reconciliation into SearchPropertyRecords (Drive synced).
+// @description  On UIPT Issued PT5 Challans: print/view issued PT5 challans page by page or from the shared Excel/CSV sheet (auto-confirms the due-date modal with optional custom Due Date), with 1-click Auto Sync Portal and Issued + Current Month reconciliation.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
 // @run-at       document-idle
 // @grant        none
@@ -28,6 +28,7 @@
 
     const FIELDS = {
         actionType: 'print',
+        printDueDate: '',
         bCount: 5,
         tBaseWait: 8000,
         tMaxWait: 45000,
@@ -224,12 +225,12 @@
         label .muted { font-weight: 400; color: var(--mute); margin-left: 4px; }
         .count { font-size: 11.5px; color: var(--mute); font-variant-numeric: tabular-nums; }
 
-        textarea, input[type="number"], select {
+        textarea, input[type="number"], input[type="date"], select {
             width: 100%; border: 1px solid #d3dae5; border-radius: 8px;
             background: #fff; padding: 6px 10px; color: var(--ink);
         }
         textarea { height: 92px; resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.55; }
-        input[type="number"], select { height: 30px; font-variant-numeric: tabular-nums; }
+        input[type="number"], input[type="date"], select { height: 30px; font-variant-numeric: tabular-nums; }
 
         .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
         .field { margin-bottom: 8px; }
@@ -342,6 +343,7 @@
             box-shadow: 0 2px 6px rgba(0,0,0,.35), 0 18px 38px -10px rgba(0,0,0,.68);
         }
         .panel[data-theme="dark"] input[type="number"],
+        .panel[data-theme="dark"] input[type="date"],
         .panel[data-theme="dark"] textarea,
         .panel[data-theme="dark"] select {
             background: #1e293b;
@@ -443,6 +445,14 @@
                         <option value="print">Print PT5 (fallback View)</option>
                         <option value="view">View PT5 (new tab)</option>
                     </select>
+                </div>
+
+                <div class="field" id="dueDateField">
+                    <div class="field-head">
+                        <label for="printDueDate">Due date<span class="muted">optional</span></label>
+                        <button class="link" id="clearDueDate" type="button" hidden>Clear</button>
+                    </div>
+                    <input id="printDueDate" type="date" title="Optional custom due date applied in the Print dialog for each challan (leave blank for default)">
                 </div>
 
                 <div class="view" data-view="page">
@@ -1422,6 +1432,53 @@
         return null;
     }
 
+    function findDueDateOkButton() {
+        const modal = document.getElementById('modal_DueDate');
+        if (!modal || !visible(modal)) return null;
+        const direct = modal.querySelector('button[onclick*="PrintDueDatePT10"]');
+        if (direct && visible(direct)) return direct;
+        const btns = modal.querySelectorAll('button');
+        for (let i = 0; i < btns.length; i++) {
+            if (visible(btns[i]) && normStr(btns[i].textContent).toLowerCase() === 'ok') return btns[i];
+        }
+        return null;
+    }
+
+    function applyModalDueDate(isoDate) {
+        const modal = document.getElementById('modal_DueDate');
+        const dueInput = (modal && modal.querySelector('#txtDueDate')) || document.getElementById('txtDueDate');
+        if (!dueInput) return;
+        let picker = null;
+        try {
+            picker = window.jQuery && window.jQuery(dueInput).data('kendoDatePicker');
+        } catch (e) { picker = null; }
+        const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) {
+            const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+            if (picker && typeof picker.value === 'function') {
+                picker.value(dt);
+                if (typeof picker.trigger === 'function') picker.trigger('change');
+            }
+            if (!normStr(dueInput.value)) {
+                setNativeValue(dueInput, `${m[3]}/${m[2]}/${m[1]}`);
+            }
+        } else {
+            if (picker && typeof picker.value === 'function') {
+                picker.value(null);
+                if (typeof picker.trigger === 'function') picker.trigger('change');
+            } else if (dueInput.value) {
+                setNativeValue(dueInput, '');
+            }
+        }
+    }
+
+    function syncDueDateFieldUi() {
+        const field = $('dueDateField');
+        const clearBtn = $('clearDueDate');
+        if (field) field.hidden = $('actionType').value === 'view';
+        if (clearBtn) clearBtn.hidden = !normStr($('printDueDate').value);
+    }
+
     async function triggerRowAction(id, row, expectedMeta, actionType, T, labelCtx) {
         const button = row.querySelector('button.btnAction[onclick*="ToggleMenu"]');
         if (!visible(button)) return { ok: false, reason: 'Action button missing' };
@@ -1464,8 +1521,28 @@
         picked.link.click();
         log(`${labelCtx}: clicked ${picked.label} PT5.`, 'success');
 
-        if (T.settle > 0) await pause(id, T.settle, 'Action triggered', 2);
+        // Close #contextMenu first because its z-index (100000) overlaps #modal_DueDate (10003).
         await closeMenu(id, 'after action');
+
+        if (picked.label === 'Print') {
+            setItem(labelCtx, 'Confirming due date', 2);
+            const okBtn = await waitAdaptive(id, 2, 'Waiting for due-date modal', Math.min(T.base, 6000), T.max, findDueDateOkButton);
+            if (okBtn) {
+                const customDue = normStr($('printDueDate').value);
+                applyModalDueDate(customDue);
+                if (T.settle > 0) await pause(id, T.settle, customDue ? 'Setting due date' : 'Confirming Print Ok', 2);
+                okBtn.click();
+                await waitAdaptive(id, 2, 'Starting PDF download', Math.min(T.base, 6000), T.max, () => {
+                    const m = document.getElementById('modal_DueDate');
+                    return (!m || !visible(m)) && !isPortalBusy();
+                });
+                log(`${labelCtx}: confirmed due-date dialog${customDue ? ' (' + customDue + ')' : ''} — PDF download triggered.`, 'success');
+            } else {
+                log(`${labelCtx}: due-date modal did not appear; continuing.`, 'warning');
+            }
+        }
+
+        if (T.settle > 0) await pause(id, T.settle, 'Action triggered', 2);
         return { ok: true, label: picked.label };
     }
 
@@ -1765,20 +1842,21 @@
     function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
         return new Promise((resolve, reject) => {
             let settled = false;
-            let gotRequestEnd = false;
+            let gotDataUpdated = false;
             const started = Date.now();
             let pollTimer = null;
             const cleanup = () => {
                 clearInterval(pollTimer);
-                try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.unbind) ds.unbind('change', onDataUpdated); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
-                try { if (grid && grid.unbind) grid.unbind('dataBound', onReqEnd); } catch (e) {}
+                try { if (grid && grid.unbind) grid.unbind('dataBound', onDataUpdated); } catch (e) {}
             };
             const finishOk = () => {
                 if (settled) return;
                 settled = true;
                 cleanup();
-                resolve(ds.data());
+                const d = ds.data();
+                resolve(d && typeof d.length === 'number' ? Array.from(d) : []);
             };
             const finishErr = err => {
                 if (settled) return;
@@ -1786,19 +1864,23 @@
                 cleanup();
                 reject(err);
             };
-            const onReqEnd = () => { gotRequestEnd = true; };
+            const onDataUpdated = () => { gotDataUpdated = true; };
             const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
-            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+            try { if (ds.bind) ds.bind('change', onDataUpdated); } catch (e) {}
             try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
-            try { if (grid && grid.bind) grid.bind('dataBound', onReqEnd); } catch (e) {}
+            try { if (grid && grid.bind) grid.bind('dataBound', onDataUpdated); } catch (e) {}
             try {
-                ds.query({ page, pageSize });
+                const q = ds.query({ page, pageSize });
+                if (q && typeof q.then === 'function') {
+                    q.then(onDataUpdated, onErr);
+                }
             } catch (e) {
                 try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
             }
             pollTimer = setInterval(() => {
                 if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
-                if (gotRequestEnd && !isPortalBusy()) { finishOk(); return; }
+                const pageMatches = typeof ds.page !== 'function' || ds.page() === page;
+                if (gotDataUpdated && pageMatches && !isPortalBusy()) { finishOk(); return; }
                 if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
             }, 120);
         });
@@ -1857,7 +1939,7 @@
         const origPageSize = typeof ds.pageSize === 'function' ? (ds.pageSize() || 20) : 20;
         const origPage = typeof ds.page === 'function' ? (ds.page() || 1) : 1;
         const candidates = [];
-        [Math.min(500, Math.max(20, total)), 100, 20].forEach(sz => {
+        [Math.min(1000, Math.max(20, total)), 250, 100, 20].forEach(sz => {
             if (sz > 0 && candidates.indexOf(sz) === -1) candidates.push(sz);
         });
         const collected = [];
@@ -2635,8 +2717,19 @@
         $(id).addEventListener('input', () => {
             savePrefs();
             if (mode === 'page') refreshPageNotes(false);
+            if (id === 'printDueDate' || id === 'actionType') syncDueDateFieldUi();
         });
-        $(id).addEventListener('change', savePrefs);
+        $(id).addEventListener('change', () => {
+            savePrefs();
+            if (id === 'printDueDate' || id === 'actionType') syncDueDateFieldUi();
+        });
+    });
+    $('clearDueDate').addEventListener('click', () => {
+        if (activeRun) return;
+        $('printDueDate').value = '';
+        syncDueDateFieldUi();
+        savePrefs();
+        say('Custom due date cleared (portal default will be used).', 'ok');
     });
     $('bStart').addEventListener('input', () => refreshPageNotes(false));
 
@@ -2648,6 +2741,7 @@
         const saved = prefs[id];
         $(id).value = saved !== undefined && saved !== '' ? saved : FIELDS[id];
     });
+    syncDueDateFieldUi();
     $('sheetOnlyIssued').checked = prefs.onlyIssued !== false;
     $('pins').value = store.get(KEYS.pins, '');
     setPinSource(prefs.pinSource === 'sheet' ? 'sheet' : 'manual', false);

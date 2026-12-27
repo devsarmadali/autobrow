@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Calculate Bulk Tax + Unit Tax & Balance
 // @namespace    autobrow
-// @version      1.3.1
+// @version      1.3.2
 // @author       Autobrow
 // @description  On UIPT Property Search: run Calculate Bulk Tax page by page, or calculate Tax + Balance by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal, persistent Calculate Tax Status with Drive sync).
 // @match        http://116.0.52.52:82/Property/SearchProperty*
@@ -1697,20 +1697,21 @@
     function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
         return new Promise((resolve, reject) => {
             let settled = false;
-            let gotRequestEnd = false;
+            let gotDataUpdated = false;
             const started = Date.now();
             let pollTimer = null;
             const cleanup = () => {
                 clearInterval(pollTimer);
-                try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.unbind) ds.unbind('change', onDataUpdated); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
-                try { if (grid && grid.unbind) grid.unbind('dataBound', onReqEnd); } catch (e) {}
+                try { if (grid && grid.unbind) grid.unbind('dataBound', onDataUpdated); } catch (e) {}
             };
             const finishOk = () => {
                 if (settled) return;
                 settled = true;
                 cleanup();
-                resolve(ds.data());
+                const d = ds.data();
+                resolve(d && typeof d.length === 'number' ? Array.from(d) : []);
             };
             const finishErr = err => {
                 if (settled) return;
@@ -1718,19 +1719,23 @@
                 cleanup();
                 reject(err);
             };
-            const onReqEnd = () => { gotRequestEnd = true; };
+            const onDataUpdated = () => { gotDataUpdated = true; };
             const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
-            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+            try { if (ds.bind) ds.bind('change', onDataUpdated); } catch (e) {}
             try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
-            try { if (grid && grid.bind) grid.bind('dataBound', onReqEnd); } catch (e) {}
+            try { if (grid && grid.bind) grid.bind('dataBound', onDataUpdated); } catch (e) {}
             try {
-                ds.query({ page, pageSize });
+                const q = ds.query({ page, pageSize });
+                if (q && typeof q.then === 'function') {
+                    q.then(onDataUpdated, onErr);
+                }
             } catch (e) {
                 try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
             }
             pollTimer = setInterval(() => {
                 if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
-                if (gotRequestEnd && !isPortalBusy()) { finishOk(); return; }
+                const pageMatches = typeof ds.page !== 'function' || ds.page() === page;
+                if (gotDataUpdated && pageMatches && !isPortalBusy()) { finishOk(); return; }
                 if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
             }, 120);
         });
