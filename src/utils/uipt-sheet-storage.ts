@@ -1209,8 +1209,16 @@ export function preserveUiptSheetProgressByPin(
   };
 }
 
+export interface UiptSerialFallbackPin {
+  pin: string;
+  serial: string;
+  billType?: string;
+  billTypeShort?: string;
+}
+
 export interface UiptSerialRangeBatch {
   index: number;
+  kind?: 'range' | 'pin-fallback';
   startSerial: number;
   endSerial: number;
   count: number;
@@ -1218,6 +1226,8 @@ export interface UiptSerialRangeBatch {
   status: 'pending' | 'done' | 'error';
   billType?: string;
   billTypeShort?: string;
+  suffixedCount?: number;
+  fallbackPins?: UiptSerialFallbackPin[];
   note?: string;
 }
 
@@ -1225,7 +1235,9 @@ export interface UiptSerialRangePlanResult {
   batches: UiptSerialRangeBatch[];
   totalRecords: number;
   totalNumbered: number;
+  suffixedCount: number;
   unnumberedCount: number;
+  fallbackPins: UiptSerialFallbackPin[];
   maxBatchSize: number;
 }
 
@@ -1234,7 +1246,9 @@ export interface UiptTypeWiseSerialRangeSummary {
   billTypeShort: string;
   totalRecords: number;
   totalNumbered: number;
+  suffixedCount: number;
   unnumberedCount: number;
+  fallbackPinCount: number;
   batchCount: number;
 }
 
@@ -1243,7 +1257,9 @@ export interface UiptTypeWiseSerialRangePlanResult {
   byType: UiptTypeWiseSerialRangeSummary[];
   totalRecords: number;
   totalNumbered: number;
+  suffixedCount: number;
   unnumberedCount: number;
+  fallbackPins: UiptSerialFallbackPin[];
   maxBatchSize: number;
 }
 
@@ -1255,9 +1271,25 @@ export function getUiptBillTypeShortLabel(billType: string): string {
 }
 
 /**
- * Groups records by numeric Existing_serial, sorts ascending, and greedily packs
- * consecutive serial groups into strictly disjoint <= maxBatchSize (clamped 1..50)
- * ranges so duplicate serials are never split across batches or exceed the cap.
+ * Extracts the leading integer serial bucket used by the portal's #txtStart / #txtEnd
+ * range filter (verified live: 1926..1926 includes suffixed serials like "1926/2").
+ */
+export function parseUiptSerialBucket(
+  rawValue: unknown
+): { serial: number; isSuffixed: boolean; raw: string } | null {
+  const raw = String(rawValue ?? '').trim();
+  const match = raw.match(/^(\d+)(.*)$/);
+  if (!match) return null;
+  const serial = parseInt(match[1], 10);
+  if (!Number.isSafeInteger(serial)) return null;
+  return { serial, isSuffixed: match[2].trim().length > 0, raw };
+}
+
+/**
+ * Groups records by leading integer Existing_serial (including suffixed serials like
+ * 304/E, 288/1, 1926/2), sorts ascending, and greedily packs consecutive buckets into
+ * strictly disjoint <= maxBatchSize (clamped 1..50) ranges. Purely non-numeric / blank
+ * serials with a PIN are collected in fallbackPins so zero units are missed.
  */
 export function computeUiptSerialRangeBatches(
   records: Array<Record<string, unknown>>,
@@ -1266,25 +1298,36 @@ export function computeUiptSerialRangeBatches(
   const limit = Math.max(1, Math.min(50, Math.floor(Number(maxBatchSize) || 50)));
   const list = Array.isArray(records) ? records : [];
   const countsBySerial = new Map<number, number>();
+  const suffixedBySerial = new Map<number, number>();
+  const fallbackPins: UiptSerialFallbackPin[] = [];
+  const seenFallbackKeys = new Set<string>();
   let totalNumbered = 0;
+  let suffixedCount = 0;
   let unnumberedCount = 0;
 
   for (let i = 0; i < list.length; i++) {
     const r = list[i];
-    const raw = String(
-      r?.Existing_serial ?? r?.ExistingSerial ?? r?.['Existing Serial'] ?? ''
-    ).trim();
-    if (!/^\d+$/.test(raw)) {
+    const rawVal = r?.Existing_serial ?? r?.ExistingSerial ?? r?.['Existing Serial'] ?? '';
+    const parsed = parseUiptSerialBucket(rawVal);
+    if (!parsed) {
       unnumberedCount++;
+      const pin = String(r?.pin ?? r?.Pin ?? r?.PIN ?? '').trim();
+      const rawSerial = String(rawVal ?? '').trim();
+      if (pin) {
+        const key = `${pin}::${rawSerial}`;
+        if (!seenFallbackKeys.has(key)) {
+          seenFallbackKeys.add(key);
+          fallbackPins.push({ pin, serial: rawSerial });
+        }
+      }
       continue;
     }
-    const serial = parseInt(raw, 10);
-    if (!Number.isSafeInteger(serial)) {
-      unnumberedCount++;
-      continue;
-    }
-    countsBySerial.set(serial, (countsBySerial.get(serial) || 0) + 1);
+    countsBySerial.set(parsed.serial, (countsBySerial.get(parsed.serial) || 0) + 1);
     totalNumbered++;
+    if (parsed.isSuffixed) {
+      suffixedBySerial.set(parsed.serial, (suffixedBySerial.get(parsed.serial) || 0) + 1);
+      suffixedCount++;
+    }
   }
 
   const sortedSerials = Array.from(countsBySerial.keys()).sort((a, b) => a - b);
@@ -1294,16 +1337,20 @@ export function computeUiptSerialRangeBatches(
   for (let i = 0; i < sortedSerials.length; i++) {
     const serial = sortedSerials[i];
     const cnt = countsBySerial.get(serial) || 0;
+    const suf = suffixedBySerial.get(serial) || 0;
     if (current && !current.oversized && current.count + cnt <= limit) {
       current.endSerial = serial;
       current.count += cnt;
+      current.suffixedCount = (current.suffixedCount || 0) + suf;
     } else {
       current = {
         index: batches.length + 1,
+        kind: 'range',
         startSerial: serial,
         endSerial: serial,
         count: cnt,
         oversized: cnt > limit,
+        suffixedCount: suf,
         status: 'pending',
       };
       batches.push(current);
@@ -1314,7 +1361,9 @@ export function computeUiptSerialRangeBatches(
     batches,
     totalRecords: list.length,
     totalNumbered,
+    suffixedCount,
     unnumberedCount,
+    fallbackPins,
     maxBatchSize: limit,
   };
 }
@@ -1322,6 +1371,7 @@ export function computeUiptSerialRangeBatches(
 /**
  * Computes strictly disjoint <= maxBatchSize serial ranges separately for each challan type
  * so overlapping Existing_serial numbers across Current / Combined / Arrears never mix.
+ * Appends a pin-fallback batch per type whenever non-numeric/blank serial rows have PINs.
  */
 export function computeUiptTypeWiseSerialRangeBatches(
   groups: Array<{ billType: string; records: Array<Record<string, unknown>> }>,
@@ -1331,8 +1381,10 @@ export function computeUiptTypeWiseSerialRangeBatches(
   const list = Array.isArray(groups) ? groups : [];
   const batches: UiptSerialRangeBatch[] = [];
   const byType: UiptTypeWiseSerialRangeSummary[] = [];
+  const fallbackPins: UiptSerialFallbackPin[] = [];
   let totalRecords = 0;
   let totalNumbered = 0;
+  let suffixedCount = 0;
   let unnumberedCount = 0;
 
   for (let i = 0; i < list.length; i++) {
@@ -1342,8 +1394,10 @@ export function computeUiptTypeWiseSerialRangeBatches(
     const res = computeUiptSerialRangeBatches(group.records, limit);
     totalRecords += res.totalRecords;
     totalNumbered += res.totalNumbered;
+    suffixedCount += res.suffixedCount;
     unnumberedCount += res.unnumberedCount;
 
+    let typeBatchCount = 0;
     for (let j = 0; j < res.batches.length; j++) {
       batches.push({
         ...res.batches[j],
@@ -1351,6 +1405,29 @@ export function computeUiptTypeWiseSerialRangeBatches(
         billType: group.billType,
         billTypeShort,
       });
+      typeBatchCount++;
+    }
+
+    if (res.fallbackPins.length > 0) {
+      const taggedFallback = res.fallbackPins.map((fp) => ({
+        ...fp,
+        billType: group.billType,
+        billTypeShort,
+      }));
+      fallbackPins.push(...taggedFallback);
+      batches.push({
+        index: batches.length + 1,
+        kind: 'pin-fallback',
+        startSerial: 0,
+        endSerial: 0,
+        count: taggedFallback.length,
+        oversized: false,
+        status: 'pending',
+        billType: group.billType,
+        billTypeShort,
+        fallbackPins: taggedFallback,
+      });
+      typeBatchCount++;
     }
 
     byType.push({
@@ -1358,8 +1435,10 @@ export function computeUiptTypeWiseSerialRangeBatches(
       billTypeShort,
       totalRecords: res.totalRecords,
       totalNumbered: res.totalNumbered,
+      suffixedCount: res.suffixedCount,
       unnumberedCount: res.unnumberedCount,
-      batchCount: res.batches.length,
+      fallbackPinCount: res.fallbackPins.length,
+      batchCount: typeBatchCount,
     });
   }
 
@@ -1368,7 +1447,9 @@ export function computeUiptTypeWiseSerialRangeBatches(
     byType,
     totalRecords,
     totalNumbered,
+    suffixedCount,
     unnumberedCount,
+    fallbackPins,
     maxBatchSize: limit,
   };
 }

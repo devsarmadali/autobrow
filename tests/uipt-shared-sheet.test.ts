@@ -480,21 +480,48 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
     expect(dupPlan.batches[0]).toMatchObject({ startSerial: 1, endSerial: 48, count: 48, oversized: false });
     expect(dupPlan.batches[1]).toMatchObject({ startSerial: 49, endSerial: 50, count: 6, oversized: false });
 
-    // 4. Non-numeric / blank serials excluded cleanly & counted in unnumberedCount
+    // 4. Suffixed serials (304/E, 288/1, 1926/2, 12-A) bucket under leading integer;
+    //    purely non-numeric / blank serials with PIN go into fallbackPins.
     const mixed: Array<Record<string, unknown>> = [
-      { Existing_serial: '10' },
-      { ExistingSerial: '20' },
-      { 'Existing Serial': '30' },
-      { Existing_serial: '12-A' },
-      { Existing_serial: '' },
+      { Existing_serial: '10', pin: 'P-10' },
+      { ExistingSerial: '20', pin: 'P-20' },
+      { 'Existing Serial': '30', pin: 'P-30' },
+      { Existing_serial: '12-A', pin: 'P-12A' },
+      { Existing_serial: '304/E', pin: 'P-304E' },
+      { Existing_serial: '288/1', pin: 'P-288-1' },
+      { Existing_serial: '1926', pin: 'P-1926' },
+      { Existing_serial: '1926/2', pin: 'P-1926-2' },
+      { Existing_serial: '', pin: 'P-BLANK' },
+      { Existing_serial: 'N/A', pin: 'P-NA' },
       { Existing_serial: null },
     ];
     const mixedPlan = computeUiptSerialRangeBatches(mixed, 50);
-    expect(mixedPlan.totalRecords).toBe(6);
-    expect(mixedPlan.totalNumbered).toBe(3);
+    expect(mixedPlan.totalRecords).toBe(11);
+    expect(mixedPlan.totalNumbered).toBe(8);
+    expect(mixedPlan.suffixedCount).toBe(4);
     expect(mixedPlan.unnumberedCount).toBe(3);
+    expect(mixedPlan.fallbackPins).toEqual([
+      { pin: 'P-BLANK', serial: '' },
+      { pin: 'P-NA', serial: 'N/A' },
+    ]);
     expect(mixedPlan.batches).toHaveLength(1);
-    expect(mixedPlan.batches[0]).toMatchObject({ startSerial: 10, endSerial: 30, count: 3 });
+    expect(mixedPlan.batches[0]).toMatchObject({
+      kind: 'range',
+      startSerial: 10,
+      endSerial: 1926,
+      count: 8,
+      suffixedCount: 4,
+    });
+
+    // 4b. Suffixed serials sharing a base integer stay together and count toward the 50 cap
+    const sufBoundary: Array<Record<string, unknown>> = [];
+    for (let s = 1; s <= 49; s++) sufBoundary.push({ Existing_serial: s });
+    sufBoundary.push({ Existing_serial: '1926' });
+    sufBoundary.push({ Existing_serial: '1926/2' });
+    const sufBoundaryPlan = computeUiptSerialRangeBatches(sufBoundary, 50);
+    expect(sufBoundaryPlan.batches).toHaveLength(2);
+    expect(sufBoundaryPlan.batches[0]).toMatchObject({ startSerial: 1, endSerial: 49, count: 49 });
+    expect(sufBoundaryPlan.batches[1]).toMatchObject({ startSerial: 1926, endSerial: 1926, count: 2, suffixedCount: 1 });
 
     // 5. Single serial exceeding cap sets oversized: true without splitting or looping
     const huge = Array.from({ length: 55 }, () => ({ Existing_serial: 777 }));
@@ -511,9 +538,10 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
   });
 
   it('keeps overlapping serial ranges strictly separate per challan type with sequential global indices', () => {
-    const currentRecords = Array.from({ length: 62 }, (_, i) => ({ Existing_serial: 100 + i }));
-    currentRecords.push({ Existing_serial: 'N/A' as any });
-    const combinedRecords = Array.from({ length: 30 }, (_, i) => ({ Existing_serial: 100 + i }));
+    const currentRecords: Array<Record<string, unknown>> = Array.from({ length: 62 }, (_, i) => ({ Existing_serial: 100 + i }));
+    currentRecords.push({ Existing_serial: 'N/A', pin: '06230-FALLBACK-1' });
+    const combinedRecords: Array<Record<string, unknown>> = Array.from({ length: 30 }, (_, i) => ({ Existing_serial: 100 + i }));
+    combinedRecords.push({ Existing_serial: '100/E', pin: '06230-SUF-1' });
     const arrearsRecords: Array<Record<string, unknown>> = [];
 
     const plan = computeUiptTypeWiseSerialRangeBatches(
@@ -525,9 +553,13 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
       50
     );
 
-    expect(plan.totalRecords).toBe(93);
-    expect(plan.totalNumbered).toBe(92);
+    expect(plan.totalRecords).toBe(94);
+    expect(plan.totalNumbered).toBe(93);
+    expect(plan.suffixedCount).toBe(1);
     expect(plan.unnumberedCount).toBe(1);
+    expect(plan.fallbackPins).toEqual([
+      { pin: '06230-FALLBACK-1', serial: 'N/A', billType: 'Current Year Bill', billTypeShort: 'Current' },
+    ]);
     expect(plan.maxBatchSize).toBe(50);
 
     expect(plan.byType).toEqual([
@@ -536,15 +568,19 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
         billTypeShort: 'Current',
         totalRecords: 63,
         totalNumbered: 62,
+        suffixedCount: 0,
         unnumberedCount: 1,
-        batchCount: 2,
+        fallbackPinCount: 1,
+        batchCount: 3,
       },
       {
         billType: 'Combined Bill',
         billTypeShort: 'Combined',
-        totalRecords: 30,
-        totalNumbered: 30,
+        totalRecords: 31,
+        totalNumbered: 31,
+        suffixedCount: 1,
         unnumberedCount: 0,
+        fallbackPinCount: 0,
         batchCount: 1,
       },
       {
@@ -552,14 +588,17 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
         billTypeShort: 'Arrears',
         totalRecords: 0,
         totalNumbered: 0,
+        suffixedCount: 0,
         unnumberedCount: 0,
+        fallbackPinCount: 0,
         batchCount: 0,
       },
     ]);
 
-    expect(plan.batches).toHaveLength(3);
-    expect(plan.batches.map((b) => b.index)).toEqual([1, 2, 3]);
+    expect(plan.batches).toHaveLength(4);
+    expect(plan.batches.map((b) => b.index)).toEqual([1, 2, 3, 4]);
     expect(plan.batches[0]).toMatchObject({
+      kind: 'range',
       billType: 'Current Year Bill',
       billTypeShort: 'Current',
       startSerial: 100,
@@ -567,6 +606,7 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
       count: 50,
     });
     expect(plan.batches[1]).toMatchObject({
+      kind: 'range',
       billType: 'Current Year Bill',
       billTypeShort: 'Current',
       startSerial: 150,
@@ -574,11 +614,22 @@ describe('UIPT Shared Property Sheet Engine (SearchPropertyRecords.xlsx schema)'
       count: 12,
     });
     expect(plan.batches[2]).toMatchObject({
+      kind: 'pin-fallback',
+      billType: 'Current Year Bill',
+      billTypeShort: 'Current',
+      count: 1,
+      fallbackPins: [
+        { pin: '06230-FALLBACK-1', serial: 'N/A', billType: 'Current Year Bill', billTypeShort: 'Current' },
+      ],
+    });
+    expect(plan.batches[3]).toMatchObject({
+      kind: 'range',
       billType: 'Combined Bill',
       billTypeShort: 'Combined',
       startSerial: 100,
       endSerial: 129,
-      count: 30,
+      count: 31,
+      suffixedCount: 1,
     });
     expect(plan.batches.every((b) => b.count <= 50)).toBe(true);
   });

@@ -301,6 +301,11 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(printCode).toContain('Arrears Bill');
     expect(printCode).toContain('skipRestorePage');
     expect(printCode).toContain('currentAppliedType');
+    expect(printCode).toContain('txtPaymentDate');
+    expect(printCode).toContain('readPortalIssueDate');
+    expect(printCode).toContain('applyPortalIssueDate');
+    expect(printCode).toContain('pin-fallback');
+    expect(printCode).toContain('suffixedCount');
     expect(printCode).toContain('btnPrintData');
     expect(printCode).toContain('modal_DueDateBulk');
     expect(printCode).toContain('PrintDueDatePT10Bulk');

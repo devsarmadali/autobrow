@@ -3,7 +3,7 @@
  * Always retains only the 3 latest changelog entries.
  */
 
-export const EXTENSION_VERSION = '1.8.18';
+export const EXTENSION_VERSION = '1.8.19';
 export const MAX_VERSION_HISTORY_ENTRIES = 3;
 
 export interface VersionReleaseEntry {
@@ -16,10 +16,21 @@ export interface VersionReleaseEntry {
 
 export const VERSION_HISTORY: VersionReleaseEntry[] = [
   {
+    version: '1.8.19',
+    date: '2026-12-27',
+    title: 'Respect Issue Date & Cover Suffixed / Special Serials in Bulk 50',
+    tag: 'Latest',
+    highlights: [
+      'Print Issued PT5 (v1.6.1) now reads and preserves the portal Date of Issue filter (#txtPaymentDate, dd/MM/yyyy) during both scanning and batch printing — deriving the matching month automatically and leaving #txtPaymentDate untouched when empty.',
+      'Buckets suffixed serials (such as 304/E, 288/1, 1926/2, 12-A) under their leading integer to match verified portal #txtStart/#txtEnd behavior, counting them toward the ≤50 cap so batches never silently overflow or miss units.',
+      'Automatically collects purely non-numeric or blank serial rows with PINs into a Special PINs fallback batch (pin-fallback) inside Bulk 50 and prints them cleanly via PIN lookup with zero units missed.',
+    ],
+  },
+  {
     version: '1.8.18',
     date: '2026-12-27',
     title: 'Type-Wise Bulk 50 Serial-Range Scanning & Printing',
-    tag: 'Latest',
+    tag: 'Release',
     highlights: [
       'Upgraded Bulk 50 in Print Issued PT5 (v1.6.0) with a sleek multi-select pill bar (All / Current / Combined / Arrears) so challans are scanned and grouped separately per type — preventing missed challans when serial ranges overlap across types.',
       'Auto-switches #ddlType only when the next batch’s type changes, shows colored per-batch type badges (Current, Combined, Arrears) and a per-type breakdown summary, and safely avoids overlapping Kendo queries between type scans.',
@@ -35,15 +46,6 @@ export const VERSION_HISTORY: VersionReleaseEntry[] = [
       'Replaced the By page mode in Print Issued PT5 (v1.5.0) with the new Bulk 50 serial-range bulk PDF mode (Bulk 50 on the left, By PIN on the right) using the portal’s sanctioned Range Of Serial (#txtStart / #txtEnd) + Print Grid Data in Bulk (#btnPrintData) workflow — strictly respecting the 50-challan cap.',
       'Auto-scans active Locality + Issued + This Month + Challan Type records via Kendo #grid.dataSource, groups numeric Existing_serial values, and packs consecutive serials into strictly disjoint ≤50 batches without splitting duplicates across batches.',
       'Supports 1-click Print / Reprint per batch or sequential Start across all pending batches, persists scanned batches locally, intercepts bulk PDF tabs in the background, and never touches #txtDueDateBulk when the optional Due Date is blank.',
-    ],
-  },
-  {
-    version: '1.8.16',
-    date: '2026-12-27',
-    title: 'Leave PT5 Print Due Date Untouched When Optional Date Is Blank',
-    tag: 'Release',
-    highlights: [
-      'Fixed Print Issued PT5 (v1.4.4) so when the optional Due Date field is cleared/blank, #txtDueDate and its Kendo DatePicker inside #modal_DueDate are never touched — preventing the "Inalid Due date formate i-e [dd/mm/yyyy]" validation error and printing cleanly with the portal default due date.',
     ],
   },
 ];
