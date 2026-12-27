@@ -186,6 +186,7 @@ export type ExtensionMessage =
       running: boolean;
       scriptId?: string;
     }
-  | { type: 'OPEN_BACKGROUND_TAB'; url: string }
-  | { type: 'CLOSE_SENDER_TAB' }
+  | { type: 'OPEN_BACKGROUND_TAB'; url: string; trackAsAutoSync?: boolean }
+  | { type: 'CLOSE_SENDER_TAB'; reason?: 'payment_details' | 'uipt_autosync' }
+  | { type: 'INJECT_UIPT_SHEET_WORKER' }
   | { type: 'PING' };

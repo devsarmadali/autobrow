@@ -43,13 +43,19 @@ import {
   BackgroundTabFocusGuard,
   PortalDownloadTracker,
   UIPT_PAYMENT_DETAILS_PREFIX,
+  UIPT_PORTAL_ORIGIN,
 } from '../utils/portal-download-tracker';
+import {
+  UIPT_SHARED_SHEET_REMOVED_AT_KEY,
+  UIPT_SHARED_SHEET_STORAGE_KEY,
+} from '../utils/uipt-sheet-storage';
 
 let activeRecordingCached: boolean | null = null;
 
 const ALLOWED_PORTAL_HOSTS = new Set(['116.0.52.52:82', '116.0.52.43:7925']);
 const portalDownloadTracker = new PortalDownloadTracker();
 const focusGuard = new BackgroundTabFocusGuard();
+const autoSyncWorkerTabs = new Set<number>();
 
 function isAllowedPortalUrl(url?: string): boolean {
   if (!url) return false;
@@ -87,6 +93,8 @@ const AUTO_SYNC_PROCESSING_KEYS = new Set<string>([
   'autobrow_zoom_profiles_v1',
   'autobrow_schedules',
   'autobrow_logs',
+  UIPT_SHARED_SHEET_STORAGE_KEY,
+  UIPT_SHARED_SHEET_REMOVED_AT_KEY,
 ]);
 
 export default defineBackground(() => {
@@ -278,6 +286,7 @@ export default defineBackground(() => {
   // Clean up per-tab download & focus state when a tab closes
   if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved?.addListener) {
     chrome.tabs.onRemoved.addListener((tabId) => {
+      autoSyncWorkerTabs.delete(tabId);
       portalDownloadTracker.clearTab(tabId);
       focusGuard.onTabRemoved(tabId);
     });
@@ -797,6 +806,18 @@ async function handleMessage(
       return { success: res !== null };
     }
 
+    case 'INJECT_UIPT_SHEET_WORKER': {
+      const tabId = sender.tab?.id;
+      const tabUrl = sender.tab?.url || '';
+      if (!tabId || !tabUrl.startsWith(`${UIPT_PORTAL_ORIGIN}/`)) {
+        return { success: false, error: 'Unauthorized portal tab' };
+      }
+      const res = await executeTabScript(tabId, {
+        files: ['uipt-sheet-worker.js'],
+      });
+      return { success: res !== null };
+    }
+
     case 'BACKGROUND_KEEP_ALIVE': {
       if (sender.tab?.id) {
         executeTabScript(sender.tab.id, {
@@ -855,6 +876,15 @@ async function handleMessage(
       if (!urlValidation.valid) {
         return { success: false, error: `Blocked invalid URL: ${urlValidation.error}` };
       }
+      const trackAsAutoSync = Boolean(message.trackAsAutoSync);
+      if (trackAsAutoSync) {
+        if (
+          !sender.tab?.url?.startsWith(`${UIPT_PORTAL_ORIGIN}/`) ||
+          !message.url.startsWith(`${UIPT_PORTAL_ORIGIN}/`)
+        ) {
+          return { success: false, error: 'Unauthorized auto-sync origin' };
+        }
+      }
       try {
         chrome.tabs.create(
           {
@@ -864,8 +894,11 @@ async function handleMessage(
             openerTabId: sender.tab?.id,
             index: typeof sender.tab?.index === 'number' ? sender.tab.index + 1 : undefined,
           },
-          () => {
+          (createdTab) => {
             void chrome.runtime?.lastError;
+            if (trackAsAutoSync && createdTab?.id !== undefined) {
+              autoSyncWorkerTabs.add(createdTab.id);
+            }
           }
         );
       } catch (err: any) {
@@ -877,9 +910,15 @@ async function handleMessage(
     case 'CLOSE_SENDER_TAB': {
       const tabId = sender.tab?.id;
       const tabUrl = sender.tab?.url || '';
-      if (!tabId || !tabUrl.startsWith(UIPT_PAYMENT_DETAILS_PREFIX)) {
+      const isPaymentTab = tabUrl.startsWith(UIPT_PAYMENT_DETAILS_PREFIX);
+      const isAutoSyncTab =
+        Boolean(tabId) &&
+        autoSyncWorkerTabs.has(tabId!) &&
+        tabUrl.startsWith(`${UIPT_PORTAL_ORIGIN}/`);
+      if (!tabId || (!isPaymentTab && !isAutoSyncTab)) {
         return { success: false, error: 'Unauthorized sender tab' };
       }
+      autoSyncWorkerTabs.delete(tabId);
       portalDownloadTracker.clearTab(tabId);
       focusGuard.onTabRemoved(tabId);
       try {

@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         UIPT: Calculate Bulk Tax + Unit Tax & Balance
 // @namespace    autobrow
-// @version      1.1.0
+// @version      1.3.0
 // @author       Autobrow
-// @description  On UIPT Property Search: run Calculate Bulk Tax page by page, or search each PIN and run Calculate -> Tax followed by Calculate -> Balance with adaptive waits and verified real-click row menus.
+// @description  On UIPT Property Search: run Calculate Bulk Tax page by page, or calculate Tax + Balance by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal, persistent Calculate Tax Status with Drive sync).
 // @match        http://116.0.52.52:82/Property/SearchProperty*
 // @run-at       document-idle
 // @grant        none
@@ -378,6 +378,28 @@
         }
         header { cursor: grab; touch-action: none; }
         header.dragging { cursor: grabbing; }
+        .src-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; background: var(--wash); border-radius: 9px; margin-bottom: 10px; }
+        .src-btn { height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); font-size: 11px; font-weight: 600; transition: background .15s, color .15s; }
+        .src-btn.active { background: var(--surface); color: var(--teal); box-shadow: 0 1px 2px rgba(16,24,40,.1); }
+        .sheet-box { border: 1px solid var(--line); border-radius: 10px; background: var(--wash); padding: 9px; }
+        .sheet-meta { font-size: 11px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; margin-bottom: 6px; }
+        .sheet-meta.empty { font-weight: 500; color: var(--mute); }
+        .sheet-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; margin-bottom: 8px; }
+        .sheet-stat { background: var(--surface); border: 1px solid var(--line); border-radius: 7px; padding: 4px 6px; display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5px; color: var(--ink-2); }
+        .sheet-stat b { font-size: 11.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
+        .sheet-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+        .sbtn { height: 26px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 10.5px; font-weight: 600; }
+        .sbtn:hover:not(:disabled) { border-color: var(--teal); color: var(--teal); }
+        .sbtn.pri { background: var(--teal); border-color: var(--teal); color: #fff; flex: 1; }
+        .sbtn.pri:hover:not(:disabled) { filter: brightness(1.07); color: #fff; }
+        .sbtn.danger { color: var(--red); border-color: var(--red-wash); }
+        .sbtn.danger.armed { background: var(--red); border-color: var(--red); color: #fff; }
+        .sheet-chk { display: flex; align-items: center; gap: 6px; margin-top: 7px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
+        .sheet-chk input { accent-color: var(--teal); width: 13px; height: 13px; margin: 0; }
+        .sheet-sync-status { font-size: 10.5px; color: var(--teal); background: var(--teal-wash); border-radius: 7px; padding: 5px 7px; margin-bottom: 7px; line-height: 1.35; font-weight: 600; }
+        .sheet-sync-status.err { color: var(--red); background: var(--red-wash); }
+        .sheet-sync-status.warn { color: var(--amber); background: var(--amber-wash); }
+        .sbtn.sync { width: 100%; margin-bottom: 5px; }
     `;
 
     const mountPanelTemplate = (targetRoot) => {
@@ -429,19 +451,42 @@
                 </div>
 
                 <div class="view" data-view="pin" hidden>
-                    <div class="field-head">
-                        <label for="pins">PINs<span class="muted">one per line</span></label>
-                        <span class="count" id="pinCount">0 PINs</span>
+                    <div class="src-switch" role="group" aria-label="PIN source">
+                        <button class="src-btn active" id="pinSrcManual" type="button">Manual PINs</button>
+                        <button class="src-btn" id="pinSrcSheet" type="button">Excel / CSV</button>
                     </div>
-                    <textarea id="pins" spellcheck="false" placeholder="Paste PINs here"></textarea>
+                    <div id="manualPinWrap">
+                        <div class="field-head">
+                            <label for="pins">PINs<span class="muted">one per line</span></label>
+                            <span class="count" id="pinCount">0 PINs</span>
+                        </div>
+                        <textarea id="pins" spellcheck="false" placeholder="Paste PINs here"></textarea>
+                        <div class="row-between">
+                            <span class="hint">Done PINs leave the list.</span>
+                            <span style="display:flex;gap:10px;">
+                                <button class="link" id="dedupePins" type="button" hidden>Dedupe</button>
+                                <button class="link" id="clearPins" type="button">Clear list</button>
+                            </span>
+                        </div>
+                    </div>
+                    <div id="sheetPinWrap" hidden>
+                        <input id="sheetFileInput" type="file" accept=".xlsx,.xls,.csv" hidden>
+                        <div class="sheet-box">
+                            <button class="sbtn pri sync" id="sheetAutoSyncBtn" type="button" title="Auto-capture SearchProperty rows &amp; current-month Issued PT5 in one click">Auto Sync Portal</button>
+                            <div class="sheet-sync-status" id="sheetSyncStatus" hidden></div>
+                            <div class="sheet-meta empty" id="sheetMeta">No shared sheet loaded. Click Auto Sync Portal or upload SearchPropertyRecords.xlsx.</div>
+                            <div class="sheet-stats" id="sheetStats" hidden></div>
+                            <div class="sheet-actions">
+                                <button class="sbtn" id="sheetUploadBtn" type="button">Upload Sheet</button>
+                                <button class="sbtn" id="sheetExportXlsx" type="button" hidden>.xlsx</button>
+                                <button class="sbtn" id="sheetExportCsv" type="button" hidden>.csv</button>
+                                <button class="sbtn danger" id="sheetRemoveBtn" type="button" hidden>Remove</button>
+                            </div>
+                            <label class="sheet-chk" id="sheetOnlyPosWrap" hidden><input type="checkbox" id="sheetOnlyPosBal"> Only Balance &gt; 0</label>
+                            <label class="sheet-chk" id="sheetRetryWrap" hidden><input type="checkbox" id="sheetRetryErrors"> Retry skipped/error rows</label>
+                        </div>
+                    </div>
                     <label class="chk"><input type="checkbox" id="runBalance" checked> Also run Balance after Tax</label>
-                    <div class="row-between">
-                        <span class="hint">Done PINs leave the list.</span>
-                        <span style="display:flex;gap:10px;">
-                            <button class="link" id="dedupePins" type="button" hidden>Dedupe</button>
-                            <button class="link" id="clearPins" type="button">Clear list</button>
-                        </span>
-                    </div>
                 </div>
 
                 <details class="timing">
@@ -1550,13 +1595,486 @@
         }
     }
 
+    let pinSource = 'manual';
+    let sharedSheet = null;
+    let sheetQueue = [];
+    let sheetRemoveArmed = false;
+    let sheetRemoveTimer = null;
+    let sheetOpSeq = 0;
+    const pendingSheetOps = new Map();
+    let autoSyncActiveJobId = '';
+    let autoSyncCancelled = false;
+    let autoSyncTimeout = null;
+    let autoSyncBusy = false;
+
+    function currentYearMonthTag() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    function setAutoSyncStatus(text, kind) {
+        const el = $('sheetSyncStatus');
+        if (!el) return;
+        if (!text) {
+            el.hidden = true;
+            el.textContent = '';
+            el.className = 'sheet-sync-status';
+            return;
+        }
+        el.hidden = false;
+        el.textContent = text;
+        el.className = 'sheet-sync-status' + (kind ? ' ' + kind : '');
+    }
+
+    function setAutoSyncUiBusy(busy) {
+        autoSyncBusy = Boolean(busy);
+        const btn = $('sheetAutoSyncBtn');
+        if (btn) {
+            btn.textContent = autoSyncBusy ? 'Cancel Sync' : 'Auto Sync Portal';
+            btn.className = autoSyncBusy ? 'sbtn danger sync' : 'sbtn pri sync';
+        }
+        ['startBtn', 'sheetUploadBtn', 'sheetRemoveBtn'].forEach(id => {
+            const el = $(id);
+            if (el) el.disabled = autoSyncBusy;
+        });
+    }
+
+    function finishAutoSyncUi(text, kind) {
+        clearTimeout(autoSyncTimeout);
+        autoSyncTimeout = null;
+        autoSyncActiveJobId = '';
+        autoSyncCancelled = false;
+        setAutoSyncUiBusy(false);
+        abEmitRunState(false);
+        if (text) setAutoSyncStatus(text, kind);
+    }
+
+    function toPlainKendoRecord(item) {
+        let obj;
+        try {
+            obj = item && typeof item.toJSON === 'function' ? item.toJSON() : Object.assign({}, item);
+        } catch (e) {
+            obj = {};
+        }
+        const out = {};
+        Object.keys(obj || {}).forEach(k => {
+            const v = obj[k];
+            if (v instanceof Date) {
+                out[k] = isNaN(v.getTime())
+                    ? ''
+                    : `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+            } else if (v === null || v === undefined || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                out[k] = v;
+            }
+        });
+        return out;
+    }
+
+    function waitForGridLoaded(timeoutMs, isCancelled) {
+        return new Promise((resolve, reject) => {
+            const started = Date.now();
+            const timer = setInterval(() => {
+                if (isCancelled && isCancelled()) {
+                    clearInterval(timer);
+                    reject(new Error('Sync cancelled.'));
+                    return;
+                }
+                const g = getGrid();
+                const ds = g && g.dataSource;
+                if (!isPortalBusy() && g && ds && typeof ds.data === 'function') {
+                    clearInterval(timer);
+                    resolve(g);
+                    return;
+                }
+                if (Date.now() - started > timeoutMs) {
+                    clearInterval(timer);
+                    reject(new Error('Timed out waiting for portal grid.'));
+                }
+            }, 150);
+        });
+    }
+
+    function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let gotRequestEnd = false;
+            const started = Date.now();
+            let pollTimer = null;
+            const cleanup = () => {
+                clearInterval(pollTimer);
+                try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
+                try { if (grid && grid.unbind) grid.unbind('dataBound', onReqEnd); } catch (e) {}
+            };
+            const finishOk = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(ds.data());
+            };
+            const finishErr = err => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(err);
+            };
+            const onReqEnd = () => { gotRequestEnd = true; };
+            const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
+            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+            try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
+            try { if (grid && grid.bind) grid.bind('dataBound', onReqEnd); } catch (e) {}
+            try {
+                ds.query({ page, pageSize });
+            } catch (e) {
+                try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
+            }
+            pollTimer = setInterval(() => {
+                if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
+                if (gotRequestEnd && !isPortalBusy()) { finishOk(); return; }
+                if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
+            }, 120);
+        });
+    }
+
+    async function captureKendoGridAllRecords(opts) {
+        const preferred = opts.preferredBatchSize || 250;
+        const isCancelled = opts.isCancelled || (() => false);
+        const onProgress = opts.onProgress || (() => {});
+        let grid = getGrid();
+        let ds = grid && grid.dataSource;
+        const hasRows = grid && ds && Number(ds.total()) > 0;
+        if (!hasRows && opts.searchIfEmpty) {
+            const searchBtn = document.querySelector('#btnSearch');
+            if (!searchBtn) throw new Error('Search button (#btnSearch) not found.');
+            onProgress(0, 0, 0, 0, 'Searching properties…');
+            let searchDone = false;
+            const onEnd = () => { searchDone = true; };
+            if (ds && ds.bind) try { ds.bind('requestEnd', onEnd); } catch (e) {}
+            searchBtn.click();
+            const started = Date.now();
+            while (Date.now() - started < 30000) {
+                if (isCancelled()) {
+                    if (ds && ds.unbind) try { ds.unbind('requestEnd', onEnd); } catch (e) {}
+                    throw new Error('Sync cancelled.');
+                }
+                grid = getGrid();
+                ds = grid && grid.dataSource;
+                if (!isPortalBusy() && grid && ds && (searchDone || Number(ds.total()) > 0 || (Date.now() - started > 1800 && ds.data && ds.data().length === 0))) {
+                    break;
+                }
+                await wait(160);
+            }
+            if (ds && ds.unbind) try { ds.unbind('requestEnd', onEnd); } catch (e) {}
+        }
+        grid = await waitForGridLoaded(20000, isCancelled);
+        ds = grid.dataSource;
+        const total = Number(ds.total()) || 0;
+        if (total === 0) return [];
+        const origPageSize = typeof ds.pageSize === 'function' ? (ds.pageSize() || 20) : 20;
+        const origPage = typeof ds.page === 'function' ? (ds.page() || 1) : 1;
+        const candidates = [];
+        [Math.min(preferred, Math.max(20, total)), 100, 20].forEach(sz => {
+            if (sz > 0 && candidates.indexOf(sz) === -1) candidates.push(sz);
+        });
+        const collected = [];
+        const seenKeys = new Set();
+        const pushBatch = dataList => {
+            const arr = dataList && typeof dataList.length === 'number' ? dataList : [];
+            for (let i = 0; i < arr.length; i++) {
+                const rec = toPlainKendoRecord(arr[i]);
+                const key = `${rec.Pin || rec.pin || ''}::${rec.Pro_id || rec.PropertyId || rec.Id || rec.PT10Serial || i}`;
+                if (seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                collected.push(rec);
+            }
+        };
+        try {
+            let chosenSize = 0;
+            let firstData = null;
+            for (let ci = 0; ci < candidates.length; ci++) {
+                if (isCancelled()) throw new Error('Sync cancelled.');
+                const trySize = candidates[ci];
+                onProgress(0, total, 1, Math.max(1, Math.ceil(total / trySize)), `Loading batch (size ${trySize})…`);
+                try {
+                    firstData = await loadKendoGridPage(ds, grid, 1, trySize, 25000, isCancelled);
+                    chosenSize = trySize;
+                    break;
+                } catch (err) {
+                    if (isCancelled() || ci === candidates.length - 1) throw err;
+                }
+            }
+            const firstLen = firstData ? firstData.length : 0;
+            pushBatch(firstData);
+            const actualSize = firstLen > 0 && firstLen < total ? firstLen : (chosenSize || origPageSize);
+            const totalPages = Math.max(1, Math.ceil(total / Math.max(1, actualSize)));
+            onProgress(collected.length, total, 1, totalPages, `Captured ${collected.length}/${total} properties (p1/${totalPages})…`);
+            for (let p = 2; p <= totalPages; p++) {
+                if (isCancelled()) throw new Error('Sync cancelled.');
+                const batch = await loadKendoGridPage(ds, grid, p, actualSize, 25000, isCancelled);
+                if (!batch || batch.length === 0) break;
+                pushBatch(batch);
+                onProgress(collected.length, total, p, totalPages, `Captured ${collected.length}/${total} properties (p${p}/${totalPages})…`);
+                if (collected.length >= total) break;
+            }
+            return collected;
+        } finally {
+            try { ds.query({ page: origPage, pageSize: origPageSize }); } catch (e) {}
+        }
+    }
+
+    async function startPortalAutoSync() {
+        if (activeRun) return;
+        if (autoSyncBusy) {
+            autoSyncCancelled = true;
+            if (autoSyncActiveJobId) {
+                window.dispatchEvent(new CustomEvent('autobrow:uipt-autosync-cancel', {
+                    detail: { jobId: autoSyncActiveJobId }
+                }));
+            }
+            finishAutoSyncUi('Portal sync cancelled.', 'warn');
+            return;
+        }
+        autoSyncCancelled = false;
+        setAutoSyncUiBusy(true);
+        abEmitRunState(true);
+        setAutoSyncStatus('Reading SearchProperty grid…', '');
+        try {
+            const records = await captureKendoGridAllRecords({
+                preferredBatchSize: 250,
+                searchIfEmpty: true,
+                isCancelled: () => autoSyncCancelled,
+                onProgress: (_got, _tot, _p, _tp, label) => {
+                    if (label) setAutoSyncStatus(label, '');
+                }
+            });
+            if (!records.length) throw new Error('No properties found for the current filters.');
+            setAutoSyncStatus(`Saving ${records.length} properties…`, '');
+            const ingestRes = await sendSheetOp('autobrow:uipt-sheet-ingest-properties', {
+                fileName: 'PortalAutoSync_SearchProperty.xlsx',
+                records
+            });
+            sharedSheet = ingestRes.sheet;
+            renderSharedSheetUi();
+            setPinSource('sheet');
+            const jobId = `ab_sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            autoSyncActiveJobId = jobId;
+            setAutoSyncStatus(`Saved ${records.length} properties. Opening Issued PT5 in background…`, '');
+            await sendSheetOp('autobrow:uipt-autosync-start', {
+                jobId,
+                stage: 'sync_issued',
+                targetMonth: currentYearMonthTag(),
+                originUrl: location.href,
+                targetUrl: 'http://116.0.52.52:82/PT10/SearchIssuedPT10?ab_autosync=1',
+                propertiesCount: records.length,
+                progressText: 'Opening Issued PT5 in background…'
+            });
+            clearTimeout(autoSyncTimeout);
+            autoSyncTimeout = setTimeout(() => {
+                if (autoSyncActiveJobId === jobId) {
+                    finishAutoSyncUi('Background Issued PT5 sync timed out. You can retry later.', 'err');
+                }
+            }, 180000);
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            finishAutoSyncUi(msg, autoSyncCancelled ? 'warn' : 'err');
+            if (!autoSyncCancelled) {
+                say(`Auto Sync error: ${msg}`, 'error');
+                log(`Auto Sync error: ${msg}`, 'error');
+            }
+        }
+    }
+
+    function getEligibleSheetTaxRows(sheet, onlyPos, includeRetry) {
+        if (!sheet || !Array.isArray(sheet.rows)) return [];
+        return sheet.rows.filter(r => {
+            if (onlyPos && sheet.hasBalanceColumn && !(r.balance !== null && r.balance > 0)) return false;
+            if (r.calculateTaxStatus === 'Done') return false;
+            if (!includeRetry && r.calculateTaxStatus !== '') return false;
+            return true;
+        });
+    }
+
+    function addStatCell(container, label, value) {
+        const div = document.createElement('div');
+        div.className = 'sheet-stat';
+        const s = document.createElement('span');
+        s.textContent = label;
+        const b = document.createElement('b');
+        b.textContent = String(value);
+        div.appendChild(s);
+        div.appendChild(b);
+        container.appendChild(div);
+    }
+
+    function renderSharedSheetUi() {
+        const meta = $('sheetMeta');
+        const stats = $('sheetStats');
+        const uploadBtn = $('sheetUploadBtn');
+        const expXlsx = $('sheetExportXlsx');
+        const expCsv = $('sheetExportCsv');
+        const rmBtn = $('sheetRemoveBtn');
+        const posWrap = $('sheetOnlyPosWrap');
+        const retryWrap = $('sheetRetryWrap');
+
+        if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
+            meta.textContent = 'No shared sheet loaded. Upload SearchPropertyRecords.xlsx or CSV.';
+            meta.classList.add('empty');
+            stats.hidden = true;
+            stats.replaceChildren();
+            uploadBtn.textContent = 'Upload Sheet';
+            expXlsx.hidden = true;
+            expCsv.hidden = true;
+            rmBtn.hidden = true;
+            posWrap.hidden = true;
+            retryWrap.hidden = true;
+            return;
+        }
+
+        const rows = sharedSheet.rows;
+        const onlyPos = $('sheetOnlyPosBal').checked;
+        const doneCount = rows.filter(r => r.calculateTaxStatus === 'Done').length;
+        const pendingCount = getEligibleSheetTaxRows(sharedSheet, onlyPos, false).length;
+        const retryCount = rows.filter(r => r.calculateTaxStatus === 'Skipped' || r.calculateTaxStatus === 'Error').length;
+
+        meta.textContent = `${sharedSheet.fileName} (${rows.length} rows)`;
+        meta.classList.remove('empty');
+        stats.replaceChildren();
+        addStatCell(stats, 'Total', rows.length);
+        addStatCell(stats, 'Done', doneCount);
+        addStatCell(stats, 'Pending', pendingCount);
+        addStatCell(stats, 'Err/Skip', retryCount);
+        stats.hidden = false;
+        uploadBtn.textContent = 'Replace';
+        expXlsx.hidden = false;
+        expCsv.hidden = false;
+        rmBtn.hidden = false;
+        posWrap.hidden = !sharedSheet.hasBalanceColumn;
+        retryWrap.hidden = retryCount === 0;
+    }
+
+    function setPinSource(next, persistPref) {
+        if (phase === 'running') return;
+        pinSource = next === 'sheet' ? 'sheet' : 'manual';
+        $('pinSrcManual').classList.toggle('active', pinSource === 'manual');
+        $('pinSrcSheet').classList.toggle('active', pinSource === 'sheet');
+        $('manualPinWrap').hidden = pinSource !== 'manual';
+        $('sheetPinWrap').hidden = pinSource !== 'sheet';
+        if (persistPref !== false) savePrefs();
+    }
+
+    function updateSharedSheetRow(sheetId, rowIndex, pin, status, note) {
+        if (sharedSheet && sharedSheet.sheetId === sheetId && Array.isArray(sharedSheet.rows)) {
+            sharedSheet.rows.forEach(r => {
+                if (r.pin === pin || (r.rowIndex === rowIndex && r.pin === pin)) {
+                    r.calculateTaxStatus = status;
+                    if (note) r.lastNote = note;
+                }
+            });
+            renderSharedSheetUi();
+        }
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:uipt-sheet-update-row', {
+                detail: {
+                    sheetId,
+                    rowIndex,
+                    pin,
+                    field: 'calculateTaxStatus',
+                    status,
+                    note: note || ''
+                }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    function sendSheetOp(eventName, payload) {
+        return new Promise((resolve, reject) => {
+            const requestId = `tax_${++sheetOpSeq}_${Date.now()}`;
+            pendingSheetOps.set(requestId, { resolve, reject });
+            window.dispatchEvent(new CustomEvent(eventName, {
+                detail: Object.assign({ requestId }, payload || {})
+            }));
+        });
+    }
+
+    window.addEventListener('autobrow:uipt-sheet-state', ev => {
+        const next = ev && ev.detail ? ev.detail.sheet : null;
+        sharedSheet = next && Array.isArray(next.rows) ? next : null;
+        renderSharedSheetUi();
+    });
+
+    window.addEventListener('autobrow:uipt-sheet-op-result', ev => {
+        const d = ev && ev.detail;
+        if (!d || !d.requestId) return;
+        const p = pendingSheetOps.get(d.requestId);
+        if (!p) return;
+        pendingSheetOps.delete(d.requestId);
+        if (d.ok) p.resolve(d);
+        else p.reject(new Error(d.error || 'Sheet operation failed.'));
+    });
+
+    window.addEventListener('autobrow:uipt-autosync-state', ev => {
+        const job = ev && ev.detail ? ev.detail.job : null;
+        if (!job || !autoSyncActiveJobId || job.jobId !== autoSyncActiveJobId) return;
+        if (job.stage === 'sync_issued' || job.stage === 'sync_properties') {
+            if (job.progressText) setAutoSyncStatus(job.progressText, '');
+        } else if (job.stage === 'done') {
+            const st = job.stats || {};
+            const msg = `Synced ${job.propertiesCount ?? (sharedSheet ? sharedSheet.rows.length : 0)} properties · ${st.matchedIssuedInSheet ?? 0} Issued (${st.targetMonth || currentYearMonthTag()}) · ${st.remainingToIssueCount ?? 0} Bal > 0 left.`;
+            finishAutoSyncUi(msg, '');
+            setPinSource('sheet');
+            say(msg, 'ok');
+            log(msg, 'success');
+        } else if (job.stage === 'error') {
+            const msg = job.error || job.progressText || 'Background sync failed.';
+            finishAutoSyncUi(msg, 'err');
+            say(`Auto Sync error: ${msg}`, 'error');
+            log(`Auto Sync error: ${msg}`, 'error');
+        } else if (job.stage === 'cancelled') {
+            finishAutoSyncUi('Portal sync cancelled.', 'warn');
+        }
+    });
+
     function startByPin() {
+        const doBalance = $('runBalance').checked;
+        if (pinSource === 'sheet') {
+            if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
+                say('Upload a SearchPropertyRecords Excel or CSV file first.', 'error');
+                return;
+            }
+            const onlyPos = $('sheetOnlyPosBal').checked;
+            const includeRetry = $('sheetRetryErrors').checked;
+            const eligibleRows = getEligibleSheetTaxRows(sharedSheet, onlyPos, includeRetry);
+            if (!eligibleRows.length) {
+                const doneCount = sharedSheet.rows.filter(r => r.calculateTaxStatus === 'Done').length;
+                const msg = `All properties in "${sharedSheet.fileName}" matching the filter have already had tax calculated (${doneCount}/${sharedSheet.rows.length}).`;
+                say(msg, 'ok');
+                log(msg, 'success');
+                return;
+            }
+            sheetQueue = eligibleRows.map(r => ({
+                sheetId: sharedSheet.sheetId,
+                rowIndex: r.rowIndex,
+                pin: r.pin
+            }));
+            queue = sheetQueue.map(r => r.pin);
+            skipped = [];
+            V.done = 0;
+            V.total = sheetQueue.length;
+            refreshStats();
+            say('');
+            const T = timing();
+            log(`STARTED By PIN from sheet "${sharedSheet.fileName}": ${plural(sheetQueue.length, 'pending PIN')} (Tax${doBalance ? ' + Balance' : ''}).`, 'success');
+            runByPin(beginRun(), doBalance, T, true);
+            return;
+        }
+
         queue = parsePins();
         if (!queue.length) {
             say('Paste at least one PIN to begin.', 'error');
             $('pins').focus();
             return;
         }
+        sheetQueue = [];
         skipped = [];
         V.done = 0;
         V.total = queue.length;
@@ -1564,27 +2082,30 @@
         syncPinList();
         say('');
         const T = timing();
-        const doBalance = $('runBalance').checked;
         log(`STARTED By PIN: ${plural(queue.length, 'PIN')} (Tax${doBalance ? ' + Balance' : ''}).`, 'success');
-        runByPin(beginRun(), doBalance, T);
+        runByPin(beginRun(), doBalance, T, false);
     }
 
-    async function runByPin(id, doBalance, T) {
+    async function runByPin(id, doBalance, T, fromSheet) {
         try {
             await closeMenu(id);
             if (hasNonPinFiltersOrRows()) {
                 await clearFiltersOnce(id, T);
             }
 
-            while (queue.length) {
+            while (fromSheet ? sheetQueue.length : queue.length) {
                 chk(id);
-                const pin = queue[0];
+                const sheetItem = fromSheet ? sheetQueue[0] : null;
+                const pin = fromSheet ? sheetItem.pin : queue[0];
                 refreshStats();
                 log(`===== ${V.done + skipped.length + 1}/${V.total}: ${pin} =====`);
 
                 const rowObj = await searchPin(id, pin, T);
                 if (!rowObj) {
                     log(`PIN ${pin}: row not found. Skipped.`, 'warning');
+                    if (fromSheet && sheetItem) {
+                        updateSharedSheetRow(sheetItem.sheetId, sheetItem.rowIndex, pin, 'Skipped', 'Row not found');
+                    }
                     skipped.push(pin);
                 } else {
                     try {
@@ -1592,24 +2113,39 @@
                         if (doBalance) {
                             await openMenuAndClickSubItem(id, pin, 'balance', T);
                         }
+                        if (fromSheet && sheetItem) {
+                            updateSharedSheetRow(sheetItem.sheetId, sheetItem.rowIndex, pin, 'Done', doBalance ? 'Tax + Balance' : 'Tax only');
+                        }
                         V.done++;
                         say(`PIN ${pin}: Tax${doBalance ? ' + Balance' : ''} done.`, 'ok');
                     } catch (err) {
                         if (err instanceof Aborted) throw err;
                         log(`PIN ${pin}: ${err.message} Skipped.`, 'warning');
+                        if (fromSheet && sheetItem) {
+                            updateSharedSheetRow(sheetItem.sheetId, sheetItem.rowIndex, pin, 'Error', String(err.message || err));
+                        }
                         skipped.push(pin);
                     }
                 }
 
+                if (fromSheet) sheetQueue.shift();
                 queue.shift();
                 refreshStats();
-                syncPinList();
-                if (queue.length && T.gap > 0) await pause(id, T.gap, 'Next PIN', 3);
+                if (!fromSheet) syncPinList();
+                if ((fromSheet ? sheetQueue.length : queue.length) && T.gap > 0) await pause(id, T.gap, 'Next PIN', 3);
             }
 
-            endRun('done', `${V.done} calculated, ${skipped.length} skipped, ${plural(V.total, 'PIN')} total.`, skipped.length ? 'warn' : 'ok');
+            if (fromSheet && sharedSheet) {
+                const doneTotal = sharedSheet.rows.filter(r => r.calculateTaxStatus === 'Done').length;
+                const summary = skipped.length === 0
+                    ? `Tax calculation finished for "${sharedSheet.fileName}" (${doneTotal}/${sharedSheet.rows.length} Done).`
+                    : `${V.done} calculated, ${skipped.length} skipped/error (${doneTotal}/${sharedSheet.rows.length} Done).`;
+                endRun('done', summary, skipped.length ? 'warn' : 'ok');
+            } else {
+                endRun('done', `${V.done} calculated, ${skipped.length} skipped, ${plural(V.total, 'PIN')} total.`, skipped.length ? 'warn' : 'ok');
+            }
         } catch (error) {
-            const pin = queue[0] ? `PIN ${queue[0]}: ` : '';
+            const pin = (fromSheet ? sheetQueue[0]?.pin : queue[0]) ? `PIN ${fromSheet ? sheetQueue[0].pin : queue[0]}: ` : '';
             failRun(id, error, pin);
         }
     }
@@ -1621,7 +2157,7 @@
     const prefs = store.get(KEYS.prefs, {});
 
     function savePrefs() {
-        const out = { mode, runBalance: $('runBalance').checked };
+        const out = { mode, pinSource, runBalance: $('runBalance').checked, onlyPosBal: $('sheetOnlyPosBal').checked };
         Object.keys(FIELDS).forEach(id => { out[id] = $(id).value; });
         store.set(KEYS.prefs, out);
         abSaveRemotePrefs(out);
@@ -1698,6 +2234,82 @@
         host.remove();
     });
 
+    $('pinSrcManual').addEventListener('click', () => setPinSource('manual'));
+    $('pinSrcSheet').addEventListener('click', () => setPinSource('sheet'));
+    $('sheetAutoSyncBtn').addEventListener('click', startPortalAutoSync);
+    $('sheetOnlyPosBal').addEventListener('change', () => { savePrefs(); renderSharedSheetUi(); });
+    $('sheetUploadBtn').addEventListener('click', () => {
+        if (activeRun) return;
+        $('sheetFileInput').value = '';
+        $('sheetFileInput').click();
+    });
+    $('sheetFileInput').addEventListener('change', e => {
+        const file = e.target && e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+            try {
+                const dataUrl = String(reader.result || '');
+                const comma = dataUrl.indexOf(',');
+                const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+                say('Parsing uploaded sheet…');
+                const res = await sendSheetOp('autobrow:uipt-sheet-upload', {
+                    fileName: file.name,
+                    base64,
+                    isCsv: /\.csv$/i.test(file.name)
+                });
+                sharedSheet = res.sheet;
+                renderSharedSheetUi();
+                setPinSource('sheet');
+                const msg = `Loaded "${file.name}" (${sharedSheet.rows.length} rows).`;
+                say(msg, 'ok');
+                log(msg, 'success');
+            } catch (err) {
+                say(err.message || 'Upload failed.', 'error');
+                log(`Sheet upload error: ${err.message || err}`, 'error');
+            }
+        };
+        reader.readAsDataURL(file);
+    });
+    $('sheetExportXlsx').addEventListener('click', async () => {
+        try {
+            await sendSheetOp('autobrow:uipt-sheet-export', { format: 'xlsx' });
+            say('Exported updated .xlsx sheet.', 'ok');
+        } catch (err) { say(err.message || 'Export failed.', 'error'); }
+    });
+    $('sheetExportCsv').addEventListener('click', async () => {
+        try {
+            await sendSheetOp('autobrow:uipt-sheet-export', { format: 'csv' });
+            say('Exported updated .csv sheet.', 'ok');
+        } catch (err) { say(err.message || 'Export failed.', 'error'); }
+    });
+    $('sheetRemoveBtn').addEventListener('click', async () => {
+        if (activeRun) return;
+        const btn = $('sheetRemoveBtn');
+        if (!sheetRemoveArmed) {
+            sheetRemoveArmed = true;
+            btn.classList.add('armed');
+            btn.textContent = 'Remove?';
+            clearTimeout(sheetRemoveTimer);
+            sheetRemoveTimer = setTimeout(() => {
+                sheetRemoveArmed = false;
+                btn.classList.remove('armed');
+                btn.textContent = 'Remove';
+            }, 3000);
+            return;
+        }
+        clearTimeout(sheetRemoveTimer);
+        sheetRemoveArmed = false;
+        btn.classList.remove('armed');
+        btn.textContent = 'Remove';
+        try {
+            await sendSheetOp('autobrow:uipt-sheet-remove', {});
+            sharedSheet = null;
+            renderSharedSheetUi();
+            say('Shared sheet removed from browser & Google Drive sync.', 'ok');
+        } catch (err) { say(err.message || 'Remove failed.', 'error'); }
+    });
+
     $('pins').addEventListener('input', () => { store.set(KEYS.pins, $('pins').value); updatePinCount(); });
     $('runBalance').addEventListener('change', savePrefs);
     $('clearPins').addEventListener('click', () => {
@@ -1757,7 +2369,11 @@
         $(id).value = saved !== undefined && saved !== '' ? saved : FIELDS[id];
     });
     $('runBalance').checked = prefs.runBalance !== false;
+    $('sheetOnlyPosBal').checked = Boolean(prefs.onlyPosBal);
     $('pins').value = store.get(KEYS.pins, '');
+    setPinSource(prefs.pinSource === 'sheet' ? 'sheet' : 'manual', false);
+    renderSharedSheetUi();
+    window.dispatchEvent(new CustomEvent('autobrow:uipt-sheet-request'));
 
     setPhase('idle');
     setMode(prefs.mode === 'pin' ? 'pin' : 'bulk', false);

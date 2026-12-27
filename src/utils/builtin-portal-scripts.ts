@@ -6,6 +6,7 @@ import pt10CurrentCode from '../builtin-scripts/pt10-current-auto.user.js?raw';
 import uiptPt5ChallanCode from '../builtin-scripts/uipt-pt5-challan.user.js?raw';
 import uiptPrintChallanCode from '../builtin-scripts/uipt-print-challan.user.js?raw';
 import uiptCalcTaxCode from '../builtin-scripts/uipt-calc-tax.user.js?raw';
+import uiptMenuAutoscrollCode from '../builtin-scripts/uipt-menu-autoscroll.user.js?raw';
 import uiptAutoAdjustPt5Code from '../builtin-scripts/uipt-auto-adjust-pt5.user.js?raw';
 import sfPrintChallanCode from '../builtin-scripts/sf-print-challan.user.js?raw';
 import sfSearchUnissuedCode from '../builtin-scripts/sf-search-unissued.user.js?raw';
@@ -56,6 +57,13 @@ const SPECS: RawSpec[] = [
     defaultEnabled: true,
     tags: ['excise', 'uipt', 'tax', 'balance', 'bulk'],
     rawCode: uiptCalcTaxCode,
+  },
+  {
+    id: 'builtin-uipt-menu-autoscroll',
+    slug: 'uipt-menu-autoscroll',
+    defaultEnabled: true,
+    tags: ['excise', 'uipt', 'popover', 'scroll', 'ui'],
+    rawCode: uiptMenuAutoscrollCode,
   },
   {
     id: 'builtin-uipt-auto-adjust-pt5',

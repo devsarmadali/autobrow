@@ -30,6 +30,12 @@ import {
   isBuiltinPortalScript,
 } from '../builtin-portal-scripts';
 import { buildScriptsZipBytes } from '../script-archive';
+import {
+  mergeUiptSharedSheets,
+  UIPT_SHARED_SHEET_REMOVED_AT_KEY,
+  UIPT_SHARED_SHEET_STORAGE_KEY,
+  UiptSharedSheetState,
+} from '../uipt-sheet-storage';
 
 export interface ScriptArchiveEntry {
   id: string;
@@ -83,6 +89,8 @@ export interface AutobrowProcessingPayload {
   hiptMode?: 'single' | 'bulk';
   hiptBulkWorkflow?: 'feed' | 'arrear';
   builtinScriptPrefs?: Record<string, any>;
+  uiptSharedSheet?: UiptSharedSheetState | null;
+  uiptSharedSheetRemovedAt?: number;
   datasets: ScrapedDataset[];
   logs: ScriptLog[];
 }
@@ -779,6 +787,8 @@ export class GoogleDriveSyncEngine {
       hiptMode,
       hiptBulkWorkflow,
       builtinScriptPrefs,
+      uiptSharedSheet,
+      uiptSharedSheetRemovedAt,
       datasets,
       logs,
     ] = await Promise.all([
@@ -792,6 +802,8 @@ export class GoogleDriveSyncEngine {
       storage.get<'single' | 'bulk' | null>('autobrow_hipt_mode_v1', null),
       storage.get<'feed' | 'arrear' | null>('autobrow_hipt_bulk_workflow_v1', null),
       storage.get<Record<string, any> | null>('autobrow_builtin_prefs_v1', null),
+      storage.get<UiptSharedSheetState | null>(UIPT_SHARED_SHEET_STORAGE_KEY, null),
+      storage.get<number>(UIPT_SHARED_SHEET_REMOVED_AT_KEY, 0),
       storage.getDatasets(),
       storage.getLogs(),
     ]);
@@ -813,6 +825,8 @@ export class GoogleDriveSyncEngine {
       ...(hiptMode === 'single' || hiptMode === 'bulk' ? { hiptMode } : {}),
       ...(hiptBulkWorkflow === 'feed' || hiptBulkWorkflow === 'arrear' ? { hiptBulkWorkflow } : {}),
       ...(builtinScriptPrefs ? { builtinScriptPrefs } : {}),
+      ...(uiptSharedSheet ? { uiptSharedSheet } : {}),
+      ...(uiptSharedSheetRemovedAt ? { uiptSharedSheetRemovedAt } : {}),
       datasets: Array.isArray(datasets) ? datasets : [],
       logs: Array.isArray(logs) ? logs.slice(0, 200) : [],
     };
@@ -846,9 +860,12 @@ export class GoogleDriveSyncEngine {
       return { json, compacted: true };
     }
 
-    // Pass 2: Trim large scraped datasets and cap logs to 100 entries (ledgers & task statuses stay intact)
+    // Pass 2: Trim large scraped datasets, strip UIPT rawRows (preserving PINs & all 3 status columns), and cap logs to 100 entries
     const compactedPayload: AutobrowProcessingPayload = {
       ...stripped,
+      uiptSharedSheet: stripped.uiptSharedSheet
+        ? { ...stripped.uiptSharedSheet, rawRows: undefined }
+        : stripped.uiptSharedSheet,
       datasets: (stripped.datasets || []).map((ds) => ({
         ...ds,
         records: [],
@@ -1301,6 +1318,35 @@ export class GoogleDriveSyncEngine {
         if (mergeMode === 'replace' || !localWf) {
           await storage.set('autobrow_hipt_bulk_workflow_v1', remote.hiptBulkWorkflow);
         }
+      }
+
+      // 4c. UIPT Shared Property Sheet (Challan Issued / Calculate Tax / Challan Printed statuses)
+      const localUiptSheet = await storage.get<UiptSharedSheetState | null>(
+        UIPT_SHARED_SHEET_STORAGE_KEY,
+        null
+      );
+      const localUiptRemovedAt = await storage.get<number>(
+        UIPT_SHARED_SHEET_REMOVED_AT_KEY,
+        0
+      );
+      const hasRemoteUiptInfo =
+        remote.uiptSharedSheet !== undefined ||
+        (typeof remote.uiptSharedSheetRemovedAt === 'number' &&
+          remote.uiptSharedSheetRemovedAt > 0);
+      if (hasRemoteUiptInfo) {
+        const mergedUipt = mergeUiptSharedSheets(
+          localUiptSheet,
+          remote.uiptSharedSheet ?? null,
+          localUiptRemovedAt || 0,
+          remote.uiptSharedSheetRemovedAt || 0,
+          mergeMode
+        );
+        if (mergedUipt.sheet) {
+          await storage.set(UIPT_SHARED_SHEET_STORAGE_KEY, mergedUipt.sheet);
+        } else {
+          await storage.remove(UIPT_SHARED_SHEET_STORAGE_KEY);
+        }
+        await storage.set(UIPT_SHARED_SHEET_REMOVED_AT_KEY, mergedUipt.removedAt);
       }
 
       // 5. Scraped Datasets (merge by id & updatedAt)

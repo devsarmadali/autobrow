@@ -20,13 +20,13 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     await storage.remove('autobrow_migration_v13_done');
   });
 
-  it('registers all 13 built-in portal scripts with valid metadata and files on disk', () => {
-    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(13);
-    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(13);
+  it('registers all 14 built-in portal scripts with valid metadata and files on disk', () => {
+    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(14);
+    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(14);
 
     const enabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => s.enabled).length;
     const disabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => !s.enabled).length;
-    expect(enabledCount).toBe(9);
+    expect(enabledCount).toBe(10);
     expect(disabledCount).toBe(4);
 
     expect(getBuiltinPortalEntry('builtin-pt10-combined')?.defaultEnabled).toBe(false);
@@ -92,6 +92,31 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       doesScriptMatchUrl(
         byId('builtin-uipt-calc-tax'),
         'http://116.0.52.52:9999/Property/SearchPropertyETI'
+      )
+    ).toBe(false);
+
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-menu-autoscroll'),
+        'http://116.0.52.52:82/Property/SearchPropertyETI'
+      )
+    ).toBe(true);
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-menu-autoscroll'),
+        'http://116.0.52.52:82/Property/SearchProperty'
+      )
+    ).toBe(true);
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-menu-autoscroll'),
+        'http://116.0.52.52:9999/Property/SearchPropertyETI'
+      )
+    ).toBe(false);
+    expect(
+      doesScriptMatchUrl(
+        byId('builtin-uipt-menu-autoscroll'),
+        'http://116.0.52.52:82/PT10/SearchIssuedPT10'
       )
     ).toBe(false);
 
@@ -203,6 +228,31 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(hiptOcc.code).toContain('oConstrType');
     expect(hiptOcc.code).toContain('No occupier added yet');
     expect(hiptOcc.code).toContain('MutationObserver');
+
+    const menuAutoScroll = getBuiltinPortalEntry('builtin-uipt-menu-autoscroll')!;
+    expect(menuAutoScroll.code).toContain('actionContextSubMenu');
+    expect(menuAutoScroll.code).toContain('ab-uipt-menu-scroll-spacer');
+    expect(menuAutoScroll.code).toContain('requestAnimationFrame');
+    expect(menuAutoScroll.code).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
+
+    for (const id of [
+      'builtin-uipt-pt5-challan',
+      'builtin-uipt-calc-tax',
+      'builtin-uipt-print-challan',
+    ]) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain('sheetAutoSyncBtn');
+      expect(code).not.toMatch(/\bfetch\s*\(|XMLHttpRequest/);
+    }
+    expect(getBuiltinPortalEntry('builtin-uipt-pt5-challan')!.code).toContain(
+      'autobrow:uipt-sheet-ingest-properties'
+    );
+    expect(getBuiltinPortalEntry('builtin-uipt-calc-tax')!.code).toContain(
+      'autobrow:uipt-sheet-ingest-properties'
+    );
+    expect(getBuiltinPortalEntry('builtin-uipt-print-challan')!.code).toContain(
+      'autobrow:uipt-sheet-ingest-issued'
+    );
   });
 
   it('preloads Sanitation Fee scripts on every portal route, rejects other ports, and uses adaptive waits', () => {
@@ -592,6 +642,32 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       const code = getBuiltinPortalEntry(id)!.code;
       expect(code).toContain('autobrow:builtin-run-state');
     }
+
+    // Shared UIPT Excel/CSV sheet integration across Issue PT5, Calc Tax, and Print PT5 (Auto Adjust stays independent)
+    for (const id of [
+      'builtin-uipt-pt5-challan',
+      'builtin-uipt-calc-tax',
+      'builtin-uipt-print-challan',
+    ]) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      for (const evt of [
+        'autobrow:uipt-sheet-request',
+        'autobrow:uipt-sheet-upload',
+        'autobrow:uipt-sheet-update-row',
+        'autobrow:uipt-sheet-export',
+        'autobrow:uipt-sheet-remove',
+      ]) {
+        expect(code).toContain(evt);
+      }
+    }
+    for (const id of ['builtin-uipt-pt5-challan', 'builtin-uipt-print-challan']) {
+      expect(getBuiltinPortalEntry(id)!.code).toContain('autobrow:uipt-sheet-sync-issued');
+    }
+    const printCode = getBuiltinPortalEntry('builtin-uipt-print-challan')!.code;
+    for (const marker of ['sheetFilterIssuedMonthBtn', '#ddlStatus', '#ddlMonth', 'PMTI']) {
+      expect(printCode).toContain(marker);
+    }
+    expect(autoAdjust).not.toContain('uipt-sheet-');
 
     const dcValue = getBuiltinPortalEntry('builtin-uipt-dc-value')!.code;
     expect(dcValue).toContain("getElementById('wrap')");

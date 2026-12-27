@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (By page + By PIN)
 // @namespace    autobrow
-// @version      1.1.0
+// @version      1.4.0
 // @author       Autobrow
-// @description  On UIPT Issued PT5 Search: print or view issued PT5 challans page by page or PIN by PIN using adaptive waits and verified real-click row menus.
+// @description  On UIPT Issued PT5 Challans: print/view issued PT5 challans page by page or from the shared Excel/CSV sheet, with 1-click Auto Sync Portal, Issued + Current Month filter, and Sync Issued reconciliation into SearchPropertyRecords (Drive synced).
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
 // @run-at       document-idle
 // @grant        none
@@ -373,6 +373,32 @@
         }
         header { cursor: grab; touch-action: none; }
         header.dragging { cursor: grabbing; }
+        .src-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; background: var(--wash); border-radius: 9px; margin-bottom: 10px; }
+        .src-btn { height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); font-size: 11px; font-weight: 600; transition: background .15s, color .15s; }
+        .src-btn.active { background: var(--surface); color: var(--teal); box-shadow: 0 1px 2px rgba(16,24,40,.1); }
+        .sheet-box { border: 1px solid var(--line); border-radius: 10px; background: var(--wash); padding: 9px; }
+        .sheet-meta { font-size: 11px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; margin-bottom: 6px; }
+        .sheet-meta.empty { font-weight: 500; color: var(--mute); }
+        .sheet-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; margin-bottom: 8px; }
+        .sheet-stat { background: var(--surface); border: 1px solid var(--line); border-radius: 7px; padding: 4px 6px; display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5px; color: var(--ink-2); }
+        .sheet-stat b { font-size: 11.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
+        .sheet-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+        .sbtn { height: 26px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 10.5px; font-weight: 600; }
+        .sbtn:hover:not(:disabled) { border-color: var(--teal); color: var(--teal); }
+        .sbtn.pri { background: var(--teal); border-color: var(--teal); color: #fff; flex: 1; }
+        .sbtn.pri:hover:not(:disabled) { filter: brightness(1.07); color: #fff; }
+        .sbtn.danger { color: var(--red); border-color: var(--red-wash); }
+        .sbtn.danger.armed { background: var(--red); border-color: var(--red); color: #fff; }
+        .sheet-chk { display: flex; align-items: center; gap: 6px; margin-top: 7px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
+        .sheet-chk input { accent-color: var(--teal); width: 13px; height: 13px; margin: 0; }
+        .sheet-month { font-size: 10.5px; color: var(--mute); margin-bottom: 6px; line-height: 1.35; }
+        .sheet-month.ok { color: var(--teal); font-weight: 600; }
+        .sheet-month.warn { color: var(--amber); font-weight: 600; }
+        .sbtn.filter { width: 100%; margin-bottom: 6px; background: var(--teal-wash); border-color: rgba(11,122,102,.3); color: var(--teal); }
+        .sheet-sync-status { font-size: 10.5px; color: var(--teal); background: var(--teal-wash); border-radius: 7px; padding: 5px 7px; margin-bottom: 7px; line-height: 1.35; font-weight: 600; }
+        .sheet-sync-status.err { color: var(--red); background: var(--red-wash); }
+        .sheet-sync-status.warn { color: var(--amber); background: var(--amber-wash); }
+        .sbtn.sync { width: 100%; margin-bottom: 5px; }
     `;
 
     const mountPanelTemplate = (targetRoot) => {
@@ -432,17 +458,44 @@
                 </div>
 
                 <div class="view" data-view="pin" hidden>
-                    <div class="field-head">
-                        <label for="pins">PINs<span class="muted">one per line</span></label>
-                        <span class="count" id="pinCount">0 PINs</span>
+                    <div class="src-switch" role="group" aria-label="PIN source">
+                        <button class="src-btn active" id="pinSrcManual" type="button">Manual PINs</button>
+                        <button class="src-btn" id="pinSrcSheet" type="button">Excel / CSV</button>
                     </div>
-                    <textarea id="pins" spellcheck="false" placeholder="Paste PINs here"></textarea>
-                    <div class="row-between">
-                        <span class="hint">Done PINs leave the list.</span>
-                        <span style="display:flex;gap:10px;">
-                            <button class="link" id="dedupePins" type="button" hidden>Dedupe</button>
-                            <button class="link" id="clearPins" type="button">Clear list</button>
-                        </span>
+                    <div id="manualPinWrap">
+                        <div class="field-head">
+                            <label for="pins">PINs<span class="muted">one per line</span></label>
+                            <span class="count" id="pinCount">0 PINs</span>
+                        </div>
+                        <textarea id="pins" spellcheck="false" placeholder="Paste PINs here"></textarea>
+                        <div class="row-between">
+                            <span class="hint">Done PINs leave the list.</span>
+                            <span style="display:flex;gap:10px;">
+                                <button class="link" id="dedupePins" type="button" hidden>Dedupe</button>
+                                <button class="link" id="clearPins" type="button">Clear list</button>
+                            </span>
+                        </div>
+                    </div>
+                    <div id="sheetPinWrap" hidden>
+                        <input id="sheetFileInput" type="file" accept=".xlsx,.xls,.csv" hidden>
+                        <input id="sheetIssuedInput" type="file" accept=".xlsx,.xls,.csv" hidden>
+                        <div class="sheet-box">
+                            <button class="sbtn pri sync" id="sheetAutoSyncBtn" type="button" title="Auto-capture Properties &amp; current-month Issued PT5 in one click">Auto Sync Portal</button>
+                            <div class="sheet-sync-status" id="sheetSyncStatus" hidden></div>
+                            <button class="sbtn filter" id="sheetFilterIssuedMonthBtn" type="button" title="Select Status = Issued (PMTI) + Current Month and run Search">Filter: Issued + This Month</button>
+                            <div class="sheet-meta empty" id="sheetMeta">No shared sheet loaded. Click Auto Sync Portal or upload SearchPropertyRecords.xlsx.</div>
+                            <div class="sheet-month" id="sheetMonthNote" hidden></div>
+                            <div class="sheet-stats" id="sheetStats" hidden></div>
+                            <div class="sheet-actions">
+                                <button class="sbtn" id="sheetUploadBtn" type="button">Upload Sheet</button>
+                                <button class="sbtn" id="sheetSyncIssuedBtn" type="button" hidden title="Upload exported PT10_Issued_Search.xlsx to sync current-month Issued PINs">Sync Issued</button>
+                                <button class="sbtn" id="sheetExportXlsx" type="button" hidden>.xlsx</button>
+                                <button class="sbtn" id="sheetExportCsv" type="button" hidden>.csv</button>
+                                <button class="sbtn danger" id="sheetRemoveBtn" type="button" hidden>Remove</button>
+                            </div>
+                            <label class="sheet-chk" id="sheetOnlyIssuedWrap" hidden><input type="checkbox" id="sheetOnlyIssued" checked> Only Issued Challans (from sheet)</label>
+                            <label class="sheet-chk" id="sheetRetryWrap" hidden><input type="checkbox" id="sheetRetryErrors"> Retry skipped/error rows</label>
+                        </div>
                     </div>
                 </div>
 
@@ -1615,13 +1668,621 @@
         }
     }
 
+    let pinSource = 'manual';
+    let sharedSheet = null;
+    let sheetQueue = [];
+    let sheetRemoveArmed = false;
+    let sheetRemoveTimer = null;
+    let sheetOpSeq = 0;
+    const pendingSheetOps = new Map();
+    let autoSyncActiveJobId = '';
+    let autoSyncCancelled = false;
+    let autoSyncTimeout = null;
+    let autoSyncBusy = false;
+
+    function setAutoSyncStatus(text, kind) {
+        const el = $('sheetSyncStatus');
+        if (!el) return;
+        if (!text) {
+            el.hidden = true;
+            el.textContent = '';
+            el.className = 'sheet-sync-status';
+            return;
+        }
+        el.hidden = false;
+        el.textContent = text;
+        el.className = 'sheet-sync-status' + (kind ? ' ' + kind : '');
+    }
+
+    function setAutoSyncUiBusy(busy) {
+        autoSyncBusy = Boolean(busy);
+        const btn = $('sheetAutoSyncBtn');
+        if (btn) {
+            btn.textContent = autoSyncBusy ? 'Cancel Sync' : 'Auto Sync Portal';
+            btn.className = autoSyncBusy ? 'sbtn danger sync' : 'sbtn pri sync';
+        }
+        ['startBtn', 'sheetUploadBtn', 'sheetSyncIssuedBtn', 'sheetFilterIssuedMonthBtn', 'sheetRemoveBtn'].forEach(id => {
+            const el = $(id);
+            if (el) el.disabled = autoSyncBusy;
+        });
+    }
+
+    function finishAutoSyncUi(text, kind) {
+        clearTimeout(autoSyncTimeout);
+        autoSyncTimeout = null;
+        autoSyncActiveJobId = '';
+        autoSyncCancelled = false;
+        setAutoSyncUiBusy(false);
+        abEmitRunState(false);
+        if (text) setAutoSyncStatus(text, kind);
+    }
+
+    function toPlainKendoRecord(item) {
+        let obj;
+        try {
+            obj = item && typeof item.toJSON === 'function' ? item.toJSON() : Object.assign({}, item);
+        } catch (e) {
+            obj = {};
+        }
+        const out = {};
+        Object.keys(obj || {}).forEach(k => {
+            const v = obj[k];
+            if (v instanceof Date) {
+                out[k] = isNaN(v.getTime())
+                    ? ''
+                    : `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+            } else if (v === null || v === undefined || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                out[k] = v;
+            }
+        });
+        return out;
+    }
+
+    function waitForGridLoaded(timeoutMs, isCancelled) {
+        return new Promise((resolve, reject) => {
+            const started = Date.now();
+            const timer = setInterval(() => {
+                if (isCancelled && isCancelled()) {
+                    clearInterval(timer);
+                    reject(new Error('Sync cancelled.'));
+                    return;
+                }
+                const g = getGrid();
+                const ds = g && g.dataSource;
+                if (!isPortalBusy() && g && ds && typeof ds.data === 'function') {
+                    clearInterval(timer);
+                    resolve(g);
+                    return;
+                }
+                if (Date.now() - started > timeoutMs) {
+                    clearInterval(timer);
+                    reject(new Error('Timed out waiting for portal grid.'));
+                }
+            }, 150);
+        });
+    }
+
+    function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let gotRequestEnd = false;
+            const started = Date.now();
+            let pollTimer = null;
+            const cleanup = () => {
+                clearInterval(pollTimer);
+                try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
+                try { if (grid && grid.unbind) grid.unbind('dataBound', onReqEnd); } catch (e) {}
+            };
+            const finishOk = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(ds.data());
+            };
+            const finishErr = err => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(err);
+            };
+            const onReqEnd = () => { gotRequestEnd = true; };
+            const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
+            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+            try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
+            try { if (grid && grid.bind) grid.bind('dataBound', onReqEnd); } catch (e) {}
+            try {
+                ds.query({ page, pageSize });
+            } catch (e) {
+                try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
+            }
+            pollTimer = setInterval(() => {
+                if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
+                if (gotRequestEnd && !isPortalBusy()) { finishOk(); return; }
+                if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
+            }, 120);
+        });
+    }
+
+    async function captureIssuedPt5Records(opts) {
+        const isCancelled = opts.isCancelled || (() => false);
+        const onProgress = opts.onProgress || (() => {});
+        const now = new Date();
+        const monthVal = String(now.getMonth() + 1);
+        const monthName = now.toLocaleString('en-US', { month: 'long' });
+
+        // Wait briefly for dropdowns on freshly opened background tab
+        const startedDd = Date.now();
+        while (Date.now() - startedDd < 20000) {
+            if (isCancelled()) throw new Error('Sync cancelled.');
+            if (document.querySelector('#ddlStatus') && document.querySelector('#ddlMonth') && document.querySelector('#btnSearch')) {
+                break;
+            }
+            await wait(160);
+        }
+        const okStatus = applyKendoOrNativeSelect('#ddlStatus', 'PMTI');
+        const okMonth = applyKendoOrNativeSelect('#ddlMonth', monthVal);
+        if (!okStatus || !okMonth) {
+            throw new Error('Could not locate Status or Issue Month filter on SearchIssuedPT10.');
+        }
+        const searchBtn = document.querySelector('#btnSearch');
+        if (!searchBtn) throw new Error('Search button (#btnSearch) not found.');
+        onProgress(`Filtering Issued + ${monthName}…`);
+        let gridBefore = getGrid();
+        let dsBefore = gridBefore && gridBefore.dataSource;
+        let searchDone = false;
+        const onEnd = () => { searchDone = true; };
+        if (dsBefore && dsBefore.bind) try { dsBefore.bind('requestEnd', onEnd); } catch (e) {}
+        searchBtn.click();
+        const startedSearch = Date.now();
+        while (Date.now() - startedSearch < 30000) {
+            if (isCancelled()) {
+                if (dsBefore && dsBefore.unbind) try { dsBefore.unbind('requestEnd', onEnd); } catch (e) {}
+                throw new Error('Sync cancelled.');
+            }
+            const gNow = getGrid();
+            const dNow = gNow && gNow.dataSource;
+            if (!isPortalBusy() && gNow && dNow && (searchDone || Date.now() - startedSearch > 2200)) {
+                break;
+            }
+            await wait(160);
+        }
+        if (dsBefore && dsBefore.unbind) try { dsBefore.unbind('requestEnd', onEnd); } catch (e) {}
+
+        const grid = await waitForGridLoaded(20000, isCancelled);
+        const ds = grid.dataSource;
+        const total = Number(ds.total()) || 0;
+        if (total === 0) return [];
+
+        const origPageSize = typeof ds.pageSize === 'function' ? (ds.pageSize() || 20) : 20;
+        const origPage = typeof ds.page === 'function' ? (ds.page() || 1) : 1;
+        const candidates = [];
+        [Math.min(500, Math.max(20, total)), 100, 20].forEach(sz => {
+            if (sz > 0 && candidates.indexOf(sz) === -1) candidates.push(sz);
+        });
+        const collected = [];
+        const seenKeys = new Set();
+        const pushBatch = dataList => {
+            const arr = dataList && typeof dataList.length === 'number' ? dataList : [];
+            for (let i = 0; i < arr.length; i++) {
+                const rec = toPlainKendoRecord(arr[i]);
+                const key = `${rec.pin || rec.Pin || ''}::${rec.PT10Serial || rec.PT5Serial || i}`;
+                if (seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                collected.push(rec);
+            }
+        };
+        try {
+            let chosenSize = 0;
+            let firstData = null;
+            for (let ci = 0; ci < candidates.length; ci++) {
+                if (isCancelled()) throw new Error('Sync cancelled.');
+                const trySize = candidates[ci];
+                onProgress(`Loading Issued PT5 (${monthName}, size ${trySize})…`);
+                try {
+                    firstData = await loadKendoGridPage(ds, grid, 1, trySize, 25000, isCancelled);
+                    chosenSize = trySize;
+                    break;
+                } catch (err) {
+                    if (isCancelled() || ci === candidates.length - 1) throw err;
+                }
+            }
+            const firstLen = firstData ? firstData.length : 0;
+            pushBatch(firstData);
+            const actualSize = firstLen > 0 && firstLen < total ? firstLen : (chosenSize || origPageSize);
+            const totalPages = Math.max(1, Math.ceil(total / Math.max(1, actualSize)));
+            onProgress(`Captured ${collected.length}/${total} Issued PT5 (p1/${totalPages})…`);
+            for (let p = 2; p <= totalPages; p++) {
+                if (isCancelled()) throw new Error('Sync cancelled.');
+                const batch = await loadKendoGridPage(ds, grid, p, actualSize, 25000, isCancelled);
+                if (!batch || batch.length === 0) break;
+                pushBatch(batch);
+                onProgress(`Captured ${collected.length}/${total} Issued PT5 (p${p}/${totalPages})…`);
+                if (collected.length >= total) break;
+            }
+            return collected;
+        } finally {
+            try { ds.query({ page: origPage, pageSize: origPageSize }); } catch (e) {}
+        }
+    }
+
+    async function runLocalIssuedReconcile(targetMonth) {
+        const records = await captureIssuedPt5Records({
+            isCancelled: () => autoSyncCancelled,
+            onProgress: label => setAutoSyncStatus(label, '')
+        });
+        setAutoSyncStatus(`Reconciling ${records.length} Issued PT5 rows…`, '');
+        const res = await sendSheetOp('autobrow:uipt-sheet-ingest-issued', {
+            fileName: 'PortalAutoSync_IssuedPT5.xlsx',
+            records,
+            targetMonth: targetMonth || currentYearMonthTag()
+        });
+        sharedSheet = res.sheet;
+        renderSharedSheetUi();
+        setPinSource('sheet');
+        const st = res.stats || {};
+        const msg = `Synced ${records.length} Issued PT5 (${st.targetMonth || currentYearMonthTag()}): ${st.matchedIssuedInSheet ?? 0} matched, ${st.resetToPendingCount ?? 0} reset, ${st.remainingToIssueCount ?? 0} Bal > 0 left.`;
+        finishAutoSyncUi(msg, '');
+        say(msg, 'ok');
+        log(msg, 'success');
+    }
+
+    async function startPortalAutoSync() {
+        if (activeRun) return;
+        if (autoSyncBusy) {
+            autoSyncCancelled = true;
+            if (autoSyncActiveJobId) {
+                window.dispatchEvent(new CustomEvent('autobrow:uipt-autosync-cancel', {
+                    detail: { jobId: autoSyncActiveJobId }
+                }));
+            }
+            finishAutoSyncUi('Portal sync cancelled.', 'warn');
+            return;
+        }
+        autoSyncCancelled = false;
+        setAutoSyncUiBusy(true);
+        abEmitRunState(true);
+        try {
+            if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
+                const jobId = `ab_sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                autoSyncActiveJobId = jobId;
+                setAutoSyncStatus('Opening SearchProperty in background…', '');
+                await sendSheetOp('autobrow:uipt-autosync-start', {
+                    jobId,
+                    stage: 'sync_properties',
+                    targetMonth: currentYearMonthTag(),
+                    originUrl: location.href,
+                    targetUrl: 'http://116.0.52.52:82/Property/SearchPropertyETI?ab_autosync=1',
+                    progressText: 'Opening SearchProperty in background…'
+                });
+                clearTimeout(autoSyncTimeout);
+                autoSyncTimeout = setTimeout(() => {
+                    if (autoSyncActiveJobId === jobId) {
+                        finishAutoSyncUi('Background SearchProperty sync timed out.', 'err');
+                    }
+                }, 180000);
+                return;
+            }
+            await runLocalIssuedReconcile(currentYearMonthTag());
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            finishAutoSyncUi(msg, autoSyncCancelled ? 'warn' : 'err');
+            if (!autoSyncCancelled) {
+                say(`Auto Sync error: ${msg}`, 'error');
+                log(`Auto Sync error: ${msg}`, 'error');
+            }
+        }
+    }
+
+    async function runBackgroundIssuedSyncWorker(job) {
+        if (!job || job.stage !== 'sync_issued') return;
+        if (window.__abIssuedAutoSyncClaimed === job.jobId) return;
+        window.__abIssuedAutoSyncClaimed = job.jobId;
+        abEmitRunState(true);
+        const emitUpd = patch => {
+            window.dispatchEvent(new CustomEvent('autobrow:uipt-autosync-update', {
+                detail: Object.assign({ jobId: job.jobId }, patch)
+            }));
+        };
+        try {
+            const records = await captureIssuedPt5Records({
+                onProgress: label => emitUpd({ progressText: label })
+            });
+            emitUpd({ progressText: `Reconciling ${records.length} Issued PT5 rows…` });
+            const res = await sendSheetOp('autobrow:uipt-sheet-ingest-issued', {
+                fileName: 'PortalAutoSync_IssuedPT5.xlsx',
+                records,
+                targetMonth: job.targetMonth || currentYearMonthTag()
+            });
+            emitUpd({
+                stage: 'done',
+                issuedCount: records.length,
+                stats: res.stats,
+                progressText: 'Sync complete.'
+            });
+            abEmitRunState(false);
+            setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('autobrow:close-autosync-tab'));
+            }, 250);
+        } catch (err) {
+            emitUpd({
+                stage: 'error',
+                error: err && err.message ? err.message : String(err),
+                progressText: err && err.message ? err.message : 'Issued PT5 sync failed.'
+            });
+            abEmitRunState(false);
+            setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('autobrow:close-autosync-tab'));
+            }, 1000);
+        }
+    }
+
+    function getEligibleSheetPrintRows(sheet, onlyIssued, includeRetry) {
+        if (!sheet || !Array.isArray(sheet.rows)) return [];
+        return sheet.rows.filter(r => {
+            if (onlyIssued && r.challanIssuedStatus !== 'Issued') return false;
+            if (r.challanPrintedStatus === 'Printed') return false;
+            if (!includeRetry && r.challanPrintedStatus !== '') return false;
+            return true;
+        });
+    }
+
+    function addStatCell(container, label, value) {
+        const div = document.createElement('div');
+        div.className = 'sheet-stat';
+        const s = document.createElement('span');
+        s.textContent = label;
+        const b = document.createElement('b');
+        b.textContent = String(value);
+        div.appendChild(s);
+        div.appendChild(b);
+        container.appendChild(div);
+    }
+
+    function currentYearMonthTag() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    function applyKendoOrNativeSelect(selector, value) {
+        const el = document.querySelector(selector);
+        if (!el) return false;
+        try {
+            const widget = window.jQuery && window.jQuery(el).data('kendoDropDownList');
+            if (widget) {
+                widget.value(value);
+                widget.trigger('change');
+                return true;
+            }
+        } catch (e) { /* fall back to native */ }
+        el.value = value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+    }
+
+    function filterIssuedCurrentMonth() {
+        if (activeRun) return;
+        const now = new Date();
+        const monthVal = String(now.getMonth() + 1);
+        const monthName = now.toLocaleString('en-US', { month: 'long' });
+        const okStatus = applyKendoOrNativeSelect('#ddlStatus', 'PMTI');
+        const okMonth = applyKendoOrNativeSelect('#ddlMonth', monthVal);
+        if (!okStatus || !okMonth) {
+            say('Could not locate Status or Issue Month filter on this page.', 'error');
+            return;
+        }
+        const searchBtn = document.querySelector('#btnSearch');
+        if (!searchBtn) {
+            say('Search button (#btnSearch) not found.', 'error');
+            return;
+        }
+        searchBtn.click();
+        const msg = `Filtered Issued + ${monthName}. After results load, click Export to Excel, then Sync Issued.`;
+        say(msg, 'ok');
+        log(msg, 'success');
+    }
+
+    function renderSharedSheetUi() {
+        const meta = $('sheetMeta');
+        const monthNote = $('sheetMonthNote');
+        const stats = $('sheetStats');
+        const uploadBtn = $('sheetUploadBtn');
+        const syncIssuedBtn = $('sheetSyncIssuedBtn');
+        const expXlsx = $('sheetExportXlsx');
+        const expCsv = $('sheetExportCsv');
+        const rmBtn = $('sheetRemoveBtn');
+        const issuedWrap = $('sheetOnlyIssuedWrap');
+        const retryWrap = $('sheetRetryWrap');
+
+        if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
+            meta.textContent = 'No shared sheet loaded. Upload SearchPropertyRecords.xlsx or CSV.';
+            meta.classList.add('empty');
+            monthNote.hidden = true;
+            monthNote.textContent = '';
+            stats.hidden = true;
+            stats.replaceChildren();
+            uploadBtn.textContent = 'Upload Sheet';
+            syncIssuedBtn.hidden = true;
+            expXlsx.hidden = true;
+            expCsv.hidden = true;
+            rmBtn.hidden = true;
+            issuedWrap.hidden = true;
+            retryWrap.hidden = true;
+            return;
+        }
+
+        const rows = sharedSheet.rows;
+        const onlyIssued = $('sheetOnlyIssued').checked;
+        const issuedInSheet = rows.filter(r => r.challanIssuedStatus === 'Issued').length;
+        const printedCount = rows.filter(r => r.challanPrintedStatus === 'Printed').length;
+        const pendingPrint = getEligibleSheetPrintRows(sharedSheet, onlyIssued, false).length;
+        const retryCount = rows.filter(r => r.challanPrintedStatus === 'Skipped' || r.challanPrintedStatus === 'Error').length;
+
+        meta.textContent = `${sharedSheet.fileName} (${rows.length} rows)`;
+        meta.classList.remove('empty');
+        const thisMonth = currentYearMonthTag();
+        if (sharedSheet.issuedMonthTag === thisMonth) {
+            monthNote.textContent = `Issued synced: ${thisMonth} (${sharedSheet.issuedSyncMatchedCount ?? issuedInSheet} matched)`;
+            monthNote.className = 'sheet-month ok';
+        } else if (sharedSheet.issuedMonthTag) {
+            monthNote.textContent = `Synced for ${sharedSheet.issuedMonthTag} — sync ${thisMonth} Issued PT5`;
+            monthNote.className = 'sheet-month warn';
+        } else {
+            monthNote.textContent = `Not synced for ${thisMonth} — export & Sync Issued`;
+            monthNote.className = 'sheet-month warn';
+        }
+        monthNote.hidden = false;
+        stats.replaceChildren();
+        addStatCell(stats, 'Issued', issuedInSheet);
+        addStatCell(stats, 'Printed', printedCount);
+        addStatCell(stats, 'Pending', pendingPrint);
+        addStatCell(stats, 'Err/Skip', retryCount);
+        stats.hidden = false;
+        uploadBtn.textContent = 'Replace';
+        syncIssuedBtn.hidden = false;
+        expXlsx.hidden = false;
+        expCsv.hidden = false;
+        rmBtn.hidden = false;
+        issuedWrap.hidden = false;
+        retryWrap.hidden = retryCount === 0;
+    }
+
+    function setPinSource(next, persistPref) {
+        if (phase === 'running') return;
+        pinSource = next === 'sheet' ? 'sheet' : 'manual';
+        $('pinSrcManual').classList.toggle('active', pinSource === 'manual');
+        $('pinSrcSheet').classList.toggle('active', pinSource === 'sheet');
+        $('manualPinWrap').hidden = pinSource !== 'manual';
+        $('sheetPinWrap').hidden = pinSource !== 'sheet';
+        if (persistPref !== false) savePrefs();
+    }
+
+    function updateSharedSheetRow(sheetId, rowIndex, pin, status, note) {
+        if (sharedSheet && sharedSheet.sheetId === sheetId && Array.isArray(sharedSheet.rows)) {
+            sharedSheet.rows.forEach(r => {
+                if (r.pin === pin || (r.rowIndex === rowIndex && r.pin === pin)) {
+                    r.challanPrintedStatus = status;
+                    if (note) r.lastNote = note;
+                }
+            });
+            renderSharedSheetUi();
+        }
+        try {
+            window.dispatchEvent(new CustomEvent('autobrow:uipt-sheet-update-row', {
+                detail: {
+                    sheetId,
+                    rowIndex,
+                    pin,
+                    field: 'challanPrintedStatus',
+                    status,
+                    note: note || ''
+                }
+            }));
+        } catch (e) { /* ignore */ }
+    }
+
+    function sendSheetOp(eventName, payload) {
+        return new Promise((resolve, reject) => {
+            const requestId = `prt_${++sheetOpSeq}_${Date.now()}`;
+            pendingSheetOps.set(requestId, { resolve, reject });
+            window.dispatchEvent(new CustomEvent(eventName, {
+                detail: Object.assign({ requestId }, payload || {})
+            }));
+        });
+    }
+
+    window.addEventListener('autobrow:uipt-sheet-state', ev => {
+        const next = ev && ev.detail ? ev.detail.sheet : null;
+        sharedSheet = next && Array.isArray(next.rows) ? next : null;
+        renderSharedSheetUi();
+    });
+
+    window.addEventListener('autobrow:uipt-sheet-op-result', ev => {
+        const d = ev && ev.detail;
+        if (!d || !d.requestId) return;
+        const p = pendingSheetOps.get(d.requestId);
+        if (!p) return;
+        pendingSheetOps.delete(d.requestId);
+        if (d.ok) p.resolve(d);
+        else p.reject(new Error(d.error || 'Sheet operation failed.'));
+    });
+
+    window.addEventListener('autobrow:uipt-autosync-state', ev => {
+        const job = ev && ev.detail ? ev.detail.job : null;
+        if (!job) return;
+        if (location.search.includes('ab_autosync=1') && job.stage === 'sync_issued') {
+            runBackgroundIssuedSyncWorker(job);
+            return;
+        }
+        if (!autoSyncActiveJobId || job.jobId !== autoSyncActiveJobId) return;
+        if (job.stage === 'sync_properties' || job.stage === 'sync_issued') {
+            if (job.progressText) setAutoSyncStatus(job.progressText, '');
+        } else if (job.stage === 'done') {
+            clearTimeout(autoSyncTimeout);
+            autoSyncTimeout = null;
+            autoSyncActiveJobId = '';
+            runLocalIssuedReconcile(job.targetMonth || currentYearMonthTag()).catch(err => {
+                const msg = err && err.message ? err.message : String(err);
+                finishAutoSyncUi(msg, autoSyncCancelled ? 'warn' : 'err');
+                if (!autoSyncCancelled) {
+                    say(`Auto Sync error: ${msg}`, 'error');
+                    log(`Auto Sync error: ${msg}`, 'error');
+                }
+            });
+        } else if (job.stage === 'error') {
+            const msg = job.error || job.progressText || 'Background sync failed.';
+            finishAutoSyncUi(msg, 'err');
+            say(`Auto Sync error: ${msg}`, 'error');
+            log(`Auto Sync error: ${msg}`, 'error');
+        } else if (job.stage === 'cancelled') {
+            finishAutoSyncUi('Portal sync cancelled.', 'warn');
+        }
+    });
+
     function startByPin() {
+        const actionType = $('actionType').value;
+        if (pinSource === 'sheet') {
+            if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
+                say('Upload a SearchPropertyRecords Excel or CSV file first.', 'error');
+                return;
+            }
+            const onlyIssued = $('sheetOnlyIssued').checked;
+            const includeRetry = $('sheetRetryErrors').checked;
+            const eligibleRows = getEligibleSheetPrintRows(sharedSheet, onlyIssued, includeRetry);
+            if (!eligibleRows.length) {
+                const issuedInSheet = sharedSheet.rows.filter(r => r.challanIssuedStatus === 'Issued').length;
+                const printedCount = sharedSheet.rows.filter(r => r.challanPrintedStatus === 'Printed').length;
+                const msg = onlyIssued && issuedInSheet === 0
+                    ? `No rows are marked Issued in "${sharedSheet.fileName}" yet. Run Issue PT 5 first or uncheck "Only Issued Challans".`
+                    : `All ${onlyIssued ? 'issued ' : ''}challans in "${sharedSheet.fileName}" have already been printed (${printedCount}/${onlyIssued ? issuedInSheet : sharedSheet.rows.length}).`;
+                say(msg, 'ok');
+                log(msg, 'success');
+                return;
+            }
+            sheetQueue = eligibleRows.map(r => ({
+                sheetId: sharedSheet.sheetId,
+                rowIndex: r.rowIndex,
+                pin: r.pin
+            }));
+            queue = sheetQueue.map(r => r.pin);
+            skipped = [];
+            V.done = 0;
+            V.total = sheetQueue.length;
+            refreshStats();
+            say('');
+            const T = timing();
+            log(`STARTED By PIN from sheet "${sharedSheet.fileName}": ${plural(sheetQueue.length, 'pending PIN')} (${actionType}).`, 'success');
+            runByPin(beginRun(), actionType, T, true);
+            return;
+        }
+
         queue = parsePins();
         if (!queue.length) {
             say('Paste at least one PIN to begin.', 'error');
             $('pins').focus();
             return;
         }
+        sheetQueue = [];
         skipped = [];
         V.done = 0;
         V.total = queue.length;
@@ -1629,50 +2290,69 @@
         syncPinList();
         say('');
         const T = timing();
-        const actionType = $('actionType').value;
         log(`STARTED By PIN: ${plural(queue.length, 'PIN')} (${actionType}).`, 'success');
-        runByPin(beginRun(), actionType, T);
+        runByPin(beginRun(), actionType, T, false);
     }
 
-    async function runByPin(id, actionType, T) {
+    async function runByPin(id, actionType, T, fromSheet) {
         try {
             await closeMenu(id, 'before first PIN');
             if (hasNonPinFiltersOrRows()) {
                 await clearFiltersOnce(id, T);
             }
 
-            while (queue.length) {
+            while (fromSheet ? sheetQueue.length : queue.length) {
                 chk(id);
-                const pin = queue[0];
+                const sheetItem = fromSheet ? sheetQueue[0] : null;
+                const pin = fromSheet ? sheetItem.pin : queue[0];
                 refreshStats();
                 log(`===== ${V.done + skipped.length + 1}/${V.total}: ${pin} =====`);
 
                 const row = await searchByPin(id, pin, T);
                 if (!row) {
                     log(`PIN ${pin}: no matching issued PT5 row. Skipped.`, 'warning');
+                    if (fromSheet && sheetItem) {
+                        updateSharedSheetRow(sheetItem.sheetId, sheetItem.rowIndex, pin, 'Skipped', 'No matching issued PT5 row');
+                    }
                     skipped.push(pin);
                 } else {
                     const meta = getRowMeta(row);
                     if (!meta.pin) meta.pin = pin;
                     const res = await triggerRowAction(id, row, meta, actionType, T, `PIN ${pin}`);
                     if (res.ok) {
+                        if (fromSheet && sheetItem) {
+                            updateSharedSheetRow(sheetItem.sheetId, sheetItem.rowIndex, pin, 'Printed', `${res.label} PT5 triggered`);
+                        }
                         V.done++;
                         say(`PIN ${pin}: ${res.label} PT5 triggered.`, 'ok');
                     } else {
                         log(`PIN ${pin}: ${res.reason}. Skipped.`, 'warning');
+                        if (fromSheet && sheetItem) {
+                            updateSharedSheetRow(sheetItem.sheetId, sheetItem.rowIndex, pin, 'Skipped', res.reason);
+                        }
                         skipped.push(pin);
                     }
                 }
 
+                if (fromSheet) sheetQueue.shift();
                 queue.shift();
                 refreshStats();
-                syncPinList();
-                if (queue.length && T.gap > 0) await pause(id, T.gap, 'Next PIN', 3);
+                if (!fromSheet) syncPinList();
+                if ((fromSheet ? sheetQueue.length : queue.length) && T.gap > 0) await pause(id, T.gap, 'Next PIN', 3);
             }
 
-            endRun('done', `${V.done} processed, ${skipped.length} skipped, ${plural(V.total, 'PIN')} total.`, skipped.length ? 'warn' : 'ok');
+            if (fromSheet && sharedSheet) {
+                const printedTotal = sharedSheet.rows.filter(r => r.challanPrintedStatus === 'Printed').length;
+                const issuedTotal = sharedSheet.rows.filter(r => r.challanIssuedStatus === 'Issued').length;
+                const summary = skipped.length === 0
+                    ? `All issued challans in "${sharedSheet.fileName}" processed for print (${printedTotal}/${issuedTotal || sharedSheet.rows.length} Printed).`
+                    : `${V.done} printed, ${skipped.length} skipped (${printedTotal} Printed total).`;
+                endRun('done', summary, skipped.length ? 'warn' : 'ok');
+            } else {
+                endRun('done', `${V.done} processed, ${skipped.length} skipped, ${plural(V.total, 'PIN')} total.`, skipped.length ? 'warn' : 'ok');
+            }
         } catch (error) {
-            const pin = queue[0] ? `PIN ${queue[0]}: ` : '';
+            const pin = (fromSheet ? sheetQueue[0]?.pin : queue[0]) ? `PIN ${fromSheet ? sheetQueue[0].pin : queue[0]}: ` : '';
             failRun(id, error, pin);
         }
     }
@@ -1684,7 +2364,7 @@
     const prefs = store.get(KEYS.prefs, {});
 
     function savePrefs() {
-        const out = { mode };
+        const out = { mode, pinSource, onlyIssued: $('sheetOnlyIssued').checked };
         Object.keys(FIELDS).forEach(id => { out[id] = $(id).value; });
         store.set(KEYS.prefs, out);
         abSaveRemotePrefs(out);
@@ -1770,6 +2450,124 @@
         host.remove();
     });
 
+    $('pinSrcManual').addEventListener('click', () => setPinSource('manual'));
+    $('pinSrcSheet').addEventListener('click', () => setPinSource('sheet'));
+    $('sheetAutoSyncBtn').addEventListener('click', startPortalAutoSync);
+    $('sheetFilterIssuedMonthBtn').addEventListener('click', filterIssuedCurrentMonth);
+    $('sheetOnlyIssued').addEventListener('change', () => { savePrefs(); renderSharedSheetUi(); });
+    $('sheetUploadBtn').addEventListener('click', () => {
+        if (activeRun) return;
+        $('sheetFileInput').value = '';
+        $('sheetFileInput').click();
+    });
+    $('sheetFileInput').addEventListener('change', e => {
+        const file = e.target && e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+            try {
+                const dataUrl = String(reader.result || '');
+                const comma = dataUrl.indexOf(',');
+                const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+                say('Parsing uploaded sheet…');
+                const res = await sendSheetOp('autobrow:uipt-sheet-upload', {
+                    fileName: file.name,
+                    base64,
+                    isCsv: /\.csv$/i.test(file.name)
+                });
+                sharedSheet = res.sheet;
+                renderSharedSheetUi();
+                setPinSource('sheet');
+                if (res.autoReconciledIssued && res.stats) {
+                    const st = res.stats;
+                    const msg = `Synced "${file.name}" (${st.targetMonth}): ${st.matchedIssuedInSheet} matched Issued, ${st.resetToPendingCount} reset to Pending, ${st.remainingToIssueCount} Bal > 0 left.`;
+                    say(msg, 'ok');
+                    log(msg, 'success');
+                } else {
+                    const msg = `Loaded "${file.name}" (${sharedSheet.rows.length} rows).`;
+                    say(msg, 'ok');
+                    log(msg, 'success');
+                }
+            } catch (err) {
+                say(err.message || 'Upload failed.', 'error');
+                log(`Sheet upload error: ${err.message || err}`, 'error');
+            }
+        };
+        reader.readAsDataURL(file);
+    });
+    $('sheetSyncIssuedBtn').addEventListener('click', () => {
+        if (activeRun) return;
+        $('sheetIssuedInput').value = '';
+        $('sheetIssuedInput').click();
+    });
+    $('sheetIssuedInput').addEventListener('change', e => {
+        const file = e.target && e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+            try {
+                const dataUrl = String(reader.result || '');
+                const comma = dataUrl.indexOf(',');
+                const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+                say('Reconciling current-month Issued PT5…');
+                const res = await sendSheetOp('autobrow:uipt-sheet-sync-issued', {
+                    fileName: file.name,
+                    base64,
+                    isCsv: /\.csv$/i.test(file.name),
+                    targetMonth: currentYearMonthTag()
+                });
+                sharedSheet = res.sheet;
+                renderSharedSheetUi();
+                const st = res.stats || {};
+                const msg = `Synced "${file.name}" (${st.targetMonth}): ${st.matchedIssuedInSheet ?? 0} matched Issued, ${st.resetToPendingCount ?? 0} reset to Pending, ${st.remainingToIssueCount ?? 0} eligible (Bal > 0) left.`;
+                say(msg, 'ok');
+                log(msg, 'success');
+            } catch (err) {
+                say(err.message || 'Sync failed.', 'error');
+                log(`Issued PT5 sync error: ${err.message || err}`, 'error');
+            }
+        };
+        reader.readAsDataURL(file);
+    });
+    $('sheetExportXlsx').addEventListener('click', async () => {
+        try {
+            await sendSheetOp('autobrow:uipt-sheet-export', { format: 'xlsx' });
+            say('Exported updated .xlsx sheet.', 'ok');
+        } catch (err) { say(err.message || 'Export failed.', 'error'); }
+    });
+    $('sheetExportCsv').addEventListener('click', async () => {
+        try {
+            await sendSheetOp('autobrow:uipt-sheet-export', { format: 'csv' });
+            say('Exported updated .csv sheet.', 'ok');
+        } catch (err) { say(err.message || 'Export failed.', 'error'); }
+    });
+    $('sheetRemoveBtn').addEventListener('click', async () => {
+        if (activeRun) return;
+        const btn = $('sheetRemoveBtn');
+        if (!sheetRemoveArmed) {
+            sheetRemoveArmed = true;
+            btn.classList.add('armed');
+            btn.textContent = 'Remove?';
+            clearTimeout(sheetRemoveTimer);
+            sheetRemoveTimer = setTimeout(() => {
+                sheetRemoveArmed = false;
+                btn.classList.remove('armed');
+                btn.textContent = 'Remove';
+            }, 3000);
+            return;
+        }
+        clearTimeout(sheetRemoveTimer);
+        sheetRemoveArmed = false;
+        btn.classList.remove('armed');
+        btn.textContent = 'Remove';
+        try {
+            await sendSheetOp('autobrow:uipt-sheet-remove', {});
+            sharedSheet = null;
+            renderSharedSheetUi();
+            say('Shared sheet removed from browser & Google Drive sync.', 'ok');
+        } catch (err) { say(err.message || 'Remove failed.', 'error'); }
+    });
+
     $('pins').addEventListener('input', () => {
         store.set(KEYS.pins, $('pins').value);
         updatePinCount();
@@ -1844,7 +2642,14 @@
         const saved = prefs[id];
         $(id).value = saved !== undefined && saved !== '' ? saved : FIELDS[id];
     });
+    $('sheetOnlyIssued').checked = prefs.onlyIssued !== false;
     $('pins').value = store.get(KEYS.pins, '');
+    setPinSource(prefs.pinSource === 'sheet' ? 'sheet' : 'manual', false);
+    renderSharedSheetUi();
+    window.dispatchEvent(new CustomEvent('autobrow:uipt-sheet-request'));
+    if (location.search.includes('ab_autosync=1')) {
+        window.dispatchEvent(new CustomEvent('autobrow:uipt-autosync-query'));
+    }
 
     setPhase('idle');
     setMode(prefs.mode === 'pin' ? 'pin' : 'page', false);

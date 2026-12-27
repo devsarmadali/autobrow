@@ -708,4 +708,109 @@ describe('GoogleDriveSyncEngine (Google Sign-In & Private Drive AppData Sync)', 
       'autobrow-scripts-archive-2026-12-15.zip',
     ]);
   });
+
+  it('syncs UIPT shared property sheet in processing payload, smart-merges row statuses, replaces on new upload, and honors removal tombstone', async () => {
+    const baseSheet = {
+      sheetId: 'uipt_sheet_100_abc',
+      fileName: 'SearchPropertyRecords.xlsx',
+      sheetName: 'Properties',
+      uploadedAt: 1000,
+      updatedAt: 2000,
+      headers: ['Pin', 'Balance', 'Challan Issued Status', 'Calculate Tax Status', 'Challan Printed Status'],
+      baseHeaders: ['Pin', 'Balance'],
+      pinColumnName: 'Pin',
+      balanceColumnName: 'Balance',
+      hasBalanceColumn: true,
+      rows: [
+        {
+          rowIndex: 0,
+          pin: '06230-111',
+          balance: 12634,
+          challanIssuedStatus: 'Issued' as const,
+          calculateTaxStatus: '' as const,
+          challanPrintedStatus: '' as const,
+          challanIssuedAt: 2000,
+        },
+        {
+          rowIndex: 1,
+          pin: '06230-222',
+          balance: 5000,
+          challanIssuedStatus: '' as const,
+          calculateTaxStatus: '' as const,
+          challanPrintedStatus: '' as const,
+        },
+      ],
+      rawRows: [
+        ['06230-111', 12634],
+        ['06230-222', 5000],
+      ],
+    };
+
+    await storage.set('autobrow_uipt_shared_sheet_v1', baseSheet);
+    await storage.set('autobrow_uipt_shared_sheet_removed_at_v1', 0);
+
+    const payload = await GoogleDriveSyncEngine.buildProcessingPayload();
+    expect(payload.uiptSharedSheet?.sheetId).toBe('uipt_sheet_100_abc');
+
+    // Same sheetId smart-merges Issued + Done + Printed
+    await GoogleDriveSyncEngine.applyProcessingPayloadLocally(
+      {
+        uiptSharedSheet: {
+          ...baseSheet,
+          updatedAt: 3000,
+          rows: [
+            {
+              ...baseSheet.rows[0],
+              challanIssuedStatus: '',
+              calculateTaxStatus: 'Done',
+              calculateTaxAt: 3000,
+            },
+            {
+              ...baseSheet.rows[1],
+              challanIssuedStatus: 'Issued',
+              challanIssuedAt: 3000,
+              challanPrintedStatus: 'Printed',
+              challanPrintedAt: 3000,
+            },
+          ],
+        },
+        uiptSharedSheetRemovedAt: 0,
+      },
+      'smart_merge'
+    );
+
+    const merged = await storage.get<any>('autobrow_uipt_shared_sheet_v1', null);
+    expect(merged.rows[0].challanIssuedStatus).toBe('Issued');
+    expect(merged.rows[0].calculateTaxStatus).toBe('Done');
+    expect(merged.rows[1].challanIssuedStatus).toBe('Issued');
+    expect(merged.rows[1].challanPrintedStatus).toBe('Printed');
+
+    // Newer sheetId cleanly replaces the older file
+    await GoogleDriveSyncEngine.applyProcessingPayloadLocally(
+      {
+        uiptSharedSheet: {
+          ...baseSheet,
+          sheetId: 'uipt_sheet_5000_xyz',
+          fileName: 'NextCircle.xlsx',
+          uploadedAt: 5000,
+          updatedAt: 5000,
+        },
+        uiptSharedSheetRemovedAt: 0,
+      },
+      'smart_merge'
+    );
+    const replaced = await storage.get<any>('autobrow_uipt_shared_sheet_v1', null);
+    expect(replaced.sheetId).toBe('uipt_sheet_5000_xyz');
+    expect(replaced.fileName).toBe('NextCircle.xlsx');
+
+    // Removal tombstone newer than uploadedAt clears sheet
+    await GoogleDriveSyncEngine.applyProcessingPayloadLocally(
+      {
+        uiptSharedSheet: replaced,
+        uiptSharedSheetRemovedAt: 9000,
+      },
+      'smart_merge'
+    );
+    expect(await storage.get<any>('autobrow_uipt_shared_sheet_v1', null)).toBeNull();
+  });
 });
