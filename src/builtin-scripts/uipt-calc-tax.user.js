@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         UIPT: Calculate Bulk Tax + Unit Tax & Balance
 // @namespace    autobrow
-// @version      1.3.3
+// @version      1.4.0
 // @author       Autobrow
-// @description  On UIPT Property Search: run Calculate Bulk Tax page by page, or calculate Tax + Balance by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal, persistent Calculate Tax Status with Drive sync).
+// @description  On UIPT Property Search: run Calculate Bulk Tax page by page, or calculate Tax + Balance by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal with Locality & Undelivered Delivery Status via #ddldelivery, persistent Calculate Tax Status with Drive sync).
 // @match        http://116.0.52.52:82/Property/SearchProperty*
 // @run-at       document-idle
 // @grant        none
@@ -1770,9 +1770,15 @@
         let grid = getGrid();
         let ds = grid && grid.dataSource;
         const hasRows = grid && ds && Number(ds.total()) > 0;
-        if (!hasRows && opts.searchIfEmpty) {
+        const mustSearch = Boolean(opts.forceSearch) || (!hasRows && Boolean(opts.searchIfEmpty));
+        if (mustSearch) {
             const searchBtn = document.querySelector('#btnSearch');
             if (!searchBtn) throw new Error('Search button (#btnSearch) not found.');
+            const waitIdleStart = Date.now();
+            while (isPortalBusy() && Date.now() - waitIdleStart < 8000) {
+                if (isCancelled()) throw new Error('Sync cancelled.');
+                await wait(120);
+            }
             onProgress(0, 0, 0, 0, 'Searching properties…');
             let searchDone = false;
             const onEnd = () => { searchDone = true; };
@@ -1786,12 +1792,13 @@
                 }
                 grid = getGrid();
                 ds = grid && grid.dataSource;
-                if (!isPortalBusy() && grid && ds && (searchDone || Number(ds.total()) > 0 || (Date.now() - started > 1800 && ds.data && ds.data().length === 0))) {
+                if (!isPortalBusy() && grid && ds && (searchDone || (opts.forceSearch ? Date.now() - started > 4500 : (Number(ds.total()) > 0 || (Date.now() - started > 1800 && ds.data && ds.data().length === 0))))) {
                     break;
                 }
                 await wait(160);
             }
             if (ds && ds.unbind) try { ds.unbind('requestEnd', onEnd); } catch (e) {}
+            if (searchDone) await wait(120);
         }
         grid = await waitForGridLoaded(20000, isCancelled);
         ds = grid.dataSource;
@@ -1870,11 +1877,106 @@
         return { value: val, text: txt || val };
     }
 
+    const UNDELIVERED_RE = /un\s*delivered|not\s*delivered/i;
+
+    function readPortalDeliveryFilter() {
+        const del = readKendoFilter('#ddldelivery');
+        if (!del) return null;
+        return {
+            value: del.value,
+            text: del.text,
+            isUndelivered: UNDELIVERED_RE.test(del.text)
+        };
+    }
+
+    function applyPortalDeliveryFilter(onlyUndelivered, targetVal, targetText) {
+        const el = document.querySelector('#ddldelivery');
+        if (!el) return false;
+        const wantVal = String(targetVal || '').trim();
+        const wantTxt = String(targetText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const wantAny = Boolean(onlyUndelivered) || Boolean(wantVal) || Boolean(wantTxt);
+        try {
+            const jq = window.jQuery && window.jQuery(el);
+            const w = jq && (jq.data('kendoDropDownList') || jq.data('kendoComboBox'));
+            if (w && w.dataSource && typeof w.dataSource.data === 'function') {
+                const items = w.dataSource.data();
+                const vf = (w.options && w.options.dataValueField) || 'value';
+                const tf = (w.options && w.options.dataTextField) || 'text';
+                if (!wantAny) {
+                    for (let i = 0; i < items.length; i++) {
+                        const it = items[i];
+                        const iv = String(it[vf] ?? '').trim();
+                        const itxt = String(it[tf] ?? '').replace(/\s+/g, ' ').trim();
+                        if (!iv || iv === '0' || /^select/i.test(itxt) || /^all$/i.test(itxt)) {
+                            w.value(iv);
+                            if (typeof w.trigger === 'function') w.trigger('change');
+                            return true;
+                        }
+                    }
+                    if (typeof w.select === 'function') {
+                        w.select(0);
+                        if (typeof w.trigger === 'function') w.trigger('change');
+                        return true;
+                    }
+                } else {
+                    for (let i = 0; i < items.length; i++) {
+                        const it = items[i];
+                        const iv = String(it[vf] ?? '').trim();
+                        const itxt = String(it[tf] ?? '').replace(/\s+/g, ' ').trim();
+                        if (
+                            (onlyUndelivered && UNDELIVERED_RE.test(itxt)) ||
+                            (wantVal && iv === wantVal) ||
+                            (wantTxt && itxt.toLowerCase() === wantTxt)
+                        ) {
+                            w.value(iv);
+                            if (typeof w.trigger === 'function') w.trigger('change');
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (e) { /* fall back to native */ }
+        if (el.tagName === 'SELECT' && el.options) {
+            if (!wantAny) {
+                el.selectedIndex = 0;
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+            }
+            for (let i = 0; i < el.options.length; i++) {
+                const opt = el.options[i];
+                const ov = String(opt.value ?? '').trim();
+                const ot = String(opt.textContent ?? '').replace(/\s+/g, ' ').trim();
+                if (
+                    (onlyUndelivered && UNDELIVERED_RE.test(ot)) ||
+                    (wantVal && ov === wantVal) ||
+                    (wantTxt && ot.toLowerCase() === wantTxt)
+                ) {
+                    el.value = ov;
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     function readPortalFilterScope() {
         const loc = readKendoFilter('#ddllocalityeto');
-        return loc
-            ? { localityValue: loc.value, localityText: loc.text, summary: `Locality: ${loc.text}` }
-            : { summary: 'All Localities' };
+        const del = readPortalDeliveryFilter();
+        const parts = [];
+        parts.push(loc ? `Locality: ${loc.text}` : 'All Localities');
+        if (del) parts.push(del.isUndelivered ? 'Undelivered' : del.text);
+        const out = { summary: parts.join(' · ') };
+        if (loc) {
+            out.localityValue = loc.value;
+            out.localityText = loc.text;
+        }
+        if (del) {
+            out.deliveryValue = del.value;
+            out.deliveryText = del.text;
+            out.onlyUndelivered = del.isUndelivered;
+        }
+        return out;
     }
 
     async function applySingleCascadeFilter(selector, targetVal, targetText) {
@@ -1919,9 +2021,18 @@
 
     async function applyCascadeFilterScope(scope) {
         if (!scope || typeof scope !== 'object') return false;
-        if (!scope.localityValue && !scope.localityText) return false;
-        const ok = await applySingleCascadeFilter('#ddllocalityeto', scope.localityValue, scope.localityText);
-        if (ok) await wait(300);
+        let ok = false;
+        if (scope.localityValue || scope.localityText) {
+            const locOk = await applySingleCascadeFilter('#ddllocalityeto', scope.localityValue, scope.localityText);
+            if (locOk) {
+                ok = true;
+                await wait(300);
+            }
+        }
+        if (scope.onlyUndelivered || scope.deliveryValue || scope.deliveryText) {
+            const delOk = applyPortalDeliveryFilter(Boolean(scope.onlyUndelivered), scope.deliveryValue, scope.deliveryText);
+            if (delOk) ok = true;
+        }
         return ok;
     }
 
@@ -1946,6 +2057,7 @@
             const records = await captureKendoGridAllRecords({
                 preferredBatchSize: 250,
                 searchIfEmpty: true,
+                forceSearch: true,
                 isCancelled: () => autoSyncCancelled,
                 onProgress: (_got, _tot, _p, _tp, label) => {
                     if (label) setAutoSyncStatus(label, '');

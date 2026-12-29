@@ -3,9 +3,9 @@
 // @namespace    autobrow
 // @match        http://116.0.52.52:82/TaxReports/PaymentDetails?PropertyId*
 // @grant        none
-// @version      2.9.1
+// @version      3.0.0
 // @author       Autobrow
-// @description  Select Current Year or Combined based on previous FY closing balance, strictly detect this tab's challan PDF generation / matched browser download / portal message without false-positive closes, open report popups in the background, provide manual Current Year/Combined override & Stop before issuance, and render a sleek 236px auto-positioning draggable panel.
+// @description  Persistent & synced 3-way challan type selector (Auto / Current / Combined), persistent On/Off scroll-only switch, prominent Stop control, strict PDF/download verification without false-positive closes, background report popup handling, and a sleek 236px auto-positioning draggable panel.
 // ==/UserScript==
 
 (function () {
@@ -44,6 +44,10 @@
     const LOG_KEY = 'pt5_auto_log';
     const SCRIPT_ID = 'builtin-uipt-auto-adjust-pt5';
     const POS_KEY = 'AB_POS_PT5_AUTO_PILL';
+    const PREFS_KEY = 'AB_PREFS_PT5_AUTO_V1';
+    let scriptPrefs = { mode: 'auto', enabled: true, __updatedAt: 0 };
+    let initialHydrateResolve = null;
+    let hasLocalStoredPrefs = false;
     let halted = false;
     let runSeq = 0;
     let activeRun = 0;
@@ -59,6 +63,8 @@
     let pillCancelBtn = null;
     let pillCancelSlot = null;
     let pillStopBtn = null;
+    let pillPowerBtn = null;
+    let pillAutoBtn = null;
     let pillCurrentBtn = null;
     let pillCombinedBtn = null;
     let pillDotEl = null;
@@ -112,14 +118,102 @@
         if (pillCancelBtn) pillCancelBtn.hidden = true;
     }
 
-    function syncOverrideButtons(selectedVal) {
+    function normalizePrefs(raw) {
+        const src = raw && typeof raw === 'object' ? raw : {};
+        const mode = (src.mode === 'current' || src.mode === 'combined' || src.mode === 'auto') ? src.mode : 'auto';
+        const enabled = typeof src.enabled === 'boolean' ? src.enabled : true;
+        const ts = typeof src.__updatedAt === 'number' && Number.isFinite(src.__updatedAt) ? src.__updatedAt : 0;
+        return { mode: mode, enabled: enabled, __updatedAt: ts };
+    }
+
+    function modeDisplayName(m) {
+        if (m === 'current') return 'Current';
+        if (m === 'combined') return 'Combined';
+        return 'Auto';
+    }
+
+    function loadLocalPrefs() {
+        try {
+            const rawStr = localStorage.getItem(PREFS_KEY);
+            if (rawStr) {
+                hasLocalStoredPrefs = true;
+                scriptPrefs = normalizePrefs(JSON.parse(rawStr));
+                return;
+            }
+        } catch (e) { /* ignore */ }
+        hasLocalStoredPrefs = false;
+        scriptPrefs = { mode: 'auto', enabled: true, __updatedAt: 0 };
+    }
+
+    function persistLocalPrefs() {
+        try {
+            localStorage.setItem(PREFS_KEY, JSON.stringify(scriptPrefs));
+            hasLocalStoredPrefs = true;
+        } catch (e) { /* ignore */ }
+    }
+
+    function savePrefs(patch, broadcastRemote) {
+        const next = normalizePrefs(Object.assign({}, scriptPrefs, patch || {}));
+        next.__updatedAt = Math.max(Date.now(), scriptPrefs.__updatedAt + 1);
+        scriptPrefs = next;
+        persistLocalPrefs();
+        syncControlButtons();
+        if (broadcastRemote !== false) {
+            try {
+                window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-save', {
+                    detail: JSON.stringify({ scriptId: SCRIPT_ID, prefs: scriptPrefs })
+                }));
+            } catch (e) { /* ignore */ }
+        }
+    }
+
+    function applyIncomingPrefs(incoming) {
+        if (!incoming || typeof incoming !== 'object') return;
+        const next = normalizePrefs(incoming);
+        const shouldApply = !hasLocalStoredPrefs ||
+            scriptPrefs.__updatedAt === 0 ||
+            next.__updatedAt >= scriptPrefs.__updatedAt;
+        if (!shouldApply) return;
+        const wasEnabled = scriptPrefs.enabled;
+        scriptPrefs = next;
+        persistLocalPrefs();
+        syncControlButtons();
+        if (wasEnabled && !scriptPrefs.enabled && activeRun !== 0 && !challanIssued) {
+            activeRun = 0;
+            halted = true;
+            clearCloseTimers();
+            emitIssueState('clear');
+            emitRunState(false);
+            setPill('Off · Scroll only', 'Auto-issue turned OFF', 'warn');
+            syncControlButtons();
+        }
+    }
+
+    function syncControlButtons() {
+        if (pillAutoBtn) {
+            const on = scriptPrefs.mode === 'auto';
+            pillAutoBtn.classList.toggle('active', on);
+            pillAutoBtn.setAttribute('aria-pressed', String(on));
+        }
         if (pillCurrentBtn) {
-            pillCurrentBtn.disabled = challanIssued;
-            pillCurrentBtn.classList.toggle('active', selectedVal === CONFIG.CURRENT_YEAR_VALUE);
+            const on = scriptPrefs.mode === 'current';
+            pillCurrentBtn.classList.toggle('active', on);
+            pillCurrentBtn.setAttribute('aria-pressed', String(on));
         }
         if (pillCombinedBtn) {
-            pillCombinedBtn.disabled = challanIssued;
-            pillCombinedBtn.classList.toggle('active', selectedVal === CONFIG.COMBINED_VALUE);
+            const on = scriptPrefs.mode === 'combined';
+            pillCombinedBtn.classList.toggle('active', on);
+            pillCombinedBtn.setAttribute('aria-pressed', String(on));
+        }
+        if (pillPowerBtn) {
+            const enabled = Boolean(scriptPrefs.enabled);
+            pillPowerBtn.classList.toggle('is-on', enabled);
+            pillPowerBtn.classList.toggle('is-off', !enabled);
+            pillPowerBtn.setAttribute('aria-pressed', String(enabled));
+            pillPowerBtn.textContent = enabled ? 'On' : 'Off';
+            pillPowerBtn.title = enabled
+                ? 'Auto-issue is ON — click to switch Off (scroll-only mode)'
+                : 'Auto-issue is OFF (scroll-only) — click to switch On';
         }
         if (pillStopBtn) {
             pillStopBtn.disabled = challanIssued && activeRun === 0 && !closeScheduled;
@@ -133,9 +227,48 @@
         emitIssueState('clear');
         emitRunState(false);
         const msg = reason || 'Stopped by user';
-        setPill('Stopped', challanIssued ? 'Challan already issued' : 'Choose Current Year or Combined', 'warn');
-        syncOverrideButtons(getCheckedRadioValue());
+        setPill(
+            'Stopped',
+            challanIssued ? 'Challan already issued' : 'Mode: ' + modeDisplayName(scriptPrefs.mode) + (scriptPrefs.enabled ? ' · On' : ' · Off'),
+            'warn'
+        );
+        syncControlButtons();
         emitLog('warn', msg);
+    }
+
+    function selectPersistentMode(nextMode) {
+        const label = modeDisplayName(nextMode);
+        savePrefs({ mode: nextMode }, true);
+        emitLog('info', 'Challan type mode saved & synced: ' + label);
+        if (challanIssued) {
+            setPill('Mode: ' + label, 'Applies to next challan tab', 'ok');
+        } else if (!scriptPrefs.enabled) {
+            setPill('Off · Scroll only', 'Saved mode: ' + label + ' (auto-issue OFF)', 'warn');
+        } else if (activeRun === 0) {
+            setPill('Mode: ' + label, 'Saved & synced (applies on next run)', 'ok');
+        } else {
+            setPill('Mode: ' + label, 'Saved & synced', 'ok');
+        }
+    }
+
+    function togglePersistentPower() {
+        const nextEnabled = !scriptPrefs.enabled;
+        savePrefs({ enabled: nextEnabled }, true);
+        emitLog('info', 'Auto-issue switched ' + (nextEnabled ? 'ON' : 'OFF') + ' (saved & synced)');
+        if (!nextEnabled) {
+            if (activeRun !== 0 && !challanIssued) {
+                activeRun = 0;
+                halted = true;
+                clearCloseTimers();
+                emitIssueState('clear');
+                emitRunState(false);
+            }
+            setPill('Off · Scroll only', 'Balances revealed · Auto-issue is OFF', 'warn');
+            syncControlButtons();
+            return;
+        }
+        setPill('Auto-issue ON', 'Mode: ' + modeDisplayName(scriptPrefs.mode) + ' · active on next tab', 'ok');
+        syncControlButtons();
     }
 
     function findRtypeRadio(value) {
@@ -200,7 +333,7 @@
     function cancelClose() {
         clearCloseTimers();
         setPill('Close cancelled', challanIssued ? 'Challan issued — tab stays open' : 'Tab will stay open', 'ok');
-        syncOverrideButtons(getCheckedRadioValue());
+        syncControlButtons();
         emitLog('info', 'Auto-close cancelled by user');
     }
 
@@ -228,16 +361,25 @@
             '@keyframes abPulse{50%{opacity:.35}}',
             '.body{padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px}',
             '.detail{font-size:11px;line-height:1.38;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:15px}',
-            '.mode-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}',
-            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:600 11px/1 var(--sans);height:28px;padding:0 9px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,transform .1s}',
+            '.mode-seg{display:grid;grid-template-columns:1fr 1fr 1.12fr;gap:3px;padding:3px;background:var(--wash);border:1px solid var(--line);border-radius:10px}',
+            '.ctrl-row{display:grid;grid-template-columns:1fr 1fr;gap:6px}',
+            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:600 11px/1 var(--sans);height:28px;padding:0 8px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,transform .1s,filter .15s}',
             'button:hover:not(:disabled){background:var(--wash-h);border-color:var(--teal);color:var(--teal)}',
             'button:active:not(:disabled){transform:scale(.97)}',
             'button:disabled{opacity:.48;cursor:not-allowed}',
-            'button.mode{display:inline-flex;align-items:center;justify-content:center;width:100%}',
-            'button.mode.active{background:var(--teal);border-color:var(--teal);color:#fff}',
-            'button.mode.active:hover:not(:disabled){background:var(--teal-h);border-color:var(--teal-h);color:#fff}',
-            'button.stop{height:24px;padding:0 8px;font-size:10.5px;background:var(--red-wash);color:var(--red);border-color:transparent;flex-shrink:0}',
-            'button.stop:hover:not(:disabled){background:var(--red);border-color:var(--red);color:#fff}',
+            'button.mode{display:inline-flex;align-items:center;justify-content:center;width:100%;height:26px;padding:0 4px;border:0;border-radius:7px;background:transparent;color:var(--ink2);font-size:11px;font-weight:600}',
+            'button.mode:hover:not(:disabled){background:rgba(255,255,255,.55);color:var(--ink);border-color:transparent}',
+            '.pill[data-theme="dark"] button.mode:hover:not(:disabled){background:rgba(255,255,255,.08);color:var(--ink)}',
+            'button.mode.active{background:var(--teal);color:#fff;box-shadow:0 1px 2px rgba(16,24,40,.14)}',
+            'button.mode.active:hover:not(:disabled){background:var(--teal-h);color:#fff}',
+            'button.power{height:30px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:11.5px;font-weight:700;border-radius:9px}',
+            'button.power::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.9}',
+            'button.power.is-on{background:var(--teal-wash);border-color:rgba(11,122,102,.35);color:var(--teal)}',
+            'button.power.is-on:hover:not(:disabled){background:var(--teal);border-color:var(--teal);color:#fff}',
+            'button.power.is-off{background:var(--amb-wash);border-color:rgba(146,87,10,.35);color:var(--amb)}',
+            'button.power.is-off:hover:not(:disabled){filter:brightness(.96);border-color:var(--amb);color:var(--amb)}',
+            'button.stop{height:30px;font-size:11.5px;font-weight:700;border-radius:9px;background:var(--red);color:#fff;border-color:var(--red);box-shadow:0 1px 2px rgba(180,35,24,.28)}',
+            'button.stop:hover:not(:disabled){filter:brightness(1.07);background:var(--red);border-color:var(--red);color:#fff}',
             '.sub-slot{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .24s cubic-bezier(.22,1,.36,1),opacity .2s ease,margin-top .24s cubic-bezier(.22,1,.36,1)}',
             '.sub-slot.open{grid-template-rows:1fr;opacity:1;margin-top:2px}',
             '.sub-slot-in{min-height:0;overflow:hidden}',
@@ -269,18 +411,7 @@
         ttl.appendChild(pillDotEl);
         ttl.appendChild(pillStatusEl);
 
-        pillStopBtn = document.createElement('button');
-        pillStopBtn.id = 'ab-btn-stop';
-        pillStopBtn.type = 'button';
-        pillStopBtn.className = 'stop';
-        pillStopBtn.textContent = 'Stop';
-        pillStopBtn.title = 'Stop auto flow and cancel auto-close';
-        pillStopBtn.addEventListener('click', function () {
-            stopCurrentFlow('Stopped by user via Stop button');
-        });
-
         top.appendChild(ttl);
-        top.appendChild(pillStopBtn);
 
         const body = document.createElement('div');
         body.className = 'body';
@@ -288,17 +419,29 @@
         pillDetailEl.className = 'detail';
         pillDetailEl.textContent = 'Waiting for ledger tables…';
 
-        const modeGrid = document.createElement('div');
-        modeGrid.className = 'mode-grid';
+        const modeSeg = document.createElement('div');
+        modeSeg.className = 'mode-seg';
+        modeSeg.setAttribute('role', 'group');
+        modeSeg.setAttribute('aria-label', 'Challan type mode');
+
+        pillAutoBtn = document.createElement('button');
+        pillAutoBtn.id = 'ab-btn-auto';
+        pillAutoBtn.type = 'button';
+        pillAutoBtn.className = 'mode';
+        pillAutoBtn.textContent = 'Auto';
+        pillAutoBtn.title = 'Auto-decide Current or Combined from previous year balance (saved & synced)';
+        pillAutoBtn.addEventListener('click', function () {
+            selectPersistentMode('auto');
+        });
 
         pillCurrentBtn = document.createElement('button');
         pillCurrentBtn.id = 'ab-btn-current';
         pillCurrentBtn.type = 'button';
         pillCurrentBtn.className = 'mode';
-        pillCurrentBtn.textContent = 'Current Year';
-        pillCurrentBtn.title = 'Switch to Current Year and re-run issuance (before challan is issued)';
+        pillCurrentBtn.textContent = 'Current';
+        pillCurrentBtn.title = 'Always select Current Year (saved & synced until changed)';
         pillCurrentBtn.addEventListener('click', function () {
-            manualSelectAndComplete(CONFIG.CURRENT_YEAR_VALUE);
+            selectPersistentMode('current');
         });
 
         pillCombinedBtn = document.createElement('button');
@@ -306,13 +449,37 @@
         pillCombinedBtn.type = 'button';
         pillCombinedBtn.className = 'mode';
         pillCombinedBtn.textContent = 'Combined';
-        pillCombinedBtn.title = 'Switch to Combined and re-run issuance (before challan is issued)';
+        pillCombinedBtn.title = 'Always select Combined (saved & synced until changed)';
         pillCombinedBtn.addEventListener('click', function () {
-            manualSelectAndComplete(CONFIG.COMBINED_VALUE);
+            selectPersistentMode('combined');
         });
 
-        modeGrid.appendChild(pillCurrentBtn);
-        modeGrid.appendChild(pillCombinedBtn);
+        modeSeg.appendChild(pillAutoBtn);
+        modeSeg.appendChild(pillCurrentBtn);
+        modeSeg.appendChild(pillCombinedBtn);
+
+        const ctrlRow = document.createElement('div');
+        ctrlRow.className = 'ctrl-row';
+
+        pillPowerBtn = document.createElement('button');
+        pillPowerBtn.id = 'ab-btn-power';
+        pillPowerBtn.type = 'button';
+        pillPowerBtn.className = 'power is-on';
+        pillPowerBtn.textContent = 'On';
+        pillPowerBtn.addEventListener('click', togglePersistentPower);
+
+        pillStopBtn = document.createElement('button');
+        pillStopBtn.id = 'ab-btn-stop';
+        pillStopBtn.type = 'button';
+        pillStopBtn.className = 'stop';
+        pillStopBtn.textContent = 'Stop';
+        pillStopBtn.title = 'Stop current tab flow and cancel auto-close';
+        pillStopBtn.addEventListener('click', function () {
+            stopCurrentFlow('Stopped by user via Stop button');
+        });
+
+        ctrlRow.appendChild(pillPowerBtn);
+        ctrlRow.appendChild(pillStopBtn);
 
         pillCancelSlot = document.createElement('div');
         pillCancelSlot.className = 'sub-slot';
@@ -331,7 +498,8 @@
         pillCancelSlot.appendChild(pillCancelIn);
 
         body.appendChild(pillDetailEl);
-        body.appendChild(modeGrid);
+        body.appendChild(modeSeg);
+        body.appendChild(ctrlRow);
         body.appendChild(pillCancelSlot);
 
         pill.appendChild(top);
@@ -339,6 +507,7 @@
         shadow.appendChild(style);
         shadow.appendChild(pill);
         document.body.appendChild(host);
+        syncControlButtons();
 
         const MARGIN = 8;
         let anchor = null;
@@ -1004,36 +1173,8 @@
             return false;
         }
 
-        syncOverrideButtons(checkedVal);
+        syncControlButtons();
         return true;
-    }
-
-    async function closeIssuanceModalIfOpen() {
-        try {
-            if (window.jQuery) {
-                const kw = window.jQuery('#modal_Billissance').data('kendoWindow');
-                if (kw && typeof kw.close === 'function') kw.close();
-            }
-        } catch (e) { /* ignore */ }
-        try {
-            if (window.alertify && typeof window.alertify.closeAll === 'function') {
-                window.alertify.closeAll();
-            }
-        } catch (e) { /* ignore */ }
-        const content = document.getElementById('modal_Billissance');
-        const wrap = content && content.closest('.k-window');
-        if (wrap && wrap.style.display !== 'none') {
-            const closeBtn = wrap.querySelector('.k-window-action, .k-i-close');
-            if (closeBtn && typeof closeBtn.click === 'function') {
-                try { closeBtn.click(); } catch (e) { /* ignore */ }
-            }
-        }
-        const cb = document.getElementById('cbNOC');
-        if (cb && cb.checked) cb.checked = false;
-        const closed = await waitFor(function () {
-            return !isConfirmModalOpen();
-        }, 4000, 100);
-        return Boolean(closed);
     }
 
     // ===================== STATE DETECTION =====================
@@ -1208,7 +1349,7 @@
         issueAjaxMessage = '';
         emitIssueState('arm');
         challanIssued = true;
-        syncOverrideButtons(getCheckedRadioValue());
+        syncControlButtons();
         btnNOC.click();
         setPill('Issuing challan…', 'Waiting for portal confirmation or download', 'ok');
         record('submitted', 'Issue clicked');
@@ -1239,35 +1380,20 @@
         record('warning', 'Timed out without confirmed PDF or download; tab kept open');
     }
 
-    async function manualSelectAndComplete(radioValue) {
-        if (challanIssued) {
-            setPill('Challan already issued', 'Cannot switch mode after issuance', 'warn');
-            syncOverrideButtons(getCheckedRadioValue());
-            return;
+    function resolveDecisionFromPrefs() {
+        if (scriptPrefs.mode === 'current') {
+            return { value: CONFIG.CURRENT_YEAR_VALUE, balance: 'Fixed: Current', label: 'Current (fixed)' };
         }
-        const label = radioValue === CONFIG.CURRENT_YEAR_VALUE ? 'Current Year' : 'Combined';
-        const id = ++runSeq;
-        activeRun = id;
-        halted = false;
-        clearCloseTimers();
-        emitRunState(true);
-
-        syncOverrideButtons(radioValue);
-        setPill('Switching…', 'Closing dialog & selecting ' + label, 'warn');
-        emitLog('info', 'Manual override: switching to ' + label);
-
-        await closeIssuanceModalIfOpen();
-        if (!isRunActive(id) || challanIssued) return;
-
-        const ok = await selectRadioVerified({ value: radioValue, balance: 'manual' }, id);
-        if (!isRunActive(id)) return;
-        if (!ok) {
-            setPill('Switch failed', 'Could not select ' + label, 'error');
-            return;
+        if (scriptPrefs.mode === 'combined') {
+            return { value: CONFIG.COMBINED_VALUE, balance: 'Fixed: Combined', label: 'Combined (fixed)' };
         }
-        revealBalances();
-        setPill(label + ' (manual)', 'Re-running issuance flow', 'ok');
-        await completeIssueFlow(id);
+        const decision = decideRadio();
+        if (!decision) return null;
+        return {
+            value: decision.value,
+            balance: decision.balance,
+            label: decision.value === CONFIG.CURRENT_YEAR_VALUE ? 'Auto → Current Year' : 'Auto → Combined'
+        };
     }
 
     async function run() {
@@ -1289,18 +1415,27 @@
             return closeSoon();
         }
 
-        // Show the balances once the ledger stabilizes (no intrusive 8s scroll loop)
+        // Always scroll down and reveal the balance column at the right edge (even when Off)
         revealBalances();
 
-        // 1. Choose Current Year / Combined (verified, handlers settled)
-        const decision = decideRadio();
+        if (!scriptPrefs.enabled) {
+            activeRun = 0;
+            emitRunState(false);
+            setPill('Off · Scroll only', 'Balances revealed · Auto-issue is OFF', 'warn');
+            syncControlButtons();
+            emitLog('info', 'Auto-issue is OFF — scrolled to balances and paused.');
+            return;
+        }
+
+        // 1. Choose radio from persistent 3-way mode (Auto / Current / Combined)
+        const decision = resolveDecisionFromPrefs();
         if (!decision) return closeSoon();
         setPill(
-            decision.value === CONFIG.CURRENT_YEAR_VALUE ? 'Current Year' : 'Combined',
-            'Prev balance: ' + decision.balance,
+            decision.label,
+            typeof decision.balance === 'number' ? 'Prev balance: ' + decision.balance : decision.balance,
             'ok'
         );
-        syncOverrideButtons(decision.value);
+        syncControlButtons();
         if (!(await selectRadioVerified(decision, id))) {
             if (isRunActive(id)) return closeSoon();
             return;
@@ -1311,7 +1446,45 @@
         await completeIssueFlow(id);
     }
 
+    function hookPrefsSync() {
+        window.addEventListener('autobrow:builtin-prefs-hydrate', function (ev) {
+            const d = ev && ev.detail;
+            if (!d || d.scriptId !== SCRIPT_ID || !d.prefs) return;
+            applyIncomingPrefs(d.prefs);
+            if (initialHydrateResolve) {
+                const res = initialHydrateResolve;
+                initialHydrateResolve = null;
+                res(true);
+            }
+        });
+        window.addEventListener('storage', function (ev) {
+            if (!ev || ev.key !== PREFS_KEY || !ev.newValue) return;
+            try { applyIncomingPrefs(JSON.parse(ev.newValue)); } catch (e) { /* ignore */ }
+        });
+    }
+
+    function waitForInitialPrefsHydrate(timeoutMs) {
+        return new Promise(function (resolve) {
+            let done = false;
+            const finish = function () {
+                if (done) return;
+                done = true;
+                initialHydrateResolve = null;
+                resolve(true);
+            };
+            initialHydrateResolve = finish;
+            try {
+                window.dispatchEvent(new CustomEvent('autobrow:builtin-prefs-request', {
+                    detail: JSON.stringify({ scriptId: SCRIPT_ID })
+                }));
+            } catch (e) { finish(); return; }
+            setTimeout(finish, timeoutMs || 180);
+        });
+    }
+
     function start() {
+        loadLocalPrefs();
+        hookPrefsSync();
         mountStatusPill();
         overridePrompts();
         hookWindowOpen();
@@ -1319,8 +1492,15 @@
         hookPortalDownloadEvents();
         hookIssueAjaxObserver();
         hookAlertify();
-        emitRunState(true);
-        run().catch(function (e) {
+        waitForInitialPrefsHydrate(180).then(function () {
+            syncControlButtons();
+            if (!scriptPrefs.enabled) {
+                setPill('Off · Scroll only', 'Scrolling to balances…', 'warn');
+            } else {
+                emitRunState(true);
+            }
+            return run();
+        }).catch(function (e) {
             setPill('Script error', String(e), 'error');
             record('error', 'Script exception: ' + e);
             closeSoon();

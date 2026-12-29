@@ -1,8 +1,6 @@
 import { UserScript } from '../types/script';
 import { parseUserScript } from './parser';
 
-import pt10CombinedCode from '../builtin-scripts/pt10-combined-auto.user.js?raw';
-import pt10CurrentCode from '../builtin-scripts/pt10-current-auto.user.js?raw';
 import uiptPt5ChallanCode from '../builtin-scripts/uipt-pt5-challan.user.js?raw';
 import uiptPrintChallanCode from '../builtin-scripts/uipt-print-challan.user.js?raw';
 import uiptCalcTaxCode from '../builtin-scripts/uipt-calc-tax.user.js?raw';
@@ -121,20 +119,6 @@ const SPECS: RawSpec[] = [
     tags: ['excise', 'punjab-highway', 'hipt', 'owner-occupier'],
     rawCode: hiptOwnerOccupierCode,
   },
-  {
-    id: 'builtin-pt10-combined',
-    slug: 'pt10-combined-auto',
-    defaultEnabled: false,
-    tags: ['excise', 'pt10', 'combined', 'legacy'],
-    rawCode: pt10CombinedCode,
-  },
-  {
-    id: 'builtin-pt10-current',
-    slug: 'pt10-current-auto',
-    defaultEnabled: false,
-    tags: ['excise', 'pt10', 'current', 'legacy'],
-    rawCode: pt10CurrentCode,
-  },
 ];
 
 function normalizeCode(code: string): string {
@@ -185,6 +169,11 @@ export const BUILTIN_PORTAL_SCRIPTS: UserScript[] = BUILTIN_PORTAL_ENTRIES.map(
 export const BUILTIN_PORTAL_SCRIPT_IDS: ReadonlySet<string> = new Set(
   BUILTIN_PORTAL_ENTRIES.map((entry) => entry.id)
 );
+
+export const RETIRED_BUILTIN_PORTAL_SCRIPT_IDS: ReadonlySet<string> = new Set([
+  'builtin-pt10-combined',
+  'builtin-pt10-current',
+]);
 
 const ENTRY_BY_ID = new Map<string, BuiltinPortalScriptEntry>(
   BUILTIN_PORTAL_ENTRIES.map((entry) => [entry.id, entry])
@@ -298,10 +287,15 @@ export function deduplicateBuiltinPortalScripts(
     return 0;
   };
 
-  // Pass 1: collapse any exact duplicate IDs
+  // Pass 1: collapse any exact duplicate IDs & retire removed legacy built-in scripts
   const seenIdxById = new Map<string, number>();
   const working: UserScript[] = [];
   for (const s of input) {
+    if (RETIRED_BUILTIN_PORTAL_SCRIPT_IDS.has(s.id)) {
+      removedIds.push(s.id);
+      changed = true;
+      continue;
+    }
     const prevIdx = seenIdxById.get(s.id);
     if (prevIdx === undefined) {
       seenIdxById.set(s.id, working.length);

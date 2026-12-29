@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   BUILTIN_PORTAL_ENTRIES,
   BUILTIN_PORTAL_SCRIPTS,
+  RETIRED_BUILTIN_PORTAL_SCRIPT_IDS,
   findBuiltinPortalEntryByLegacyName,
   getBuiltinPortalEntry,
   isBuiltinPortalScript,
@@ -20,19 +21,19 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     await storage.remove('autobrow_migration_v13_done');
   });
 
-  it('registers all 14 built-in portal scripts with valid metadata and files on disk', () => {
-    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(14);
-    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(14);
+  it('registers all 12 built-in portal scripts with valid metadata and files on disk', () => {
+    expect(BUILTIN_PORTAL_ENTRIES.length).toBe(12);
+    expect(BUILTIN_PORTAL_SCRIPTS.length).toBe(12);
 
     const enabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => s.enabled).length;
     const disabledCount = BUILTIN_PORTAL_SCRIPTS.filter((s) => !s.enabled).length;
     expect(enabledCount).toBe(10);
-    expect(disabledCount).toBe(4);
+    expect(disabledCount).toBe(2);
 
-    expect(getBuiltinPortalEntry('builtin-pt10-combined')?.defaultEnabled).toBe(false);
-    expect(getBuiltinPortalEntry('builtin-pt10-current')?.defaultEnabled).toBe(false);
     expect(getBuiltinPortalEntry('builtin-hipt-add-property')?.defaultEnabled).toBe(false);
     expect(getBuiltinPortalEntry('builtin-hipt-owner-occupier')?.defaultEnabled).toBe(false);
+    expect(RETIRED_BUILTIN_PORTAL_SCRIPT_IDS.has('builtin-pt10-combined')).toBe(true);
+    expect(RETIRED_BUILTIN_PORTAL_SCRIPT_IDS.has('builtin-pt10-current')).toBe(true);
 
     for (const entry of BUILTIN_PORTAL_ENTRIES) {
       const diskPath = path.resolve(process.cwd(), 'src', entry.file);
@@ -306,7 +307,22 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(printCode).toContain('applyPortalIssueDate');
     expect(printCode).toContain('pin-fallback');
     expect(printCode).toContain('suffixedCount');
+    expect(printCode).toContain('ddlbillDelivery');
+    expect(printCode).toContain('bulkDeliveryPills');
+    expect(printCode).toContain('bulkOnlyUndelivered');
+    expect(printCode).toContain('Select a Locality filter first');
     expect(printCode).toContain('btnPrintData');
+
+    const pt5Code = getBuiltinPortalEntry('builtin-uipt-pt5-challan')!.code;
+    expect(pt5Code).toContain('ddldelivery');
+    expect(pt5Code).toContain('sheetOnlyUndelivered');
+    expect(pt5Code).toContain('applyPortalDeliveryFilter');
+    expect(pt5Code).toContain('forceSearch');
+
+    const calcTaxCode = getBuiltinPortalEntry('builtin-uipt-calc-tax')!.code;
+    expect(calcTaxCode).toContain('ddldelivery');
+    expect(calcTaxCode).toContain('applyPortalDeliveryFilter');
+    expect(calcTaxCode).toContain('forceSearch');
     expect(printCode).toContain('modal_DueDateBulk');
     expect(printCode).toContain('PrintDueDatePT10Bulk');
     expect(printCode).toContain('txtDueDateBulk');
@@ -335,6 +351,30 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     }
     expect(getBuiltinPortalEntry('builtin-sf-print-challan')!.code).toContain('Go to page');
     expect(getBuiltinPortalEntry('builtin-sf-print-challan')!.code).toContain('detectPortalPagination');
+  });
+
+  it('retires and tombstones legacy standalone PT10 scripts automatically on upgrade', async () => {
+    await storage.set('autobrow_scripts', [
+      {
+        ...BUILTIN_PORTAL_SCRIPTS[0],
+        id: 'builtin-pt10-combined',
+        name: 'Legacy PT10 Combined',
+        enabled: true,
+      },
+      {
+        ...BUILTIN_PORTAL_SCRIPTS[0],
+        id: 'builtin-pt10-current',
+        name: 'Legacy PT10 Current',
+        enabled: false,
+      },
+    ]);
+
+    const loaded = await storage.getScripts();
+    expect(loaded.some((s) => s.id === 'builtin-pt10-combined')).toBe(false);
+    expect(loaded.some((s) => s.id === 'builtin-pt10-current')).toBe(false);
+    const deleted = await storage.getDeletedScriptIds();
+    expect(deleted['builtin-pt10-combined']).toBeTypeOf('number');
+    expect(deleted['builtin-pt10-current']).toBeTypeOf('number');
   });
 
   it('seeds all 11 scripts on fresh install and upgrades legacy Violentmonkey copies in-place without duplicates', async () => {
@@ -592,17 +632,23 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     ).toBe(true);
     expect(uiptPt5.code).toContain('AB_ROUTE_RE = /^\\/Property\\/SearchProperty/i;');
 
-    // uipt-auto-adjust-pt5 exposes Stop + Current Year + Combined overrides guarded by challanIssued
+    // uipt-auto-adjust-pt5 exposes persistent 3-way Auto/Current/Combined selector, On/Off scroll-only switch, and prominent Stop
     for (const marker of [
-      'Current Year',
-      'Combined',
+      'ab-btn-auto',
+      'ab-btn-current',
+      'ab-btn-combined',
+      'ab-btn-power',
       'ab-btn-stop',
       'challanIssued',
-      'closeIssuanceModalIfOpen',
+      'autobrow:builtin-prefs-save',
+      'autobrow:builtin-prefs-hydrate',
       'autobrow:builtin-route-sync',
+      'Off · Scroll only',
     ]) {
       expect(autoAdjust).toContain(marker);
     }
+    expect(autoAdjust).not.toContain('manualSelectAndComplete');
+    expect(autoAdjust).not.toContain('closeIssuanceModalIfOpen');
 
     // storage.getScripts() refreshes stale unmodified built-in even when @version matches, keeping enabled state
     await storage.remove('autobrow_scripts');

@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (Bulk 50 + By PIN)
 // @namespace    autobrow
-// @version      1.6.1
+// @version      1.7.0
 // @author       Autobrow
-// @description  On UIPT Issued PT5 Challans: bulk-print type-wise (Current / Combined / Arrears) respecting Date of Issue (#txtPaymentDate) and covering suffixed serials (304/E, 288/1, 1926/2) + PIN fallback for blank/non-numeric serials, or print/view by PIN / shared Excel/CSV sheet.
+// @description  On UIPT Issued PT5 Challans: bulk-print type-wise (Current / Combined / Arrears) with mandatory Locality, optional Undelivered filter (#ddlbillDelivery), Date of Issue (#txtPaymentDate), and suffixed serials (304/E, 288/1, 1926/2) + PIN fallback, or print/view by PIN / shared Excel/CSV sheet.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
 // @run-at       document-idle
 // @grant        none
@@ -413,6 +413,7 @@
         .bulk-btn.reprint { background: var(--surface); color: var(--teal); }
         .bulk-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 7px; }
         .type-pills { display: grid; grid-template-columns: auto 1fr 1.15fr 1fr; gap: 3px; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
+        .delivery-pills { display: grid; grid-template-columns: 1fr 1.25fr; gap: 3px; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
         .tpill { height: 24px; padding: 0 5px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 10px; font-weight: 600; white-space: nowrap; transition: background .15s, color .15s; }
         .tpill:hover:not(:disabled) { background: var(--wash); color: var(--ink); }
         .tpill.active { background: var(--teal); color: #fff; }
@@ -495,6 +496,16 @@
                                 <button class="tpill active" type="button" data-type="Current Year Bill" aria-pressed="true">Current</button>
                                 <button class="tpill active" type="button" data-type="Combined Bill" aria-pressed="true">Combined</button>
                                 <button class="tpill active" type="button" data-type="Arrears Bill" aria-pressed="true">Arrears</button>
+                            </div>
+                        </div>
+                        <div class="field" style="margin-bottom:6px;">
+                            <div class="field-head" style="margin-bottom:4px;">
+                                <label>Delivery status</label>
+                                <span class="count" id="bulkDeliveryState">All</span>
+                            </div>
+                            <div class="delivery-pills" id="bulkDeliveryPills" role="group" aria-label="Delivery status">
+                                <button class="tpill active" type="button" data-delivery="all" aria-pressed="true">All</button>
+                                <button class="tpill" type="button" data-delivery="undelivered" aria-pressed="false">Undelivered</button>
                             </div>
                         </div>
                         <div class="bulk-max-row">
@@ -1026,6 +1037,10 @@
                     if (typeof renderBulkTypePills === 'function') renderBulkTypePills();
                 }
             }
+            if (typeof incoming.bulkOnlyUndelivered === 'boolean') {
+                bulkOnlyUndelivered = incoming.bulkOnlyUndelivered;
+                if (typeof renderBulkDeliveryPills === 'function') renderBulkDeliveryPills();
+            }
         } catch (e) { /* ignore */ }
     });
     try {
@@ -1055,6 +1070,7 @@
 
     let bulkPlan = store.get(KEYS.bulkBatches, null);
     let selectedBulkTypes = BULK_BILL_TYPES.map(t => t.value);
+    let bulkOnlyUndelivered = false;
     let bulkScanning = false;
     let bulkScanCancelled = false;
     let bulkPrintedChallans = 0;
@@ -1840,11 +1856,106 @@
         return { value: val, text: txt || val };
     }
 
+    const UNDELIVERED_RE = /un\s*delivered|not\s*delivered/i;
+
+    function readPortalDeliveryFilter() {
+        const del = readKendoFilter('#ddlbillDelivery');
+        if (!del) return null;
+        return {
+            value: del.value,
+            text: del.text,
+            isUndelivered: UNDELIVERED_RE.test(del.text)
+        };
+    }
+
+    function applyPortalDeliveryFilter(onlyUndelivered, targetVal, targetText) {
+        const el = document.querySelector('#ddlbillDelivery');
+        if (!el) return false;
+        const wantVal = String(targetVal || '').trim();
+        const wantTxt = String(targetText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const wantAny = Boolean(onlyUndelivered) || Boolean(wantVal) || Boolean(wantTxt);
+        try {
+            const jq = window.jQuery && window.jQuery(el);
+            const w = jq && (jq.data('kendoDropDownList') || jq.data('kendoComboBox'));
+            if (w && w.dataSource && typeof w.dataSource.data === 'function') {
+                const items = w.dataSource.data();
+                const vf = (w.options && w.options.dataValueField) || 'value';
+                const tf = (w.options && w.options.dataTextField) || 'text';
+                if (!wantAny) {
+                    for (let i = 0; i < items.length; i++) {
+                        const it = items[i];
+                        const iv = String(it[vf] ?? '').trim();
+                        const itxt = String(it[tf] ?? '').replace(/\s+/g, ' ').trim();
+                        if (!iv || iv === '0' || /^select/i.test(itxt) || /^all$/i.test(itxt)) {
+                            w.value(iv);
+                            if (typeof w.trigger === 'function') w.trigger('change');
+                            return true;
+                        }
+                    }
+                    if (typeof w.select === 'function') {
+                        w.select(0);
+                        if (typeof w.trigger === 'function') w.trigger('change');
+                        return true;
+                    }
+                } else {
+                    for (let i = 0; i < items.length; i++) {
+                        const it = items[i];
+                        const iv = String(it[vf] ?? '').trim();
+                        const itxt = String(it[tf] ?? '').replace(/\s+/g, ' ').trim();
+                        if (
+                            (onlyUndelivered && UNDELIVERED_RE.test(itxt)) ||
+                            (wantVal && iv === wantVal) ||
+                            (wantTxt && itxt.toLowerCase() === wantTxt)
+                        ) {
+                            w.value(iv);
+                            if (typeof w.trigger === 'function') w.trigger('change');
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (e) { /* fall back to native */ }
+        if (el.tagName === 'SELECT' && el.options) {
+            if (!wantAny) {
+                el.selectedIndex = 0;
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+            }
+            for (let i = 0; i < el.options.length; i++) {
+                const opt = el.options[i];
+                const ov = String(opt.value ?? '').trim();
+                const ot = String(opt.textContent ?? '').replace(/\s+/g, ' ').trim();
+                if (
+                    (onlyUndelivered && UNDELIVERED_RE.test(ot)) ||
+                    (wantVal && ov === wantVal) ||
+                    (wantTxt && ot.toLowerCase() === wantTxt)
+                ) {
+                    el.value = ov;
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     function readPortalFilterScope() {
         const loc = readKendoFilter('#ddllocalityeto');
-        return loc
-            ? { localityValue: loc.value, localityText: loc.text, summary: `Locality: ${loc.text}` }
-            : { summary: 'All Localities' };
+        const del = readPortalDeliveryFilter();
+        const parts = [];
+        parts.push(loc ? `Locality: ${loc.text}` : 'All Localities');
+        if (del) parts.push(del.isUndelivered ? 'Undelivered' : del.text);
+        const out = { summary: parts.join(' · ') };
+        if (loc) {
+            out.localityValue = loc.value;
+            out.localityText = loc.text;
+        }
+        if (del) {
+            out.deliveryValue = del.value;
+            out.deliveryText = del.text;
+            out.onlyUndelivered = del.isUndelivered;
+        }
+        return out;
     }
 
     async function applySingleCascadeFilter(selector, targetVal, targetText) {
@@ -1889,9 +2000,18 @@
 
     async function applyCascadeFilterScope(scope) {
         if (!scope || typeof scope !== 'object') return false;
-        if (!scope.localityValue && !scope.localityText) return false;
-        const ok = await applySingleCascadeFilter('#ddllocalityeto', scope.localityValue, scope.localityText);
-        if (ok) await wait(300);
+        let ok = false;
+        if (scope.localityValue || scope.localityText) {
+            const locOk = await applySingleCascadeFilter('#ddllocalityeto', scope.localityValue, scope.localityText);
+            if (locOk) {
+                ok = true;
+                await wait(300);
+            }
+        }
+        if (scope.onlyUndelivered || scope.deliveryValue || scope.deliveryText) {
+            const delOk = applyPortalDeliveryFilter(Boolean(scope.onlyUndelivered), scope.deliveryValue, scope.deliveryText);
+            if (delOk) ok = true;
+        }
         return ok;
     }
 
@@ -1939,9 +2059,11 @@
         return true;
     }
 
-    function formatBulkScopeSummary(localitySummary, issueDateText) {
-        const loc = localitySummary || 'All Localities';
-        return issueDateText ? `${loc} · Issue Date: ${issueDateText}` : loc;
+    function formatBulkScopeSummary(localitySummary, issueDateText, onlyUndelivered) {
+        const parts = [localitySummary || 'All Localities'];
+        if (onlyUndelivered && !/undelivered/i.test(parts[0])) parts.push('Undelivered');
+        if (issueDateText) parts.push(`Issue Date: ${issueDateText}`);
+        return parts.join(' · ');
     }
 
     async function captureIssuedPt5Records(opts) {
@@ -1978,6 +2100,11 @@
         const okMonth = applyKendoOrNativeSelect('#ddlMonth', monthVal);
         if (!okStatus || !okMonth) {
             throw new Error('Could not locate Status or Issue Month filter on SearchIssuedPT10.');
+        }
+        if (opts.deliveryMode === 'undelivered') {
+            applyPortalDeliveryFilter(true);
+        } else if (opts.deliveryMode === 'all') {
+            applyPortalDeliveryFilter(false);
         }
         if (hasIssueDate) {
             applyPortalIssueDate(opts.issueDateText);
@@ -2394,6 +2521,21 @@
         }
     }
 
+    function renderBulkDeliveryPills() {
+        const wrap = $('bulkDeliveryPills');
+        const stateEl = $('bulkDeliveryState');
+        if (!wrap) return;
+        const busy = phase === 'running' || bulkScanning;
+        wrap.querySelectorAll('button[data-delivery]').forEach(btn => {
+            const isUndel = btn.dataset.delivery === 'undelivered';
+            const active = isUndel ? bulkOnlyUndelivered : !bulkOnlyUndelivered;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+            btn.disabled = busy;
+        });
+        if (stateEl) stateEl.textContent = bulkOnlyUndelivered ? 'Undelivered' : 'All';
+    }
+
     function saveBulkPlan() {
         try {
             if (bulkPlan) store.set(KEYS.bulkBatches, bulkPlan);
@@ -2417,6 +2559,7 @@
 
     function renderBulk50Ui() {
         renderBulkTypePills();
+        renderBulkDeliveryPills();
         const badge = $('bulkScopeBadge');
         const meta = $('bulkPlanMeta');
         const listEl = $('bulkBatchList');
@@ -2425,14 +2568,15 @@
 
         const liveScope = readPortalFilterScope();
         const liveIssueDate = readPortalIssueDate();
-        const locSummary = liveScope.summary !== 'All Localities'
-            ? liveScope.summary
+        const locSummary = liveScope.localityValue
+            ? `Locality: ${liveScope.localityText}`
             : (bulkPlan && bulkPlan.localitySummary ? bulkPlan.localitySummary : 'All Localities');
         const dateSummary = liveIssueDate.text || (bulkPlan && bulkPlan.issueDate ? bulkPlan.issueDate : '');
-        badge.textContent = formatBulkScopeSummary(locSummary, dateSummary);
+        const undelActive = bulkOnlyUndelivered || Boolean(liveScope.onlyUndelivered) || Boolean(bulkPlan && bulkPlan.onlyUndelivered);
+        badge.textContent = formatBulkScopeSummary(locSummary, dateSummary, undelActive);
 
         if (!bulkPlan || !Array.isArray(bulkPlan.batches) || bulkPlan.batches.length === 0) {
-            meta.textContent = 'No serial ranges scanned yet. Select challan type(s), apply Locality/Issue Date filters (optional), and click Scan Serial Ranges.';
+            meta.textContent = 'No serial ranges scanned yet. Select a Locality (required), choose type/delivery filters, and click Scan Serial Ranges.';
             meta.classList.add('empty');
             listEl.hidden = true;
             listEl.replaceChildren();
@@ -2456,7 +2600,7 @@
         } else if (bulkPlan.billType) {
             parts.push(billTypeMeta(bulkPlan.billType).short);
         }
-        parts.push(formatBulkScopeSummary(bulkPlan.localitySummary || 'All Localities', bulkPlan.issueDate || ''));
+        parts.push(formatBulkScopeSummary(bulkPlan.localitySummary || 'All Localities', bulkPlan.issueDate || '', Boolean(bulkPlan.onlyUndelivered)));
         if (bulkPlan.suffixedCount > 0) {
             parts.push(`incl. ${bulkPlan.suffixedCount} suffixed`);
         }
@@ -2551,6 +2695,14 @@
         const maxBatch = Math.max(5, Math.min(50, parseInt($('bulkMaxBatch').value, 10) || 50));
         $('bulkMaxBatch').value = String(maxBatch);
         const scope = readPortalFilterScope();
+        if (!scope.localityValue) {
+            const errMsg = 'Select a Locality filter first before scanning Bulk 50.';
+            setBulkScanStatus(errMsg, 'err');
+            say(errMsg, 'error');
+            log('Locality not selected — please select a Locality first.', 'error');
+            return;
+        }
+        const onlyUndelivered = bulkOnlyUndelivered || Boolean(scope.onlyUndelivered);
         const issueDate = readPortalIssueDate();
 
         bulkScanning = true;
@@ -2562,7 +2714,7 @@
         $('sheetAutoSyncBtn').disabled = true;
         abEmitRunState(true);
         renderBulk50Ui();
-        setBulkScanStatus(`Scanning ${plural(typesToScan.length, 'type')}${issueDate.text ? ' · ' + issueDate.text : ''} (${typesToScan.map(t => t.short).join(', ')})…`, '');
+        setBulkScanStatus(`Scanning ${plural(typesToScan.length, 'type')}${onlyUndelivered ? ' · Undelivered' : ''}${issueDate.text ? ' · ' + issueDate.text : ''} (${typesToScan.map(t => t.short).join(', ')})…`, '');
 
         try {
             const allBatches = [];
@@ -2582,6 +2734,7 @@
                     billTypeText: bt.value,
                     skipRestorePage: true,
                     filterScope: scope,
+                    deliveryMode: onlyUndelivered ? 'undelivered' : 'all',
                     issueDateText: issueDate.text,
                     issueDateMonth: issueDate.monthVal,
                     isCancelled: () => bulkScanCancelled,
@@ -2646,7 +2799,8 @@
                 monthTag: currentYearMonthTag(),
                 localityValue: scope.localityValue || '',
                 localityText: scope.localityText || '',
-                localitySummary: scope.summary || 'All Localities',
+                localitySummary: scope.localityValue ? `Locality: ${scope.localityText}` : 'All Localities',
+                onlyUndelivered,
                 issueDate: issueDate.text || '',
                 issueDateMonth: issueDate.monthVal || '',
                 selectedTypes: typesToScan.map(t => t.value),
@@ -2667,6 +2821,7 @@
                 .map(t => `${t.billTypeShort}: ${t.totalNumbered + (t.fallbackPinCount || 0)} (${t.batchCount})`)
                 .join(', ');
             const extras = [];
+            if (onlyUndelivered) extras.push('Undelivered');
             if (issueDate.text) extras.push(`Issue Date ${issueDate.text}`);
             if (suffixedCount > 0) extras.push(`incl. ${suffixedCount} suffixed`);
             if (fallbackPinCount > 0) extras.push(`${fallbackPinCount} PIN fallback`);
@@ -2703,6 +2858,13 @@
             say('Click Scan Serial Ranges first.', 'error');
             return;
         }
+        const liveLoc = readPortalFilterScope().localityValue;
+        if (!bulkPlan.localityValue && !liveLoc) {
+            const errMsg = 'Select a Locality filter first and re-scan before printing Bulk 50.';
+            say(errMsg, 'error');
+            log('Locality not selected — please select a Locality first.', 'error');
+            return;
+        }
         const indices = typeof singleIdx === 'number'
             ? [singleIdx]
             : bulkPlan.batches.map((b, i) => (b.status !== 'done' ? i : -1)).filter(i => i >= 0);
@@ -2721,7 +2883,7 @@
         const label = typeof singleIdx === 'number'
             ? `batch #${bulkPlan.batches[singleIdx].index} (${billTypeMeta(bulkPlan.batches[singleIdx].billType || bulkPlan.billType).short})`
             : plural(indices.length, 'pending batch');
-        log(`STARTED Bulk 50: ${label} (${formatBulkScopeSummary(bulkPlan.localitySummary || 'All Localities', bulkPlan.issueDate || '')}).`, 'success');
+        log(`STARTED Bulk 50: ${label} (${formatBulkScopeSummary(bulkPlan.localitySummary || 'All Localities', bulkPlan.issueDate || '', Boolean(bulkPlan.onlyUndelivered))}).`, 'success');
         runBulk50Batches(beginRun(), indices, T);
     }
 
@@ -2729,7 +2891,7 @@
         let errorCount = 0;
         let currentAppliedType = '';
         try {
-            setItem('Applying filters', formatBulkScopeSummary(bulkPlan.localitySummary || 'All Localities', bulkPlan.issueDate || ''), 0);
+            setItem('Applying filters', formatBulkScopeSummary(bulkPlan.localitySummary || 'All Localities', bulkPlan.issueDate || '', Boolean(bulkPlan.onlyUndelivered)), 0);
             if (bulkPlan.localityValue || bulkPlan.localityText) {
                 await applyCascadeFilterScope({
                     localityValue: bulkPlan.localityValue,
@@ -2743,6 +2905,7 @@
             if (!applyKendoOrNativeSelect('#ddlMonth', monthVal)) {
                 throw new Error('Could not set Issue Month (#ddlMonth).');
             }
+            applyPortalDeliveryFilter(Boolean(bulkPlan.onlyUndelivered));
             if (bulkPlan.issueDate) {
                 applyPortalIssueDate(bulkPlan.issueDate);
             }
@@ -2777,6 +2940,7 @@
                     await pause(id, 150, `Selected ${batchShort}`, 0);
                 }
 
+                applyPortalDeliveryFilter(Boolean(bulkPlan.onlyUndelivered));
                 if (bulkPlan.issueDate) {
                     applyPortalIssueDate(bulkPlan.issueDate);
                 }
@@ -3305,7 +3469,8 @@
             mode,
             pinSource,
             onlyIssued: $('sheetOnlyIssued').checked,
-            bulkBillTypes: selectedBulkTypes.slice()
+            bulkBillTypes: selectedBulkTypes.slice(),
+            bulkOnlyUndelivered
         };
         Object.keys(FIELDS).forEach(id => { out[id] = $(id).value; });
         store.set(KEYS.prefs, out);
@@ -3334,7 +3499,10 @@
         say('');
 
         buildRunLayout();
-        syncDueDateFieldUi();
+        if (typeof prefs.bulkOnlyUndelivered === 'boolean') {
+        bulkOnlyUndelivered = prefs.bulkOnlyUndelivered;
+    }
+    syncDueDateFieldUi();
         updatePinCount();
         renderBulk50Ui();
         paint();
@@ -3420,6 +3588,15 @@
                 .map(t => t.value);
         }
         renderBulkTypePills();
+        savePrefs();
+    });
+    $('bulkDeliveryPills').addEventListener('click', e => {
+        if (activeRun || bulkScanning) return;
+        const btn = e.target.closest('button[data-delivery]');
+        if (!btn) return;
+        bulkOnlyUndelivered = btn.dataset.delivery === 'undelivered';
+        renderBulkDeliveryPills();
+        renderBulk50Ui();
         savePrefs();
     });
     $('bulkScanBtn').addEventListener('click', scanBulk50Ranges);
@@ -3627,7 +3804,10 @@
     $('clearDueDate').addEventListener('click', () => {
         if (activeRun) return;
         $('printDueDate').value = '';
-        syncDueDateFieldUi();
+        if (typeof prefs.bulkOnlyUndelivered === 'boolean') {
+        bulkOnlyUndelivered = prefs.bulkOnlyUndelivered;
+    }
+    syncDueDateFieldUi();
         savePrefs();
         say('Custom due date cleared (portal default will be used).', 'ok');
     });
@@ -3645,6 +3825,9 @@
         if (valid.length > 0) selectedBulkTypes = valid;
     } else if (typeof prefs.bulkBillType === 'string' && BULK_BILL_TYPES.some(t => t.value === prefs.bulkBillType)) {
         selectedBulkTypes = [prefs.bulkBillType];
+    }
+    if (typeof prefs.bulkOnlyUndelivered === 'boolean') {
+        bulkOnlyUndelivered = prefs.bulkOnlyUndelivered;
     }
     syncDueDateFieldUi();
     $('sheetOnlyIssued').checked = prefs.onlyIssued !== false;

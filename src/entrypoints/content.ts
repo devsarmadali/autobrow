@@ -181,14 +181,15 @@ function attachBuiltinPortalBridge() {
   };
 
   window.addEventListener('autobrow:builtin-prefs-request', ((ev: Event) => {
-    const scriptId = (ev as CustomEvent)?.detail?.scriptId;
+    const detail = readPageEventDetail(ev);
+    const scriptId = detail?.scriptId;
     if (typeof scriptId === 'string') {
       hydratePrefsForScript(scriptId);
     }
   }) as EventListener);
 
   window.addEventListener('autobrow:builtin-prefs-save', ((ev: Event) => {
-    const detail = (ev as CustomEvent)?.detail;
+    const detail = readPageEventDetail(ev);
     if (!detail || typeof detail.scriptId !== 'string') return;
     if (!BUILTIN_PORTAL_SCRIPT_IDS.has(detail.scriptId)) return;
     if (!detail.prefs || typeof detail.prefs !== 'object') return;
@@ -202,6 +203,12 @@ function attachBuiltinPortalBridge() {
     }
     if (serialized.length > MAX_BUILTIN_PREFS_BYTES) return;
     const sanitizedPrefs = JSON.parse(serialized);
+    const incomingTs =
+      typeof sanitizedPrefs.__updatedAt === 'number' && Number.isFinite(sanitizedPrefs.__updatedAt)
+        ? sanitizedPrefs.__updatedAt
+        : 0;
+    const nowTs = Date.now();
+    const stampedAt = incomingTs > nowTs ? incomingTs : nowTs;
 
     try {
       chrome.storage.local.get([BUILTIN_PREFS_STORAGE_KEY], (res) => {
@@ -212,7 +219,7 @@ function attachBuiltinPortalBridge() {
             : {};
         existing[detail.scriptId] = {
           ...sanitizedPrefs,
-          __updatedAt: Date.now(),
+          __updatedAt: stampedAt,
         };
         chrome.storage.local.set({ [BUILTIN_PREFS_STORAGE_KEY]: existing });
       });
@@ -1023,6 +1030,30 @@ function attachElementBlockerStorageListener() {
     }
     if (changes[ZOOM_PROFILES_STORAGE_KEY]) {
       syncZoomWidgetForUrl(window.location.href);
+    }
+    if (changes[BUILTIN_PREFS_STORAGE_KEY]) {
+      const nextAll = changes[BUILTIN_PREFS_STORAGE_KEY].newValue;
+      const prevAll = changes[BUILTIN_PREFS_STORAGE_KEY].oldValue;
+      if (nextAll && typeof nextAll === 'object') {
+        for (const scriptId of injectedBuiltinPortalIds) {
+          const nextScriptPrefs = (nextAll as Record<string, unknown>)[scriptId];
+          if (!nextScriptPrefs || typeof nextScriptPrefs !== 'object') continue;
+          const prevScriptPrefs =
+            prevAll && typeof prevAll === 'object'
+              ? (prevAll as Record<string, unknown>)[scriptId]
+              : undefined;
+          let changed = true;
+          try {
+            changed = JSON.stringify(nextScriptPrefs) !== JSON.stringify(prevScriptPrefs);
+          } catch {}
+          if (changed) {
+            dispatchToPage('autobrow:builtin-prefs-hydrate', {
+              scriptId,
+              prefs: nextScriptPrefs,
+            });
+          }
+        }
+      }
     }
   });
 }

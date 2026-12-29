@@ -10,6 +10,9 @@ export const UIPT_AUTOSYNC_JOB_STORAGE_KEY = 'autobrow_uipt_autosync_job_v1';
 export interface UiptPortalFilterScope {
   localityValue?: string;
   localityText?: string;
+  deliveryValue?: string;
+  deliveryText?: string;
+  onlyUndelivered?: boolean;
   summary?: string;
 }
 
