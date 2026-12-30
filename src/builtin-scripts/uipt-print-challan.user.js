@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Print Issued PT5 Challan (Bulk 50 + By PIN)
 // @namespace    autobrow
-// @version      1.7.0
+// @version      1.7.1
 // @author       Autobrow
 // @description  On UIPT Issued PT5 Challans: bulk-print type-wise (Current / Combined / Arrears) with mandatory Locality, optional Undelivered filter (#ddlbillDelivery), Date of Issue (#txtPaymentDate), and suffixed serials (304/E, 288/1, 1926/2) + PIN fallback, or print/view by PIN / shared Excel/CSV sheet.
 // @match        http://116.0.52.52:82/PT10/SearchIssuedPT10*
@@ -1772,16 +1772,20 @@
         });
     }
 
-    function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
+    function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled, opts) {
         return new Promise((resolve, reject) => {
             let settled = false;
             let gotRequestEnd = false;
             let gotPostChange = false;
             let responseRows = null;
-            const started = Date.now();
+            let responseTotal = null;
+            let reqEndAt = 0;
+            let started = Date.now();
             let pollTimer = null;
+            let preWaitTimer = null;
             const cleanup = () => {
                 clearInterval(pollTimer);
+                clearInterval(preWaitTimer);
                 try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('change', onPostChange); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
@@ -1791,12 +1795,15 @@
                 if (settled) return;
                 settled = true;
                 cleanup();
+                let rows;
                 if (Array.isArray(responseRows)) {
-                    resolve(responseRows);
-                    return;
+                    rows = responseRows;
+                } else {
+                    const d = ds.data();
+                    rows = d && typeof d.length === 'number' ? Array.from(d) : [];
                 }
-                const d = ds.data();
-                resolve(d && typeof d.length === 'number' ? Array.from(d) : []);
+                rows._total = responseTotal;
+                resolve(rows);
             };
             const finishErr = err => {
                 if (settled) return;
@@ -1806,7 +1813,11 @@
             };
             const onReqEnd = e => {
                 gotRequestEnd = true;
+                reqEndAt = Date.now();
                 const resp = e && e.response;
+                if (resp && typeof resp.Total === 'number') {
+                    responseTotal = resp.Total;
+                }
                 if (resp && Array.isArray(resp.Data)) {
                     responseRows = resp.Data.slice();
                 } else if (Array.isArray(resp)) {
@@ -1817,21 +1828,53 @@
                 if (gotRequestEnd) gotPostChange = true;
             };
             const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
-            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
-            try { if (ds.bind) ds.bind('change', onPostChange); } catch (e) {}
-            try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
-            try { if (grid && grid.bind) grid.bind('dataBound', onPostChange); } catch (e) {}
-            try {
-                ds.query({ page, pageSize });
-            } catch (e) {
-                try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
-            }
-            pollTimer = setInterval(() => {
+
+            const issueRequest = () => {
+                if (settled) return;
                 if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
-                const ready = gotRequestEnd && (responseRows !== null || gotPostChange) && !isPortalBusy();
-                if (ready) { finishOk(); return; }
-                if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
-            }, 120);
+                started = Date.now();
+                try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.bind) ds.bind('change', onPostChange); } catch (e) {}
+                try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
+                try { if (grid && grid.bind) grid.bind('dataBound', onPostChange); } catch (e) {}
+                const skip = Math.max(0, (page - 1) * pageSize);
+                const useNativePage = Boolean(
+                    opts && opts.useNativePage &&
+                    typeof ds.page === 'function' &&
+                    (typeof ds.pageSize === 'function' ? ds.pageSize() : 0) === pageSize
+                );
+                try {
+                    if (useNativePage) {
+                        ds.page(page);
+                    } else {
+                        ds.query({ page, pageSize, skip, take: pageSize });
+                    }
+                } catch (e) {
+                    try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
+                }
+                pollTimer = setInterval(() => {
+                    if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
+                    const ready = gotRequestEnd && !ds._requestInProgress && !isPortalBusy() && (
+                        gotPostChange || (responseRows !== null && Date.now() - reqEndAt >= 120)
+                    );
+                    if (ready) { finishOk(); return; }
+                    if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
+                }, 120);
+            };
+
+            const preWaitStarted = Date.now();
+            if (!isPortalBusy() && !ds._requestInProgress) {
+                issueRequest();
+            } else {
+                preWaitTimer = setInterval(() => {
+                    if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
+                    if ((!isPortalBusy() && !ds._requestInProgress) || Date.now() - preWaitStarted >= 6000) {
+                        clearInterval(preWaitTimer);
+                        preWaitTimer = null;
+                        issueRequest();
+                    }
+                }, 100);
+            }
         });
     }
 
@@ -2151,59 +2194,112 @@
 
         const grid = await waitForGridLoaded(20000, isCancelled);
         const ds = grid.dataSource;
-        const total = respTotal !== null ? respTotal : (Number(ds.total()) || 0);
-        if (total === 0) return [];
+        let effectiveTotal = respTotal !== null ? respTotal : (Number(ds.total()) || 0);
+        if (effectiveTotal === 0) return [];
 
         const origPageSize = typeof ds.pageSize === 'function' ? (ds.pageSize() || 20) : 20;
         const origPage = typeof ds.page === 'function' ? (ds.page() || 1) : 1;
-        const candidates = [];
-        [Math.min(1000, Math.max(20, total)), 250, 100, 20].forEach(sz => {
-            if (sz > 0 && candidates.indexOf(sz) === -1) candidates.push(sz);
-        });
         const collected = [];
         const seenKeys = new Set();
         const pushBatch = dataList => {
             const arr = dataList && typeof dataList.length === 'number' ? dataList : [];
+            let added = 0;
             for (let i = 0; i < arr.length; i++) {
                 const rec = toPlainKendoRecord(arr[i]);
                 const key = `${rec.pin || rec.Pin || ''}::${rec.PT10Serial || rec.PT5Serial || i}`;
                 if (seenKeys.has(key)) continue;
                 seenKeys.add(key);
                 collected.push(rec);
+                added++;
             }
+            return added;
         };
+        if (effectiveTotal <= origPageSize) {
+            pushBatch(ds.data());
+            if (collected.length >= effectiveTotal) {
+                return collected;
+            }
+        }
+        const candidates = [];
+        [Math.min(1000, Math.max(origPageSize, effectiveTotal)), 250, 100, 50, origPageSize].forEach(sz => {
+            if (sz > 0 && candidates.indexOf(sz) === -1) candidates.push(sz);
+        });
         try {
-            let chosenSize = 0;
-            let firstData = null;
-            for (let ci = 0; ci < candidates.length; ci++) {
+            for (let ci = 0; ci < candidates.length && collected.length < effectiveTotal; ci++) {
                 if (isCancelled()) throw new Error('Sync cancelled.');
                 const trySize = candidates[ci];
-                onProgress(`Loading Issued PT5 (${monthName}, size ${trySize})…`);
+                const isNativeSize = trySize === origPageSize;
+                const startPage = collected.length === 0 ? 1 : Math.max(1, Math.floor(collected.length / trySize) + 1);
+                const estTotalPages = Math.max(startPage, Math.ceil(effectiveTotal / trySize));
+                onProgress(`Loading Issued PT5 (${monthName}, size ${trySize}, p${startPage}/${estTotalPages})…`);
+                let firstData = null;
                 try {
-                    firstData = await loadKendoGridPage(ds, grid, 1, trySize, 25000, isCancelled);
-                    chosenSize = trySize;
-                    break;
+                    firstData = await loadKendoGridPage(ds, grid, startPage, trySize, 25000, isCancelled, { useNativePage: isNativeSize });
                 } catch (err) {
                     if (isCancelled() || ci === candidates.length - 1) throw err;
+                    onProgress(`Batch size ${trySize} failed — switching to smaller batch…`);
+                    continue;
                 }
-            }
-            const firstLen = firstData ? firstData.length : 0;
-            pushBatch(firstData);
-            const actualSize = firstLen > 0 && firstLen < total ? firstLen : (chosenSize || origPageSize);
-            const totalPages = Math.max(1, Math.ceil(total / Math.max(1, actualSize)));
-            onProgress(`Captured ${collected.length}/${total} Issued PT5 (p1/${totalPages})…`);
-            for (let p = 2; p <= totalPages; p++) {
-                if (isCancelled()) throw new Error('Sync cancelled.');
-                const batch = await loadKendoGridPage(ds, grid, p, actualSize, 25000, isCancelled);
-                if (!batch || batch.length === 0) break;
-                pushBatch(batch);
-                onProgress(`Captured ${collected.length}/${total} Issued PT5 (p${p}/${totalPages})…`);
-                if (collected.length >= total) break;
+                if (firstData && typeof firstData._total === 'number' && firstData._total > effectiveTotal) {
+                    effectiveTotal = firstData._total;
+                }
+                const firstLen = firstData ? firstData.length : 0;
+                const addedFirst = pushBatch(firstData);
+                if (firstLen === 0) {
+                    if (ci < candidates.length - 1) {
+                        onProgress(`Batch size ${trySize} returned empty — switching to smaller batch…`);
+                        continue;
+                    }
+                    break;
+                }
+                const actualSize = (startPage === 1 && firstLen > 0 && firstLen < trySize && firstLen < effectiveTotal)
+                    ? firstLen
+                    : trySize;
+                let totalPages = Math.max(startPage, Math.ceil(effectiveTotal / Math.max(1, actualSize)));
+                onProgress(`Captured ${collected.length}/${effectiveTotal} Issued PT5 (batch ${actualSize}, p${startPage}/${totalPages})…`);
+                if (collected.length >= effectiveTotal) break;
+                if (addedFirst === 0 && !isNativeSize && ci < candidates.length - 1) {
+                    onProgress(`Batch size ${actualSize} stalled at ${collected.length}/${effectiveTotal} — switching to smaller batch…`);
+                    continue;
+                }
+                let consecutiveZeroAdded = addedFirst > 0 ? 0 : 1;
+                for (let p = startPage + 1; p <= totalPages && collected.length < effectiveTotal; p++) {
+                    if (isCancelled()) throw new Error('Sync cancelled.');
+                    let batch = null;
+                    try {
+                        batch = await loadKendoGridPage(ds, grid, p, actualSize, 25000, isCancelled, { useNativePage: isNativeSize });
+                    } catch (err) {
+                        if (isCancelled() || isNativeSize || ci === candidates.length - 1) throw err;
+                        onProgress(`Batch size ${actualSize} stalled at ${collected.length}/${effectiveTotal} — switching to smaller batch…`);
+                        break;
+                    }
+                    if (batch && typeof batch._total === 'number' && batch._total > effectiveTotal) {
+                        effectiveTotal = batch._total;
+                        totalPages = Math.max(totalPages, Math.ceil(effectiveTotal / Math.max(1, actualSize)));
+                    }
+                    const added = pushBatch(batch);
+                    consecutiveZeroAdded = added > 0 ? 0 : consecutiveZeroAdded + 1;
+                    if (!batch || batch.length === 0 || added === 0) {
+                        if (!isNativeSize && ci < candidates.length - 1) {
+                            onProgress(`Batch size ${actualSize} stalled at ${collected.length}/${effectiveTotal} — switching to smaller batch…`);
+                            break;
+                        }
+                        if (!batch || batch.length === 0 || consecutiveZeroAdded >= 2) break;
+                    }
+                    onProgress(`Captured ${collected.length}/${effectiveTotal} Issued PT5 (batch ${actualSize}, p${p}/${totalPages})…`);
+                }
             }
             return collected;
         } finally {
             if (!opts.skipRestorePage) {
-                try { ds.query({ page: origPage, pageSize: origPageSize }); } catch (e) {}
+                try {
+                    ds.query({
+                        page: origPage,
+                        pageSize: origPageSize,
+                        skip: Math.max(0, (origPage - 1) * origPageSize),
+                        take: origPageSize
+                    });
+                } catch (e) {}
             }
         }
     }
@@ -2242,12 +2338,19 @@
             finishAutoSyncUi('Portal sync cancelled.', 'warn');
             return;
         }
-        autoSyncCancelled = false;
-        setAutoSyncUiBusy(true);
-        abEmitRunState(true);
         const filterScope = (sharedSheet && sharedSheet.filterScope && sharedSheet.filterScope.localityValue)
             ? sharedSheet.filterScope
             : readPortalFilterScope();
+        if ((!sharedSheet || !Array.isArray(sharedSheet.rows)) && !filterScope.localityValue) {
+            const msg = 'Select a Locality filter first before running Auto Sync Portal.';
+            setAutoSyncStatus(msg, 'warn');
+            say(msg, 'error');
+            log(msg, 'error');
+            return;
+        }
+        autoSyncCancelled = false;
+        setAutoSyncUiBusy(true);
+        abEmitRunState(true);
         try {
             if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
                 const jobId = `ab_sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;

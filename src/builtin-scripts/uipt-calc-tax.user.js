@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UIPT: Calculate Bulk Tax + Unit Tax & Balance
 // @namespace    autobrow
-// @version      1.4.0
+// @version      1.5.0
 // @author       Autobrow
 // @description  On UIPT Property Search: run Calculate Bulk Tax page by page, or calculate Tax + Balance by PIN manually or from the shared SearchPropertyRecords Excel/CSV sheet (1-click Auto Sync Portal with Locality & Undelivered Delivery Status via #ddldelivery, persistent Calculate Tax Status with Drive sync).
 // @match        http://116.0.52.52:82/Property/SearchProperty*
@@ -401,6 +401,7 @@
         .sheet-sync-status.warn { color: var(--amber); background: var(--amber-wash); }
         .sbtn.sync { width: 100%; margin-bottom: 5px; }
         .sheet-scope { font-size: 10.5px; font-weight: 600; color: var(--teal); background: var(--teal-wash); border-radius: 7px; padding: 4px 7px; margin-bottom: 6px; line-height: 1.35; overflow-wrap: anywhere; }
+        .sheet-scope.warn { color: var(--amber); background: var(--amber-wash); }
         .mini-stop { display: none; height: 24px; padding: 0 8px; border: 0; border-radius: 7px; background: var(--red); color: #fff; font-size: 11px; font-weight: 650; align-items: center; justify-content: center; flex-shrink: 0; }
         .mini-stop:hover { filter: brightness(1.08); }
         .panel[data-phase="running"]:not(.open) .mini-stop { display: inline-flex; }
@@ -1548,6 +1549,7 @@
             const el = document.querySelector(sel);
             return el && pinValue(el.value) !== '';
         })) return true;
+        if (Boolean(readKendoFilter('#ddllocalityeto')) || Boolean(readPortalDeliveryFilter())) return true;
         const grid = getGrid();
         return !!(grid && grid.tbody && grid.tbody.find('tr').length > 0);
     }
@@ -1700,16 +1702,20 @@
         });
     }
 
-    function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled) {
+    function loadKendoGridPage(ds, grid, page, pageSize, timeoutMs, isCancelled, opts) {
         return new Promise((resolve, reject) => {
             let settled = false;
             let gotRequestEnd = false;
             let gotPostChange = false;
             let responseRows = null;
-            const started = Date.now();
+            let responseTotal = null;
+            let reqEndAt = 0;
+            let started = Date.now();
             let pollTimer = null;
+            let preWaitTimer = null;
             const cleanup = () => {
                 clearInterval(pollTimer);
+                clearInterval(preWaitTimer);
                 try { if (ds.unbind) ds.unbind('requestEnd', onReqEnd); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('change', onPostChange); } catch (e) {}
                 try { if (ds.unbind) ds.unbind('error', onErr); } catch (e) {}
@@ -1719,12 +1725,15 @@
                 if (settled) return;
                 settled = true;
                 cleanup();
+                let rows;
                 if (Array.isArray(responseRows)) {
-                    resolve(responseRows);
-                    return;
+                    rows = responseRows;
+                } else {
+                    const d = ds.data();
+                    rows = d && typeof d.length === 'number' ? Array.from(d) : [];
                 }
-                const d = ds.data();
-                resolve(d && typeof d.length === 'number' ? Array.from(d) : []);
+                rows._total = responseTotal;
+                resolve(rows);
             };
             const finishErr = err => {
                 if (settled) return;
@@ -1734,7 +1743,11 @@
             };
             const onReqEnd = e => {
                 gotRequestEnd = true;
+                reqEndAt = Date.now();
                 const resp = e && e.response;
+                if (resp && typeof resp.Total === 'number') {
+                    responseTotal = resp.Total;
+                }
                 if (resp && Array.isArray(resp.Data)) {
                     responseRows = resp.Data.slice();
                 } else if (Array.isArray(resp)) {
@@ -1745,21 +1758,53 @@
                 if (gotRequestEnd) gotPostChange = true;
             };
             const onErr = () => { finishErr(new Error('Portal grid request failed.')); };
-            try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
-            try { if (ds.bind) ds.bind('change', onPostChange); } catch (e) {}
-            try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
-            try { if (grid && grid.bind) grid.bind('dataBound', onPostChange); } catch (e) {}
-            try {
-                ds.query({ page, pageSize });
-            } catch (e) {
-                try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
-            }
-            pollTimer = setInterval(() => {
+
+            const issueRequest = () => {
+                if (settled) return;
                 if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
-                const ready = gotRequestEnd && (responseRows !== null || gotPostChange) && !isPortalBusy();
-                if (ready) { finishOk(); return; }
-                if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
-            }, 120);
+                started = Date.now();
+                try { if (ds.bind) ds.bind('requestEnd', onReqEnd); } catch (e) {}
+                try { if (ds.bind) ds.bind('change', onPostChange); } catch (e) {}
+                try { if (ds.bind) ds.bind('error', onErr); } catch (e) {}
+                try { if (grid && grid.bind) grid.bind('dataBound', onPostChange); } catch (e) {}
+                const skip = Math.max(0, (page - 1) * pageSize);
+                const useNativePage = Boolean(
+                    opts && opts.useNativePage &&
+                    typeof ds.page === 'function' &&
+                    (typeof ds.pageSize === 'function' ? ds.pageSize() : 0) === pageSize
+                );
+                try {
+                    if (useNativePage) {
+                        ds.page(page);
+                    } else {
+                        ds.query({ page, pageSize, skip, take: pageSize });
+                    }
+                } catch (e) {
+                    try { ds.pageSize(pageSize); ds.page(page); } catch (e2) { finishErr(e2); return; }
+                }
+                pollTimer = setInterval(() => {
+                    if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
+                    const ready = gotRequestEnd && !ds._requestInProgress && !isPortalBusy() && (
+                        gotPostChange || (responseRows !== null && Date.now() - reqEndAt >= 120)
+                    );
+                    if (ready) { finishOk(); return; }
+                    if (Date.now() - started > timeoutMs) finishErr(new Error(`Grid page ${page} timed out.`));
+                }, 120);
+            };
+
+            const preWaitStarted = Date.now();
+            if (!isPortalBusy() && !ds._requestInProgress) {
+                issueRequest();
+            } else {
+                preWaitTimer = setInterval(() => {
+                    if (isCancelled && isCancelled()) { finishErr(new Error('Sync cancelled.')); return; }
+                    if ((!isPortalBusy() && !ds._requestInProgress) || Date.now() - preWaitStarted >= 6000) {
+                        clearInterval(preWaitTimer);
+                        preWaitTimer = null;
+                        issueRequest();
+                    }
+                }, 100);
+            }
         });
     }
 
@@ -1775,84 +1820,206 @@
             const searchBtn = document.querySelector('#btnSearch');
             if (!searchBtn) throw new Error('Search button (#btnSearch) not found.');
             const waitIdleStart = Date.now();
-            while (isPortalBusy() && Date.now() - waitIdleStart < 8000) {
+            while ((isPortalBusy() || (ds && ds._requestInProgress)) && Date.now() - waitIdleStart < 8000) {
                 if (isCancelled()) throw new Error('Sync cancelled.');
                 await wait(120);
             }
             onProgress(0, 0, 0, 0, 'Searching properties…');
+            const prevGrid = grid;
             let searchDone = false;
             const onEnd = () => { searchDone = true; };
-            if (ds && ds.bind) try { ds.bind('requestEnd', onEnd); } catch (e) {}
+            let boundOldDs = null;
+            let boundNewDs = null;
+            if (ds && ds.bind) try { ds.bind('requestEnd', onEnd); boundOldDs = ds; } catch (e) {}
             searchBtn.click();
             const started = Date.now();
             while (Date.now() - started < 30000) {
                 if (isCancelled()) {
-                    if (ds && ds.unbind) try { ds.unbind('requestEnd', onEnd); } catch (e) {}
+                    if (boundOldDs && boundOldDs.unbind) try { boundOldDs.unbind('requestEnd', onEnd); } catch (e) {}
+                    if (boundNewDs && boundNewDs.unbind) try { boundNewDs.unbind('requestEnd', onEnd); } catch (e) {}
                     throw new Error('Sync cancelled.');
                 }
                 grid = getGrid();
                 ds = grid && grid.dataSource;
-                if (!isPortalBusy() && grid && ds && (searchDone || (opts.forceSearch ? Date.now() - started > 4500 : (Number(ds.total()) > 0 || (Date.now() - started > 1800 && ds.data && ds.data().length === 0))))) {
+                if (grid && grid !== prevGrid && ds && ds !== boundNewDs && ds !== boundOldDs && ds.bind) {
+                    try { ds.bind('requestEnd', onEnd); boundNewDs = ds; } catch (e) {}
+                }
+                const gridRecreated = grid && grid !== prevGrid;
+                if (!isPortalBusy() && grid && ds && !ds._requestInProgress && (
+                    searchDone ||
+                    (gridRecreated && (Number(ds.total()) > 0 || Date.now() - started > 1800)) ||
+                    (opts.forceSearch ? Date.now() - started > 4500 : (Number(ds.total()) > 0 || (Date.now() - started > 1800 && ds.data && ds.data().length === 0)))
+                )) {
                     break;
                 }
                 await wait(160);
             }
-            if (ds && ds.unbind) try { ds.unbind('requestEnd', onEnd); } catch (e) {}
+            if (boundOldDs && boundOldDs.unbind) try { boundOldDs.unbind('requestEnd', onEnd); } catch (e) {}
+            if (boundNewDs && boundNewDs.unbind) try { boundNewDs.unbind('requestEnd', onEnd); } catch (e) {}
             if (searchDone) await wait(120);
         }
         grid = await waitForGridLoaded(20000, isCancelled);
         ds = grid.dataSource;
-        const total = Number(ds.total()) || 0;
-        if (total === 0) return [];
+        let effectiveTotal = Number(ds.total()) || 0;
+        if (effectiveTotal === 0) {
+            const empty = [];
+            empty.portalTotal = 0;
+            return empty;
+        }
         const origPageSize = typeof ds.pageSize === 'function' ? (ds.pageSize() || 20) : 20;
         const origPage = typeof ds.page === 'function' ? (ds.page() || 1) : 1;
-        const candidates = [];
-        [Math.min(preferred, Math.max(20, total)), 100, 20].forEach(sz => {
-            if (sz > 0 && candidates.indexOf(sz) === -1) candidates.push(sz);
-        });
         const collected = [];
         const seenKeys = new Set();
         const pushBatch = dataList => {
             const arr = dataList && typeof dataList.length === 'number' ? dataList : [];
+            let added = 0;
             for (let i = 0; i < arr.length; i++) {
                 const rec = toPlainKendoRecord(arr[i]);
                 const key = `${rec.Pin || rec.pin || ''}::${rec.Pro_id || rec.PropertyId || rec.Id || rec.PT10Serial || i}`;
                 if (seenKeys.has(key)) continue;
                 seenKeys.add(key);
                 collected.push(rec);
+                added++;
             }
+            return added;
         };
+        if (effectiveTotal <= origPageSize) {
+            pushBatch(ds.data());
+            if (collected.length >= effectiveTotal) {
+                collected.portalTotal = effectiveTotal;
+                return collected;
+            }
+        }
+        const candidates = [];
+        [Math.min(preferred, Math.max(origPageSize, effectiveTotal)), 100, 50, origPageSize].forEach(sz => {
+            if (sz > 0 && candidates.indexOf(sz) === -1) candidates.push(sz);
+        });
         try {
-            let chosenSize = 0;
-            let firstData = null;
-            for (let ci = 0; ci < candidates.length; ci++) {
+            for (let ci = 0; ci < candidates.length && collected.length < effectiveTotal; ci++) {
                 if (isCancelled()) throw new Error('Sync cancelled.');
                 const trySize = candidates[ci];
-                onProgress(0, total, 1, Math.max(1, Math.ceil(total / trySize)), `Loading batch (size ${trySize})…`);
+                const isNativeSize = trySize === origPageSize;
+                const startPage = collected.length === 0 ? 1 : Math.max(1, Math.floor(collected.length / trySize) + 1);
+                const estTotalPages = Math.max(startPage, Math.ceil(effectiveTotal / trySize));
+                onProgress(
+                    collected.length,
+                    effectiveTotal,
+                    startPage,
+                    estTotalPages,
+                    `Loading batch (size ${trySize}, p${startPage}/${estTotalPages})…`
+                );
+                let firstData = null;
                 try {
-                    firstData = await loadKendoGridPage(ds, grid, 1, trySize, 25000, isCancelled);
-                    chosenSize = trySize;
-                    break;
+                    firstData = await loadKendoGridPage(ds, grid, startPage, trySize, 25000, isCancelled, { useNativePage: isNativeSize });
                 } catch (err) {
                     if (isCancelled() || ci === candidates.length - 1) throw err;
+                    onProgress(
+                        collected.length,
+                        effectiveTotal,
+                        startPage,
+                        estTotalPages,
+                        `Batch size ${trySize} failed — switching to smaller batch…`
+                    );
+                    continue;
+                }
+                if (firstData && typeof firstData._total === 'number' && firstData._total > effectiveTotal) {
+                    effectiveTotal = firstData._total;
+                }
+                const firstLen = firstData ? firstData.length : 0;
+                const addedFirst = pushBatch(firstData);
+                if (firstLen === 0) {
+                    if (ci < candidates.length - 1) {
+                        onProgress(
+                            collected.length,
+                            effectiveTotal,
+                            startPage,
+                            estTotalPages,
+                            `Batch size ${trySize} returned empty — switching to smaller batch…`
+                        );
+                        continue;
+                    }
+                    break;
+                }
+                const actualSize = (startPage === 1 && firstLen > 0 && firstLen < trySize && firstLen < effectiveTotal)
+                    ? firstLen
+                    : trySize;
+                let totalPages = Math.max(startPage, Math.ceil(effectiveTotal / Math.max(1, actualSize)));
+                onProgress(
+                    collected.length,
+                    effectiveTotal,
+                    startPage,
+                    totalPages,
+                    `Captured ${collected.length}/${effectiveTotal} properties (batch ${actualSize}, p${startPage}/${totalPages})…`
+                );
+                if (collected.length >= effectiveTotal) break;
+                if (addedFirst === 0 && !isNativeSize && ci < candidates.length - 1) {
+                    onProgress(
+                        collected.length,
+                        effectiveTotal,
+                        startPage,
+                        totalPages,
+                        `Batch size ${actualSize} stalled at ${collected.length}/${effectiveTotal} — switching to smaller batch…`
+                    );
+                    continue;
+                }
+                let consecutiveZeroAdded = addedFirst > 0 ? 0 : 1;
+                for (let p = startPage + 1; p <= totalPages && collected.length < effectiveTotal; p++) {
+                    if (isCancelled()) throw new Error('Sync cancelled.');
+                    let batch = null;
+                    try {
+                        batch = await loadKendoGridPage(ds, grid, p, actualSize, 25000, isCancelled, { useNativePage: isNativeSize });
+                    } catch (err) {
+                        if (isCancelled() || isNativeSize || ci === candidates.length - 1) throw err;
+                        onProgress(
+                            collected.length,
+                            effectiveTotal,
+                            p,
+                            totalPages,
+                            `Batch size ${actualSize} stalled at ${collected.length}/${effectiveTotal} — switching to smaller batch…`
+                        );
+                        break;
+                    }
+                    if (batch && typeof batch._total === 'number' && batch._total > effectiveTotal) {
+                        effectiveTotal = batch._total;
+                        totalPages = Math.max(totalPages, Math.ceil(effectiveTotal / Math.max(1, actualSize)));
+                    }
+                    const added = pushBatch(batch);
+                    consecutiveZeroAdded = added > 0 ? 0 : consecutiveZeroAdded + 1;
+                    if (!batch || batch.length === 0 || added === 0) {
+                        if (!isNativeSize && ci < candidates.length - 1) {
+                            onProgress(
+                                collected.length,
+                                effectiveTotal,
+                                p,
+                                totalPages,
+                                `Batch size ${actualSize} stalled at ${collected.length}/${effectiveTotal} — switching to smaller batch…`
+                            );
+                            break;
+                        }
+                        if (!batch || batch.length === 0 || consecutiveZeroAdded >= 2) break;
+                    }
+                    onProgress(
+                        collected.length,
+                        effectiveTotal,
+                        p,
+                        totalPages,
+                        `Captured ${collected.length}/${effectiveTotal} properties (batch ${actualSize}, p${p}/${totalPages})…`
+                    );
                 }
             }
-            const firstLen = firstData ? firstData.length : 0;
-            pushBatch(firstData);
-            const actualSize = firstLen > 0 && firstLen < total ? firstLen : (chosenSize || origPageSize);
-            const totalPages = Math.max(1, Math.ceil(total / Math.max(1, actualSize)));
-            onProgress(collected.length, total, 1, totalPages, `Captured ${collected.length}/${total} properties (p1/${totalPages})…`);
-            for (let p = 2; p <= totalPages; p++) {
-                if (isCancelled()) throw new Error('Sync cancelled.');
-                const batch = await loadKendoGridPage(ds, grid, p, actualSize, 25000, isCancelled);
-                if (!batch || batch.length === 0) break;
-                pushBatch(batch);
-                onProgress(collected.length, total, p, totalPages, `Captured ${collected.length}/${total} properties (p${p}/${totalPages})…`);
-                if (collected.length >= total) break;
-            }
+            collected.portalTotal = effectiveTotal;
             return collected;
         } finally {
-            try { ds.query({ page: origPage, pageSize: origPageSize }); } catch (e) {}
+            if (!opts.skipRestorePage) {
+                try {
+                    ds.query({
+                        page: origPage,
+                        pageSize: origPageSize,
+                        skip: Math.max(0, (origPage - 1) * origPageSize),
+                        take: origPageSize
+                    });
+                } catch (e) {}
+            }
         }
     }
 
@@ -2036,6 +2203,24 @@
         return ok;
     }
 
+    async function resetPortalFiltersAfterAutoSync() {
+        try {
+            applyPortalDeliveryFilter(false);
+            const clearBtn = document.querySelector('#btnClear');
+            if (clearBtn && visible(clearBtn) && !clearBtn.disabled) {
+                clearBtn.click();
+                const started = Date.now();
+                while (isPortalBusy() && Date.now() - started < 3000) {
+                    await wait(120);
+                }
+            }
+            if (readPortalDeliveryFilter()) {
+                applyPortalDeliveryFilter(false);
+            }
+            log('Portal filters reset to default.');
+        } catch (e) { /* ignore reset errors */ }
+    }
+
     async function startPortalAutoSync() {
         if (activeRun) return;
         if (autoSyncBusy) {
@@ -2048,6 +2233,14 @@
             finishAutoSyncUi('Portal sync cancelled.', 'warn');
             return;
         }
+        const locCheck = readKendoFilter('#ddllocalityeto');
+        if (!locCheck || !locCheck.value) {
+            const msg = 'Select a Locality filter first before running Auto Sync Portal.';
+            setAutoSyncStatus(msg, 'warn');
+            say(msg, 'error');
+            log(msg, 'error');
+            return;
+        }
         autoSyncCancelled = false;
         setAutoSyncUiBusy(true);
         abEmitRunState(true);
@@ -2058,12 +2251,16 @@
                 preferredBatchSize: 250,
                 searchIfEmpty: true,
                 forceSearch: true,
+                skipRestorePage: false,
                 isCancelled: () => autoSyncCancelled,
                 onProgress: (_got, _tot, _p, _tp, label) => {
                     if (label) setAutoSyncStatus(label, '');
                 }
             });
             if (!records.length) throw new Error('No properties found for the current filters.');
+            if (records.portalTotal && records.length < records.portalTotal) {
+                log(`Partial capture: ${records.length}/${records.portalTotal} properties.`, 'warning');
+            }
             setAutoSyncStatus(`Saving ${records.length} properties…`, '');
             const ingestRes = await sendSheetOp('autobrow:uipt-sheet-ingest-properties', {
                 fileName: 'PortalAutoSync_SearchProperty.xlsx',
@@ -2138,8 +2335,15 @@
         if (!sharedSheet || !Array.isArray(sharedSheet.rows)) {
             const liveScope = readPortalFilterScope();
             if (scopeBadge) {
-                scopeBadge.hidden = liveScope.summary === 'All Localities';
-                scopeBadge.textContent = liveScope.summary === 'All Localities' ? '' : liveScope.summary;
+                if (!liveScope.localityValue) {
+                    scopeBadge.textContent = 'Select a Locality first to Auto Sync';
+                    scopeBadge.className = 'sheet-scope warn';
+                    scopeBadge.hidden = false;
+                } else {
+                    scopeBadge.textContent = liveScope.summary;
+                    scopeBadge.className = 'sheet-scope';
+                    scopeBadge.hidden = false;
+                }
             }
             meta.textContent = 'No shared sheet loaded. Upload SearchPropertyRecords.xlsx or CSV.';
             meta.classList.add('empty');
@@ -2159,6 +2363,7 @@
                 ? sharedSheet.filterScope.summary
                 : readPortalFilterScope().summary;
             scopeBadge.textContent = scopeText;
+            scopeBadge.className = 'sheet-scope';
             scopeBadge.hidden = false;
         }
 
@@ -2262,6 +2467,7 @@
             setPinSource('sheet');
             say(msg, 'ok');
             log(msg, 'success');
+            resetPortalFiltersAfterAutoSync();
         } else if (job.stage === 'error') {
             const msg = job.error || job.progressText || 'Background sync failed.';
             finishAutoSyncUi(msg, 'err');
@@ -2433,6 +2639,7 @@
         btn.setAttribute('aria-expanded', String(open));
         btn.setAttribute('aria-label', open ? 'Collapse panel' : 'Expand panel');
         btn.title = open ? 'Collapse' : 'Expand';
+        if (open) renderSharedSheetUi();
     }
 
     const toggleOpen = () => setOpen(!panel.classList.contains('open'));

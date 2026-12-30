@@ -284,9 +284,21 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
       expect(code).toContain('readPortalFilterScope');
       expect(code).toContain('applyCascadeFilterScope');
       expect(code).toContain('ddllocalityeto');
+      expect(code).toContain('_requestInProgress');
+      expect(code).toContain('skip, take: pageSize');
+      expect(code).toContain('consecutiveZeroAdded');
+      expect(code).toContain('switching to smaller batch');
+    }
+
+    for (const id of ['builtin-uipt-pt5-challan', 'builtin-uipt-calc-tax']) {
+      const code = getBuiltinPortalEntry(id)!.code;
+      expect(code).toContain('Select a Locality filter first before running Auto Sync Portal.');
+      expect(code).toContain('resetPortalFiltersAfterAutoSync');
+      expect(code).toContain('Select a Locality first to Auto Sync');
     }
 
     const printCode = getBuiltinPortalEntry('builtin-uipt-print-challan')!.code;
+    expect(printCode).toContain('Select a Locality filter first before running Auto Sync Portal.');
     expect(printCode).toContain('modal_DueDate');
     expect(printCode).toContain('PrintDueDatePT10');
     expect(printCode).toContain('printDueDate');
@@ -331,9 +343,12 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(printCode).toContain('if (customDue) applyBulkModalDueDate(customDue)');
 
     const autoAdjCode = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
-    expect(autoAdjCode).toContain('width:236px');
+    expect(autoAdjCode).toContain('width:168px');
     expect(autoAdjCode).toContain('ResizeObserver');
     expect(autoAdjCode).toContain('sub-slot');
+    expect(autoAdjCode).toContain("pillCurrentBtn.textContent = 'C'");
+    expect(autoAdjCode).toContain("pillCombinedBtn.textContent = 'C+A'");
+    expect(autoAdjCode).not.toContain('pillDetailEl');
   });
 
   it('preloads Sanitation Fee scripts on every portal route, rejects other ports, and uses adaptive waits', () => {
@@ -718,7 +733,7 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(autoAdjust).toContain('waitForIssuanceCompletion');
     expect(autoAdjust).toContain('getPortalMessage');
     expect(autoAdjust).toContain('POST_ISSUE_CLOSE_MS');
-    expect(autoAdjust).toContain('width:236px');
+    expect(autoAdjust).toContain('width:168px');
     expect(autoAdjust).toContain('autobrow:portal-download');
     expect(autoAdjust).toContain('autobrow:portal-issue-state');
     expect(autoAdjust).toContain('autobrow:close-current-tab');
