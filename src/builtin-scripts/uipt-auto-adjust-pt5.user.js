@@ -3,9 +3,9 @@
 // @namespace    autobrow
 // @match        http://116.0.52.52:82/TaxReports/PaymentDetails?PropertyId*
 // @grant        none
-// @version      3.0.1
+// @version      3.0.2
 // @author       Autobrow
-// @description  Persistent & synced 3-way challan type selector (Auto / C / C+A), persistent On/Off scroll-only switch, compact Stop control, strict PDF/download verification without false-positive closes, background report popup handling, and a minimal 168px auto-positioning draggable panel.
+// @description  Persistent & synced 3-way challan type selector (Auto / C / C+A), persistent On/Off scroll-only switch, compact Stop control, strict PDF/download verification without false-positive closes, background report popup handling, and a compact single-row draggable toolbar pill.
 // ==/UserScript==
 
 (function () {
@@ -349,41 +349,39 @@
             ':host{all:initial}',
             '*{box-sizing:border-box}',
             '[hidden]{display:none!important}',
-            '.pill{--bg:#ffffff;--ink:#17233a;--ink2:#44526b;--line:#e3e8ef;--mut:#6f7c91;--wash:#f3f5f9;--wash-h:#e6ebf3;--teal:#0b7a66;--teal-h:#096655;--teal-wash:#ddf2ec;--amb:#92570a;--amb-wash:#fcefd6;--red:#b42318;--red-wash:#fde7e4;--sans:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;position:fixed;right:18px;bottom:18px;z-index:2147483647;width:168px;max-width:calc(100vw - 24px);border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:11px/1.3 var(--sans);box-shadow:0 1px 2px rgba(16,24,40,.06),0 14px 34px -10px rgba(16,24,40,.28);cursor:grab;user-select:none;overflow:hidden;transition:box-shadow .22s ease,border-color .22s ease}',
+            '.pill{--bg:#ffffff;--ink:#17233a;--ink2:#44526b;--line:#e3e8ef;--mut:#6f7c91;--wash:#f3f5f9;--wash-h:#e6ebf3;--teal:#0b7a66;--teal-h:#096655;--teal-wash:#ddf2ec;--amb:#92570a;--amb-wash:#fcefd6;--red:#b42318;--red-wash:#fde7e4;--sans:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;align-items:center;flex-wrap:nowrap;gap:4px;width:auto;max-width:calc(100vw - 24px);height:32px;padding:3px 6px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:11px/1.3 var(--sans);box-shadow:0 1px 2px rgba(16,24,40,.06),0 14px 34px -10px rgba(16,24,40,.28);cursor:grab;user-select:none;overflow:hidden;touch-action:none;transition:box-shadow .22s ease,border-color .22s ease}',
             '.pill.dragging{cursor:grabbing;box-shadow:0 8px 24px -6px rgba(16,24,40,.35)}',
             '.pill[data-theme="dark"]{--bg:#0f172a;--ink:#f1f5f9;--ink2:#cbd5e1;--line:#334155;--mut:#94a3b8;--wash:#1e293b;--wash-h:#283548;--teal:#14b8a6;--teal-h:#0d9488;--teal-wash:rgba(20,184,166,.16);--amb:#fbbf24;--amb-wash:rgba(245,158,11,.18);--red:#f87171;--red-wash:rgba(239,68,68,.18);box-shadow:0 2px 6px rgba(0,0,0,.35),0 18px 38px -10px rgba(0,0,0,.68)}',
-            '.head{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:5px 8px;border-bottom:1px solid var(--line);touch-action:none}',
-            '.ttl{display:flex;align-items:center;gap:5px;min-width:0;flex:1}',
+            '.ttl{display:flex;align-items:center;gap:4px;min-width:0;max-width:86px;flex-shrink:1}',
             '.ttl-text{font-weight:650;font-size:11px;letter-spacing:-.1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
             '.grip{color:var(--mut);letter-spacing:-1px;font-size:10px;flex-shrink:0}',
+            '.sep{width:1px;height:16px;background:var(--line);flex-shrink:0}',
             '.dot{width:6px;height:6px;border-radius:50%;background:var(--teal);flex-shrink:0;animation:abPulse 1.6s ease-in-out infinite}',
             '.dot[data-state="warn"]{background:var(--amb);animation:none}',
             '.dot[data-state="error"]{background:var(--red);animation:none}',
             '@keyframes abPulse{50%{opacity:.35}}',
-            '.body{padding:5px 7px 6px;display:flex;flex-direction:column;gap:5px}',
-            '.mode-seg{display:grid;grid-template-columns:1.25fr 0.75fr 1fr;gap:2px;padding:2px;background:var(--wash);border:1px solid var(--line);border-radius:7px}',
-            '.ctrl-row{display:grid;grid-template-columns:1fr 1fr;gap:4px}',
-            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:600 10.5px/1 var(--sans);height:23px;padding:0 6px;border-radius:6px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,transform .1s,filter .15s}',
+            '.mode-seg{display:inline-flex;align-items:center;gap:2px;padding:2px;background:var(--wash);border:1px solid var(--line);border-radius:7px;flex-shrink:0}',
+            'button{border:1px solid var(--line);background:var(--wash);color:var(--ink);font:600 10.5px/1 var(--sans);height:24px;padding:0 7px;border-radius:6px;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:background .15s,border-color .15s,color .15s,transform .1s,filter .15s}',
             'button:hover:not(:disabled){background:var(--wash-h);border-color:var(--teal);color:var(--teal)}',
             'button:active:not(:disabled){transform:scale(.97)}',
             'button:disabled{opacity:.48;cursor:not-allowed}',
-            'button.mode{display:inline-flex;align-items:center;justify-content:center;width:100%;height:21px;padding:0 3px;border:0;border-radius:5px;background:transparent;color:var(--ink2);font-size:10.5px;font-weight:600}',
+            'button.mode{display:inline-flex;align-items:center;justify-content:center;width:auto;height:20px;padding:0 5px;border:0;border-radius:5px;background:transparent;color:var(--ink2);font-size:10.5px;font-weight:600}',
             'button.mode:hover:not(:disabled){background:rgba(255,255,255,.55);color:var(--ink);border-color:transparent}',
             '.pill[data-theme="dark"] button.mode:hover:not(:disabled){background:rgba(255,255,255,.08);color:var(--ink)}',
             'button.mode.active{background:var(--teal);color:#fff;box-shadow:0 1px 2px rgba(16,24,40,.14)}',
             'button.mode.active:hover:not(:disabled){background:var(--teal-h);color:#fff}',
-            'button.power{height:23px;display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:10.5px;font-weight:700;border-radius:6px;padding:0 6px}',
+            'button.power{height:24px;display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:10.5px;font-weight:700;border-radius:6px;padding:0 7px}',
             'button.power::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9}',
             'button.power.is-on{background:var(--teal-wash);border-color:rgba(11,122,102,.35);color:var(--teal)}',
             'button.power.is-on:hover:not(:disabled){background:var(--teal);border-color:var(--teal);color:#fff}',
             'button.power.is-off{background:var(--amb-wash);border-color:rgba(146,87,10,.35);color:var(--amb)}',
             'button.power.is-off:hover:not(:disabled){filter:brightness(.96);border-color:var(--amb);color:var(--amb)}',
-            'button.stop{height:23px;font-size:10.5px;font-weight:700;border-radius:6px;padding:0 6px;background:var(--red);color:#fff;border-color:var(--red);box-shadow:0 1px 2px rgba(180,35,24,.28)}',
+            'button.stop{height:24px;font-size:10.5px;font-weight:700;border-radius:6px;padding:0 7px;background:var(--red);color:#fff;border-color:var(--red);box-shadow:0 1px 2px rgba(180,35,24,.28)}',
             'button.stop:hover:not(:disabled){filter:brightness(1.07);background:var(--red);border-color:var(--red);color:#fff}',
-            '.sub-slot{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .24s cubic-bezier(.22,1,.36,1),opacity .2s ease,margin-top .24s cubic-bezier(.22,1,.36,1)}',
-            '.sub-slot.open{grid-template-rows:1fr;opacity:1;margin-top:2px}',
-            '.sub-slot-in{min-height:0;overflow:hidden}',
-            'button.cancel-close{width:100%;height:22px;font-size:10.5px;border-radius:6px;background:var(--amb-wash);color:var(--amb);border-color:transparent}',
+            '.sub-slot{display:inline-flex;align-items:center;max-width:0;opacity:0;overflow:hidden;flex-shrink:0;transition:max-width .24s cubic-bezier(.22,1,.36,1),opacity .2s ease}',
+            '.sub-slot.open{max-width:74px;opacity:1}',
+            '.sub-slot-in{display:inline-flex;align-items:center;min-width:0;overflow:hidden}',
+            'button.cancel-close{height:24px;padding:0 7px;font-size:10.5px;border-radius:6px;background:var(--amb-wash);color:var(--amb);border-color:transparent}',
             'button.cancel-close:hover:not(:disabled){filter:brightness(.97);border-color:var(--amb);color:var(--amb)}',
             '@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}'
         ].join('');
@@ -394,8 +392,6 @@
         pill.title = 'Drag to move · Double-click to reset position';
         pillEl = pill;
 
-        const top = document.createElement('div');
-        top.className = 'head';
         const ttl = document.createElement('div');
         ttl.className = 'ttl';
         const grip = document.createElement('span');
@@ -411,10 +407,8 @@
         ttl.appendChild(pillDotEl);
         ttl.appendChild(pillStatusEl);
 
-        top.appendChild(ttl);
-
-        const body = document.createElement('div');
-        body.className = 'body';
+        const sep = document.createElement('span');
+        sep.className = 'sep';
 
         const modeSeg = document.createElement('div');
         modeSeg.className = 'mode-seg';
@@ -455,9 +449,6 @@
         modeSeg.appendChild(pillCurrentBtn);
         modeSeg.appendChild(pillCombinedBtn);
 
-        const ctrlRow = document.createElement('div');
-        ctrlRow.className = 'ctrl-row';
-
         pillPowerBtn = document.createElement('button');
         pillPowerBtn.id = 'ab-btn-power';
         pillPowerBtn.type = 'button';
@@ -475,9 +466,6 @@
             stopCurrentFlow('Stopped by user via Stop button');
         });
 
-        ctrlRow.appendChild(pillPowerBtn);
-        ctrlRow.appendChild(pillStopBtn);
-
         pillCancelSlot = document.createElement('div');
         pillCancelSlot.className = 'sub-slot';
         const pillCancelIn = document.createElement('div');
@@ -487,19 +475,20 @@
         pillCancelBtn.id = 'ab-btn-cancel-close';
         pillCancelBtn.type = 'button';
         pillCancelBtn.className = 'cancel-close';
-        pillCancelBtn.textContent = 'Cancel Close';
+        pillCancelBtn.textContent = 'Cancel';
+        pillCancelBtn.title = 'Cancel auto-close';
         pillCancelBtn.hidden = true;
         pillCancelBtn.addEventListener('click', cancelClose);
 
         pillCancelIn.appendChild(pillCancelBtn);
         pillCancelSlot.appendChild(pillCancelIn);
 
-        body.appendChild(modeSeg);
-        body.appendChild(ctrlRow);
-        body.appendChild(pillCancelSlot);
-
-        pill.appendChild(top);
-        pill.appendChild(body);
+        pill.appendChild(ttl);
+        pill.appendChild(sep);
+        pill.appendChild(modeSeg);
+        pill.appendChild(pillPowerBtn);
+        pill.appendChild(pillStopBtn);
+        pill.appendChild(pillCancelSlot);
         shadow.appendChild(style);
         shadow.appendChild(pill);
         document.body.appendChild(host);
@@ -512,8 +501,8 @@
             const vw = window.innerWidth;
             const vh = window.innerHeight;
             const r = pill.getBoundingClientRect();
-            const pw = r.width || 168;
-            const ph = r.height || 84;
+            const pw = r.width || 276;
+            const ph = r.height || 32;
             const maxX = Math.max(MARGIN, vw - pw - MARGIN);
             const maxY = Math.max(MARGIN, vh - ph - MARGIN);
 
@@ -541,8 +530,8 @@
             const vw = window.innerWidth;
             const vh = window.innerHeight;
             const r = pill.getBoundingClientRect();
-            const pw = r.width || 168;
-            const ph = r.height || 84;
+            const pw = r.width || 276;
+            const ph = r.height || 32;
             const useRight = leftPx + pw / 2 >= vw / 2;
             const useBottom = topPx >= vh * 0.35;
             const next = useRight

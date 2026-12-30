@@ -343,7 +343,9 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(printCode).toContain('if (customDue) applyBulkModalDueDate(customDue)');
 
     const autoAdjCode = getBuiltinPortalEntry('builtin-uipt-auto-adjust-pt5')!.code;
-    expect(autoAdjCode).toContain('width:168px');
+    expect(autoAdjCode).toContain('flex-wrap:nowrap');
+    expect(autoAdjCode).toContain('height:32px');
+    expect(autoAdjCode).not.toContain('ctrl-row');
     expect(autoAdjCode).toContain('ResizeObserver');
     expect(autoAdjCode).toContain('sub-slot');
     expect(autoAdjCode).toContain("pillCurrentBtn.textContent = 'C'");
@@ -733,7 +735,9 @@ describe('Pre-loaded Cross-Browser Built-in Portal Scripts', () => {
     expect(autoAdjust).toContain('waitForIssuanceCompletion');
     expect(autoAdjust).toContain('getPortalMessage');
     expect(autoAdjust).toContain('POST_ISSUE_CLOSE_MS');
-    expect(autoAdjust).toContain('width:168px');
+    expect(autoAdjust).toContain('flex-wrap:nowrap');
+    expect(autoAdjust).toContain('height:32px');
+    expect(autoAdjust).not.toContain('ctrl-row');
     expect(autoAdjust).toContain('autobrow:portal-download');
     expect(autoAdjust).toContain('autobrow:portal-issue-state');
     expect(autoAdjust).toContain('autobrow:close-current-tab');
